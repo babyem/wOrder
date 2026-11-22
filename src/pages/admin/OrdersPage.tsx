@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban } from 'lucide-react'
+import { Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban, AlertTriangle } from 'lucide-react'
 import { useOrders, useMergeOrders, useMergeVendorCards, useDeletedOrders, useRestoreOrder } from '../../hooks/useOrders'
 import { useLocations, useReorderLocations } from '../../hooks/useLocations'
 import { useVendors } from '../../hooks/useMetadata'
@@ -8,6 +8,11 @@ import OrderCard from '../../components/admin/OrderCard'
 import VendorGapChip from '../../components/admin/VendorGapCard'
 import { useVendorGaps, type VendorGap } from '../../hooks/useVendorGaps'
 import VendorContactButtons from '../../components/admin/VendorContactButtons'
+import { QtyFlagPill } from '../../components/admin/QtyFlagBadge'
+import { confirmQtyFlags, QTY_LEVEL } from '../../components/admin/qtyFlagUi'
+import { useQtyFlags } from '../../hooks/useQtyFlags'
+import { getQtySensitivity } from '../../lib/qtySensitivity'
+import { worstLevel, type QtyFlag } from '../../lib/qtyAnomaly'
 import Spinner from '../../components/ui/Spinner'
 import Modal from '../../components/ui/Modal'
 import { supabase } from '../../lib/supabase'
@@ -37,11 +42,13 @@ function SortableColumn({
   loc,
   count,
   pendingCount,
+  qtyFlags,
   children,
 }: {
   loc: Location
   count: number
   pendingCount: number
+  qtyFlags: QtyFlag[]
   children: React.ReactNode
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: loc.id })
@@ -64,6 +71,7 @@ function SortableColumn({
           <h2 className="text-xs font-bold text-slate-400 dark:text-zinc-500 uppercase tracking-widest">{loc.name}</h2>
         </div>
         <div className="flex items-center gap-1.5">
+          <QtyFlagPill flags={qtyFlags} />
           {pendingCount > 0 && (
             <span className="min-w-[18px] h-[18px] px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold tabular-nums">{pendingCount}</span>
           )}
@@ -130,9 +138,22 @@ export default function OrdersPage() {
     return d.toISOString()
   }, [daysBack])
   const { data: orders, isLoading, refetch } = useOrders({ status, fromDate })
+  // "Ovanligt antal": varningar mot butikens egen historik (src/lib/qtyAnomaly.ts)
+  const [qtySensitivity] = useState(getQtySensitivity)
+  const qtyFlags = useQtyFlags(orders, qtySensitivity)
+  // "Granska" visar bara kort med öppna varningar; slår av sig själv när allt är kollat
+  const [reviewOnly, setReviewOnly] = useState(false)
+  const reviewing = reviewOnly && qtyFlags.flags.length > 0
+  useEffect(() => {
+    if (reviewOnly && qtyFlags.flags.length === 0) setReviewOnly(false)
+  }, [reviewOnly, qtyFlags.flags.length])
+  const qtyLevel = worstLevel(qtyFlags.flags)
   // Sökningen styr bara vilka kort som visas — express, val och sammanslagning går på alla ordrar
   const q = normalizeSearch(search)
-  const visibleOrders = useMemo(() => (orders ?? []).filter(o => orderMatchesSearch(o, q)), [orders, q])
+  const visibleOrders = useMemo(
+    () => (orders ?? []).filter(o => orderMatchesSearch(o, q) && (!reviewing || qtyFlags.byOrder.has(o.id))),
+    [orders, q, reviewing, qtyFlags.byOrder],
+  )
   const { data: locations } = useLocations()
   const { data: vendorGaps } = useVendorGaps()
   const gapsByLocation = useMemo(() => {
@@ -448,10 +469,10 @@ export default function OrdersPage() {
         </button>
       </div>
 
-      {/* Express — skicka alla väntande varor per leverantör */}
-      {expressVendors.length > 0 && (
+      {/* Express — skicka alla väntande varor per leverantör. Granska — kort med ovanliga antal. */}
+      {(expressVendors.length > 0 || qtyFlags.flags.length > 0) && (
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Express</span>
+          {expressVendors.length > 0 && <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Express</span>}
           {expressVendors.map(v => (
             <button
               key={v.name}
@@ -463,6 +484,20 @@ export default function OrdersPage() {
               <span className="text-slate-400 dark:text-zinc-500 tabular-nums">{v.orderCount}</span>
             </button>
           ))}
+          {qtyLevel && (
+            <button
+              onClick={() => setReviewOnly(v => !v)}
+              aria-pressed={reviewing}
+              title={reviewing ? 'Visa alla kort' : 'Visa bara kort med ovanliga antal'}
+              className={`ml-auto flex items-center gap-1.5 px-3 py-1.5 [@media(hover:none)]:py-2 rounded-xl border text-xs font-semibold transition-colors ${reviewing
+                ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+                : `${QTY_LEVEL[qtyLevel].badge}`}`}
+            >
+              {reviewing ? <X size={13} /> : <AlertTriangle size={13} />}
+              {reviewing ? 'Visa alla' : 'Granska'}
+              <span className={`tabular-nums ${reviewing ? 'text-white/80' : ''}`}>{qtyFlags.flags.length}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -476,6 +511,7 @@ export default function OrdersPage() {
           {sortedLocations.map((loc, i) => {
             const pend = (ordersByLocation[loc.id] ?? []).filter(o => o.status === 'pending').length
             const active = i === mobileCol
+            const tabFlag = worstLevel(qtyFlags.byLocation.get(loc.id) ?? [])
             return (
               <button
                 key={loc.id}
@@ -483,8 +519,15 @@ export default function OrdersPage() {
                   setMobileCol(i)
                   document.getElementById(`order-col-${loc.id}`)?.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' })
                 }}
-                className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${active ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300'}`}
+                className={`relative shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${active ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300'}`}
               >
+                {tabFlag && (
+                  <span
+                    aria-label="Ovanligt antal att kolla"
+                    // Inne i knappen: raden scrollar i sidled och klipper allt som sticker utanför
+                    className={`absolute top-1 right-1 w-2 h-2 rounded-full ${tabFlag === 'red' ? 'bg-red-500' : tabFlag === 'amber' ? 'bg-amber-400' : 'bg-sky-400'}`}
+                  />
+                )}
                 {loc.name}
                 {pend > 0 && <span className={`min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold tabular-nums flex items-center justify-center ${active ? 'bg-white/20 text-white' : 'bg-red-500 text-white'}`}>{pend}</span>}
               </button>
@@ -507,10 +550,10 @@ export default function OrdersPage() {
               <div className="flex gap-4 pb-4 max-md:h-full max-md:pb-0" style={{ minWidth: 'max-content' }}>
                 {sortedLocations.map(loc => {
                   const colOrders = ordersByLocation[loc.id] ?? []
-                  // Spökkorten säger inget om sökningen — dölj dem medan man söker
-                  const colGaps = q ? [] : gapsByLocation[loc.id] ?? []
+                  // Spökkorten säger inget om sökningen eller granskningen — dölj dem då
+                  const colGaps = q || reviewing ? [] : gapsByLocation[loc.id] ?? []
                   return (
-                    <SortableColumn key={loc.id} loc={loc} count={colOrders.length} pendingCount={colOrders.filter(o => o.status === 'pending').length}>
+                    <SortableColumn key={loc.id} loc={loc} count={colOrders.length} pendingCount={colOrders.filter(o => o.status === 'pending').length} qtyFlags={qtyFlags.byLocation.get(loc.id) ?? []}>
                       {/* Saknas idag: leverantörer som brukar beställas den här veckodagen */}
                       {colGaps.length > 0 && (
                         <div className="flex flex-wrap gap-1 px-0.5 -mt-1">
@@ -520,7 +563,7 @@ export default function OrdersPage() {
                       <AnimatePresence mode="popLayout">
                         {colOrders.length === 0 && colGaps.length === 0 ? (
                           <div className="rounded-2xl border-2 border-dashed border-slate-100 dark:border-zinc-800 h-20 flex items-center justify-center">
-                            <span className="text-xs text-slate-300 dark:text-zinc-600">{q ? 'Inga träffar' : 'No orders'}</span>
+                            <span className="text-xs text-slate-300 dark:text-zinc-600">{q ? 'Inga träffar' : reviewing ? 'Inget att kolla' : 'No orders'}</span>
                           </div>
                         ) : (
                           colOrders.map(order => {
@@ -535,6 +578,7 @@ export default function OrdersPage() {
                               onToggle={(vendor) => toggleSelect(order.id, vendor)}
                               showLocation={false}
                               highlight={q}
+                              qtyFlags={qtyFlags.byItem}
                             />
                             )
                           })
@@ -776,6 +820,10 @@ export default function OrdersPage() {
                     subject={`Order – ${expressModal.name}`}
                     locations={expressModal.locations.map(l => l.loc)}
                     orderIds={[...(expressData.orderIdsByVendor.get(expressModal.name) ?? [])]}
+                    beforeSend={() => {
+                      const ids = expressData.orderIdsByVendor.get(expressModal.name) ?? new Set<string>()
+                      return confirmQtyFlags(qtyFlags.flags.filter(f => f.vendor === expressModal.name && ids.has(f.orderId)), expressModal.name)
+                    }}
                     onSent={async () => {
                       await markVendorDoneAcrossOrders(
                         expressModal.name,
@@ -841,6 +889,10 @@ export default function OrdersPage() {
                         subject={`Order – ${v.name}`}
                         locations={v.locations.map(l => l.loc)}
                         orderIds={selectedPairs.filter(p => p.vendor === v.name).map(p => p.orderId)}
+                        beforeSend={() => confirmQtyFlags(
+                          qtyFlags.flags.filter(f => f.vendor === v.name && selectedPairs.some(p => p.vendor === v.name && p.orderId === f.orderId)),
+                          v.name,
+                        )}
                         onSent={async () => { await markVendorDoneAcrossOrders(v.name); setShowBatchNotify(false); clearSelection() }}
                       />
                     </div>

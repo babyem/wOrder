@@ -17,6 +17,8 @@ interface Props {
   /** Knapptext, default "SMS" — t.ex. "SMS · Anna" när leverantören har flera nummer */
   label?: string
   title?: string
+  /** Spärr innan SMS:et skickas (t.ex. "Ovanligt antal"). false = avbryt. */
+  beforeSend?: () => Promise<boolean>
 }
 
 const BTN_YES = 'px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 transition-colors'
@@ -30,7 +32,7 @@ const BTN_NO = 'px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-
 //   leverantören klar när den blivit 'sent'.
 // - Annars: öppnar SMS-appen och frågar "Skickat?". Leverantören markeras inte
 //   klar förrän användaren bekräftat, så ett avbrutet SMS lämnar inte tavlan grön.
-export default function SmsLink({ phone, body, log, onSent, className, showIcon = true, label = 'SMS', title }: Props) {
+export default function SmsLink({ phone, body, log, onSent, className, showIcon = true, label = 'SMS', title, beforeSend }: Props) {
   const [asking, setAsking] = useState(false)
   const [waitingId, setWaitingId] = useState<string | null>(null)
   const [sendingMac, setSendingMac] = useState(false)
@@ -137,10 +139,11 @@ export default function SmsLink({ phone, body, log, onSent, className, showIcon 
   }
 
   const mode = getSmsMode()
+  const allowed = async () => !beforeSend || await beforeSend()
 
   if (mode === 'mac') {
     return (
-      <button onClick={() => { void sendViaMac() }} disabled={sendingMac} className={`${className} disabled:opacity-50`} title={title}>
+      <button onClick={async () => { if (await allowed()) void sendViaMac() }} disabled={sendingMac} className={`${className} disabled:opacity-50`} title={title}>
         {sendingMac ? <Loader2 size={11} className="animate-spin inline" /> : showIcon && <Phone size={11} />} {label}
       </button>
     )
@@ -148,16 +151,26 @@ export default function SmsLink({ phone, body, log, onSent, className, showIcon 
 
   if (mode === 'shortcut') {
     return (
-      <button onClick={startShortcut} className={className} title={title}>
+      <button onClick={async () => { if (await allowed()) startShortcut() }} className={className} title={title}>
         {showIcon && <Phone size={11} />} {label}
       </button>
     )
   }
 
+  const smsHref = `sms:${phone}?body=${encodeURIComponent(body)}`
   return (
     <a
-      href={`sms:${phone}?body=${encodeURIComponent(body)}`}
-      onClick={() => setAsking(true)}
+      href={smsHref}
+      onClick={e => {
+        if (!beforeSend) { setAsking(true); return }
+        // Länken får inte öppnas förrän spärren svarat ja
+        e.preventDefault()
+        void beforeSend().then(ok => {
+          if (!ok) return
+          setAsking(true)
+          window.location.href = smsHref
+        })
+      }}
       className={className}
       title={title}
     >

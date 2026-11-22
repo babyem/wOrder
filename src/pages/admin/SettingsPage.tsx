@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Trash2, MapPin, Users, Pencil, Tag, Layers, Ruler, ChevronRight, Link2, GripVertical, Mail, Phone, X, Check, Split, MessageSquare } from 'lucide-react'
+import { Plus, Trash2, MapPin, Users, Pencil, Tag, Layers, Ruler, ChevronRight, Link2, GripVertical, Mail, Phone, X, Check, Split, MessageSquare, AlertTriangle } from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent,
 } from '@dnd-kit/core'
@@ -11,6 +11,8 @@ import { vendorContacts, newContactId, type VendorContact, type ContactType } fr
 import type { SplitRule } from '../../lib/vendorSplit'
 import { SMS_SHORTCUT_NAME } from '../../lib/smsShortcut'
 import { getSmsMode, setSmsMode, macHelperHealth, type SmsMode } from '../../lib/smsMode'
+import { getQtySensitivity, setQtySensitivity } from '../../lib/qtySensitivity'
+import { QTY_SENSITIVITIES, type QtySensitivity } from '../../lib/qtyAnomaly'
 import { useProducts } from '../../hooks/useProducts'
 import {
   useAdminLocations, useAdminEmployees,
@@ -574,6 +576,41 @@ function SmsModeSection() {
   )
 }
 
+// "Ovanligt antal" på ordertavlan — hur stor avvikelse från historiken som krävs
+function QtyAlertSection() {
+  const [value, setValue] = useState(getQtySensitivity)
+  const choose = (v: QtySensitivity) => {
+    setQtySensitivity(v)
+    setValue(v)
+  }
+  return (
+    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
+      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
+        <span className="text-slate-400 dark:text-zinc-500"><AlertTriangle size={18} /></span>
+        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Ovanligt antal</h2>
+        <span className="text-xs text-slate-400 dark:text-zinc-500">den här enheten</span>
+      </div>
+      <div className="px-5 py-4 space-y-3">
+        <div role="radiogroup" aria-label="Känslighet för ovanligt antal" className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
+          {QTY_SENSITIVITIES.map(o => (
+            <button key={o.value} role="radio" aria-checked={value === o.value} onClick={() => choose(o.value)}
+              className={`flex-1 py-1.5 [@media(hover:none)]:py-2.5 px-2 rounded-lg text-xs font-medium transition-colors ${value === o.value
+                ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
+                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'}`}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-sm text-slate-500 dark:text-zinc-400">{QTY_SENSITIVITIES.find(o => o.value === value)?.help}</p>
+        <p className="text-xs text-slate-400 dark:text-zinc-500">
+          Jämför varje rad med butikens 8 senaste ordrar av samma vara. Hänsyn tas till hur mycket varan brukar svänga,
+          hur länge sedan förra ordern var, om hela ordern är större än vanligt och om andra butiker ökar samma dag.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 export default function SettingsPage() {
   const { data: locations, isLoading: loadingLocs } = useAdminLocations()
   const { data: employees, isLoading: loadingEmps } = useAdminEmployees()
@@ -715,6 +752,7 @@ export default function SettingsPage() {
 
       {/* SMS-utskick (per enhet) */}
       <SmsModeSection />
+      <QtyAlertSection />
 
       {/* Categories */}
       <MetaSection icon={<Layers size={18} />} title="Categories" items={categories} loading={loadingCats}

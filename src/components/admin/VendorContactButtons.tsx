@@ -22,6 +22,8 @@ interface Props {
   locations: string[]
   /** Ordrar som ingår i utskicket — hamnar i loggen i sidomenyn */
   orderIds: string[]
+  /** Spärr innan mail/SMS går iväg (t.ex. "Ovanligt antal"). false = skicka inte. */
+  beforeSend?: () => Promise<boolean>
 }
 
 const STYLES = {
@@ -37,7 +39,7 @@ const STYLES = {
 
 // En knapp per kontaktväg. Smeknamnet syns i knappen och i toasten så man vet
 // vilken adress som faktiskt fick meddelandet.
-export default function VendorContactButtons({ vendorName, contacts, body: orderBody, subject, bccSubject, onSent, variant, emptyText, locations, orderIds }: Props) {
+export default function VendorContactButtons({ vendorName, contacts, body: orderBody, subject, bccSubject, onSent, variant, emptyText, locations, orderIds, beforeSend }: Props) {
   const [sending, setSending] = useState<string | null>(null)
   const [comment, setComment] = useState('')
   const body = withComment(orderBody, comment)
@@ -56,6 +58,7 @@ export default function VendorContactButtons({ vendorName, contacts, body: order
   }
 
   const send = async (c: VendorContact) => {
+    if (beforeSend && !await beforeSend()) return
     setSending(c.id)
     try {
       await sendEmail(c.value, subject, body, bccSubject)
@@ -105,6 +108,7 @@ export default function VendorContactButtons({ vendorName, contacts, body: order
           // SmsLink skriver loggraden själv (pending via genvägen eller efter "Ja")
           log={{ vendorName, contact: c, locations, orderIds }}
           onSent={() => { void onSent() }}
+          beforeSend={beforeSend}
           className={styles.sms}
         />
       ))}

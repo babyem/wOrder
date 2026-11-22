@@ -1,11 +1,18 @@
 import { useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { AlertTriangle } from 'lucide-react'
-import { useConfirmStore } from '../../store/confirmStore'
+import { useConfirmStore, type ConfirmDetail } from '../../store/confirmStore'
+
+const DETAIL_TONES: Record<NonNullable<ConfirmDetail['tone']>, string> = {
+  red: 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300',
+  amber: 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300',
+  blue: 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300',
+  neutral: 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200',
+}
 
 export default function ConfirmDialog() {
   const open = useConfirmStore(s => s.open)
-  const { title, message, confirmLabel = 'OK', cancelLabel = 'Avbryt', danger } = useConfirmStore(s => s.options)
+  const { title, message, details, confirmLabel = 'OK', cancelLabel = 'Avbryt', danger } = useConfirmStore(s => s.options)
   const answer = useConfirmStore(s => s.answer)
 
   useEffect(() => {
@@ -44,6 +51,19 @@ export default function ConfirmDialog() {
                 {message && <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">{message}</p>}
               </div>
             </div>
+            {details && details.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {details.map((d, i) => (
+                  <div key={i} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="text-slate-700 dark:text-zinc-200 min-w-0 truncate">{d.label}</span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      <span className={`px-1.5 py-0.5 rounded-md text-xs font-semibold tabular-nums ${DETAIL_TONES[d.tone ?? 'neutral']}`}>{d.value}</span>
+                      {d.hint && <span className="text-xs text-slate-400 dark:text-zinc-500">{d.hint}</span>}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2 mt-5">
               <button
                 onClick={() => answer(false)}

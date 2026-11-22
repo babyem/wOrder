@@ -1,8 +1,19 @@
 import { create } from 'zustand'
 
+export interface ConfirmDetail {
+  label: string
+  /** Visas som en färgad bricka till höger */
+  value: string
+  /** Liten grå text efter brickan */
+  hint?: string
+  tone?: 'red' | 'amber' | 'blue' | 'neutral'
+}
+
 export interface ConfirmOptions {
   title: string
   message?: string
+  /** Rader under meddelandet, t.ex. varor som avviker */
+  details?: ConfirmDetail[]
   confirmLabel?: string
   cancelLabel?: string
   /** Red confirm button for destructive actions */

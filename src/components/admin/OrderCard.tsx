@@ -7,6 +7,9 @@ import { useUpdateOrderStatus, useDeleteOrder, useRestoreOrder, useUpdateOrderIt
 import { useVendors, useUnits } from '../../hooks/useMetadata'
 import VendorContactButtons from './VendorContactButtons'
 import AddItemModal from './AddItemModal'
+import QtyFlagBadge, { QtyFlagPill } from './QtyFlagBadge'
+import { confirmQtyFlags } from './qtyFlagUi'
+import { worstLevel, type QtyFlag } from '../../lib/qtyAnomaly'
 import { vendorContacts } from '../../lib/vendorContacts'
 import { formatSplitText } from '../../lib/vendorSplit'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
@@ -20,6 +23,7 @@ interface Props {
   onToggle?: (vendor: string) => void
   showLocation?: boolean          // false when the surrounding column is already the location
   highlight?: string              // normaliserad sökning — matchande rader markeras, hopfälld order vecklas ut
+  qtyFlags?: Map<string, QtyFlag> // "Ovanligt antal" per orderrad (useQtyFlags)
 }
 
 // Coarse pointer / no hover: phones and tablets. Double-click is unreliable there.
@@ -40,7 +44,7 @@ function dropPosFromEvent(e: React.MouseEvent, width: number, height: number): D
 
 // forwardRef: the column's <AnimatePresence mode="popLayout"> needs a DOM ref on each card
 // to pop it out of flow and run the exit animation. Without it a deleted card stayed on screen.
-const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '' }, ref) {
+const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '', qtyFlags }, ref) {
   const updateStatus = useUpdateOrderStatus()
   const deleteOrder = useDeleteOrder()
   const restoreOrder = useRestoreOrder()
@@ -309,6 +313,18 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
 
   const stableItems = [...order.items].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
+  // "Ovanligt antal" — en varning per produkt även om den ligger på flera rader
+  const flagsFor = (items: typeof order.items): QtyFlag[] => {
+    const seen = new Map<string, QtyFlag>()
+    for (const i of items) {
+      const f = qtyFlags?.get(i.id)
+      if (f) seen.set(f.key, f)
+    }
+    return [...seen.values()]
+  }
+  const orderFlags = order.status === 'pending' ? flagsFor(order.items) : []
+  const flagLevel = worstLevel(orderFlags)
+
   const isChefsVendor = (v: string) =>
     v.toLowerCase().replace(/[\s-]/g, '').includes('chefsculinar')
 
@@ -325,6 +341,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       toast.error(`ChefsCulinar-kundnummer saknas för ${order.location?.name ?? 'butiken'} — lägg till det under Butiker`)
       return
     }
+    if (chefsVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === chefsVendorName)), chefsVendorName)) return
     const products = chefsItems.filter(i => !isExcluded(i.id)).map(i => ({
       chefsculinar_id: i.product!.chefsculinar_id,
       quantity: i.quantity,
@@ -464,6 +481,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         const excluded_ = isExcluded(item.id)
         const isOverridden = !!vendorOverrides[item.id]
         const isHit = itemMatchesSearch(item, highlight)
+        // Brickan bara på första raden om produkten ligger på flera
+        const qtyFlag = isPending ? qtyFlags?.get(item.id) : undefined
+        const showQtyFlag = !!qtyFlag && qtyFlag.itemIds[0] === item.id
         return (
           <motion.div
             key={item.id}
@@ -484,6 +504,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             </span>
             <div className="flex items-center gap-1 [@media(hover:none)]:gap-2 shrink-0">
               <div className="flex items-center justify-end gap-1 [@media(hover:none)]:gap-3 min-w-[4.5rem]">
+                {showQtyFlag && qtyFlag && <QtyFlagBadge flag={qtyFlag} items={order.items} />}
                 {editingQtyItem === item.id ? (
                   <input
                     type="number" inputMode="decimal" min={1} value={qtyDraft}
@@ -641,6 +662,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         locations={[order.location?.name ?? '']}
         orderIds={[order.id]}
         emptyText="Ingen kontaktinfo"
+        beforeSend={() => confirmQtyFlags(isPending ? flagsFor(byVendor.get(v.name) ?? []) : [], v.name)}
       />
     )
   }
@@ -736,7 +758,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   const cardBorder = chefsOrderFailed
     ? 'border-red-400 ring-2 ring-red-100 dark:ring-red-900'
     : !isMultiVendor && firstSelected ? 'border-indigo-400 ring-2 ring-indigo-100 dark:ring-indigo-900'
+    : flagLevel === 'red' ? 'border-red-400 dark:border-red-700 ring-2 ring-red-100 dark:ring-red-950'
     : isMerged ? 'border-orange-400 dark:border-orange-800 ring-2 ring-orange-100 dark:ring-orange-900'
+    : flagLevel === 'amber' ? 'border-amber-400 dark:border-amber-700'
+    : flagLevel === 'low' ? 'border-sky-300 dark:border-sky-800'
     : isStale ? 'border-red-300 dark:border-red-800'
     : 'border-transparent dark:border-zinc-800'
   const statusBarClass = isPending ? 'text-amber-700 dark:text-amber-300' : isStopped ? 'text-slate-500 dark:text-zinc-400' : 'text-emerald-700 dark:text-emerald-300'
@@ -893,6 +918,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           <span className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">{order.employee?.name ?? 'Unknown'}</span>
           {showLocation && <span className="text-xs text-slate-400 dark:text-zinc-500 truncate">· {locationName}</span>}
           {isStopped && <Ban size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" aria-label="Stoppad — ingen beställning" />}
+          <QtyFlagPill flags={orderFlags} />
           <span className="ml-auto" />
           {/* Single vendor without a label row: copy lives up here instead of on an otherwise empty row */}
           {!isMultiVendor && !showVendorLabel(firstVendor) && copyButton(firstVendor)}

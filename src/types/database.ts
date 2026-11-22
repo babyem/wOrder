@@ -95,6 +95,8 @@ export interface OrderItem {
   vendor_override: string | null
   unit_override: string | null
   notify_excluded: boolean
+  // Antalet backoffice tryckt "Stämmer" på i varningen "Ovanligt antal" (migration 041)
+  qty_confirmed?: number | null
 }
 
 export interface OrderWithDetails extends Order {

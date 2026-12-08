@@ -3,16 +3,17 @@ import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
 import {
   ReceiptText, Plus, Trash2, Play, Building2, Pencil, Check, X,
-  CheckCircle2, AlertCircle, MinusCircle, Info, Plug, Link2, RefreshCw, Ban, FileUp,
+  Info, Plug, Link2, RefreshCw, FileUp,
 } from 'lucide-react'
 import Spinner from '../../components/ui/Spinner'
 import Modal from '../../components/ui/Modal'
+import PostingLog, { StatusBadge } from '../../components/fortnox/PostingLog'
 import { useQoplaSales } from '../../hooks/useQoplaSales'
 import {
   useFortnoxCompanies, useCreateFortnoxCompany, useRenameFortnoxCompany, useDeleteFortnoxCompany,
   useFortnoxShopMap, useUpsertShopMap, useFortnoxPostings, useRunFortnoxSync, useReconcileFortnox,
   useFortnoxConnections, startFortnoxConnect, useDinkassaMachines, useImportSie, useRunDinkassa, useRunAncon,
-  type FortnoxCompany, type FortnoxShopMap, type FortnoxPosting,
+  type FortnoxCompany, type FortnoxShopMap,
 } from '../../hooks/useFortnox'
 
 interface MappableShop { id: string; name: string; source: 'qopla' | 'dinkassa' | 'ancon' }
@@ -59,8 +60,6 @@ export default function FortnoxPage() {
   const [anconTo, setAnconTo] = useState('')
   const [qoplaExcluded, setQoplaExcluded] = useState<Set<string>>(new Set()) // deselected shops
   const [runModal, setRunModal] = useState<{ title: string; results: RunRow[] } | null>(null)
-  const [postingShop, setPostingShop] = useState<string>('') // '' = alla butiker
-  const [postingVisible, setPostingVisible] = useState(25)
 
   // Toast the result of an OAuth connect redirect, then clean the URL.
   useEffect(() => {
@@ -74,17 +73,6 @@ export default function FortnoxPage() {
 
   const mapByShop = new Map(maps.map(m => [m.qopla_shop_id, m]))
   const nameByShop = new Map(allShops.map(s => [s.id, s.name]))
-  const companyNameById = new Map(companies.map(c => [c.id, c.name]))
-  // A posting's bolag: prefer the value recorded at booking, else the shop's current mapping.
-  const companyOfPosting = (p: FortnoxPosting) => p.company_id ?? mapByShop.get(p.qopla_shop_id)?.company_id ?? null
-  // Distinct shops that actually appear in the loaded postings, for the filter dropdown.
-  const postingShops = Array.from(new Set(postings.map(p => p.qopla_shop_id)))
-    .map(id => ({ id, name: nameByShop.get(id) ?? id }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'sv'))
-  const filteredPostings = postingShop
-    ? postings.filter(p => p.qopla_shop_id === postingShop)
-    : postings
-  const visiblePostings = filteredPostings.slice(0, postingVisible)
 
   const handleAddCompany = async () => {
     const name = newCompany.trim()
@@ -508,69 +496,11 @@ export default function FortnoxPage() {
         </div>
       </section>
 
-      {/* Senaste körning */}
-      <section className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-100 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <ReceiptText size={16} className="text-slate-400 dark:text-zinc-500" />
-            <h2 className="font-semibold text-slate-900 dark:text-zinc-100 text-sm">Senaste körningar</h2>
-          </div>
-          {postingShops.length > 0 && (
-            <select
-              value={postingShop}
-              onChange={e => { setPostingShop(e.target.value); setPostingVisible(25) }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-800 text-xs bg-white dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-900 focus:border-indigo-300 dark:focus:border-indigo-500"
-            >
-              <option value="">Alla butiker</option>
-              {postingShops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          )}
-        </div>
-        <div className="p-5">
-          {filteredPostings.length === 0 ? (
-            <p className="text-sm text-slate-400 dark:text-zinc-500 py-2">
-              {postings.length === 0 ? 'Inga körningar ännu.' : 'Inga körningar för vald butik.'}
-            </p>
-          ) : (
-            <>
-              <div className="divide-y divide-slate-50 dark:divide-zinc-800">
-                {visiblePostings.map(p => {
-                  const bolag = companyNameById.get(companyOfPosting(p) ?? '')
-                  const detail = [bolag, p.message].filter(Boolean).join(' · ')
-                  return (
-                    <div key={p.id} className="flex items-center gap-3 py-2 text-sm">
-                      <StatusBadge status={p.status} />
-                      <div className="flex-1 min-w-0">
-                        <div className="font-medium text-slate-700 dark:text-zinc-200 truncate">
-                          {nameByShop.get(p.qopla_shop_id) ?? p.qopla_shop_id}
-                          <span className="text-slate-400 dark:text-zinc-500 font-normal"> · {p.business_date}</span>
-                        </div>
-                        {detail && <div className="text-xs text-slate-400 dark:text-zinc-500 truncate">{detail}</div>}
-                      </div>
-                      {p.voucher_number && (
-                        <span className={`shrink-0 text-xs font-mono ${p.status === 'deleted' ? 'text-red-400 line-through' : 'text-slate-500 dark:text-zinc-400'}`}>
-                          {p.voucher_number}
-                        </span>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="flex items-center justify-between pt-3 mt-1 border-t border-slate-50 dark:border-zinc-800 text-xs text-slate-400 dark:text-zinc-500">
-                <span>Visar {visiblePostings.length} av {filteredPostings.length}</span>
-                {filteredPostings.length > postingVisible && (
-                  <button
-                    onClick={() => setPostingVisible(v => v + 25)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors"
-                  >
-                    Visa fler
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </section>
+      <PostingLog
+        postings={postings}
+        nameByShop={nameByShop}
+        activeShopIds={maps.filter(m => m.enabled && m.company_id).map(m => m.qopla_shop_id)}
+      />
 
       <Modal open={!!runModal} onClose={() => setRunModal(null)} title={runModal?.title ?? 'Körning'}>
         {runModal && <RunResults results={runModal.results} />}
@@ -614,16 +544,6 @@ function RunResults({ results }: { results: RunRow[] }) {
       )}
     </div>
   )
-}
-
-function StatusBadge({ status }: { status: string }) {
-  if (status === 'ok')
-    return <span className="shrink-0 inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"><CheckCircle2 size={15} /></span>
-  if (status === 'error')
-    return <span className="shrink-0 inline-flex items-center gap-1 text-red-500 dark:text-red-400"><AlertCircle size={15} /></span>
-  if (status === 'deleted')
-    return <span className="shrink-0 inline-flex items-center gap-1 text-red-500 dark:text-red-400" title="Borttagen i Fortnox"><Ban size={15} /></span>
-  return <span className="shrink-0 inline-flex items-center gap-1 text-slate-300 dark:text-zinc-600"><MinusCircle size={15} /></span>
 }
 
 function CompanyRow({ company, connected }: { company: FortnoxCompany; connected: boolean }) {

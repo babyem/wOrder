@@ -16,7 +16,7 @@
 
 import { getSession, dayRangeISO, fetchSiePayload } from "./_lib/qopla.js";
 import { sbSelect, sbInsert, sbUpdate, getUserFromJwt } from "./_lib/supabaseAdmin.js";
-import { buildVouchersFromSie, getCompanyAccessToken, createVoucher, getVoucher } from "./_lib/fortnox.js";
+import { buildVouchersFromSie, getCompanyAccessToken, createVoucherOnce, getVoucher, zNumberOf } from "./_lib/fortnox.js";
 
 // How many fully-closed days back the default (cron) run re-checks each time. The
 // idempotency guard skips days already booked, so this just lets a missed night be
@@ -184,17 +184,22 @@ export default async function handler(req, res) {
     await Promise.all([...byCompany.values()].map(async (list) => {
       list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.shopName.localeCompare(b.shopName)));
       let accessToken = null;
+      const claimed = new Set();
       for (const p of list) {
         const base = { shop: p.shopName, shopId: p.shopId, date: p.date };
         try {
           if (!accessToken) accessToken = await getCompanyAccessToken(p.tokenRow);
           const voucherNumbers = [];
+          let existed = 0;
           for (const v of p.vouchers) {
-            const created = await createVoucher(accessToken, v);
-            voucherNumbers.push(`${created.VoucherSeries}${created.VoucherNumber}`);
+            const r = await createVoucherOnce(accessToken, v, claimed);
+            voucherNumbers.push(r.number);
+            if (r.existed) existed++;
           }
-          await record(p.shopId, p.date, p.companyId, null, "ok", "OK", voucherNumbers);
-          results.push({ ...base, status: "ok", voucherNumbers });
+          const message = existed ? "Fanns redan i Fortnox" : "OK";
+          const zNumbers = p.vouchers.map(v => zNumberOf(v.Description)).filter(Boolean).join(", ");
+          await record(p.shopId, p.date, p.companyId, zNumbers, "ok", message, voucherNumbers);
+          results.push({ ...base, status: "ok", voucherNumbers, message });
         } catch (err) {
           await record(p.shopId, p.date, p.companyId, null, "error", err.message);
           results.push({ ...base, status: "error", message: err.message });
@@ -238,18 +243,33 @@ async function reconcile(res) {
   const tokens = await sbSelect("fortnox_tokens", "select=*");
   const tokenByCompany = new Map((tokens || []).map(t => [t.company_id, t]));
 
+  // Older bookings without a stored Z-report number get it filled in from Fortnox.
+  const unnumbered = await sbSelect(
+    "fortnox_postings",
+    "select=*&status=eq.ok&voucher_number=not.is.null&reference_report_id=is.null&order=business_date.desc&limit=60",
+  );
+  const seen = new Set((rows || []).map(r => r.id));
+  const all = [...(rows || []), ...(unnumbered || []).filter(r => !seen.has(r.id))];
+  const deadline = Date.now() + 50_000; // stay under Vercel's 60 s
+
   const changed = [];
-  for (const p of rows || []) {
+  for (const p of all) {
+    if (Date.now() > deadline) break;
     const tokenRow = tokenByCompany.get(p.company_id);
     if (!tokenRow) continue;
     try {
       const accessToken = await getCompanyAccessToken(tokenRow);
       const missing = [];
+      const zNumbers = [];
       for (const tok of String(p.voucher_number).split(",").map(s => s.trim()).filter(Boolean)) {
         const pv = parseVoucher(tok);
         if (!pv) continue;
         const r = await getVoucher(accessToken, pv.series, pv.number, p.business_date);
         if (!r.found) missing.push(tok);
+        else if (zNumberOf(r.voucher?.Description)) zNumbers.push(zNumberOf(r.voucher.Description));
+      }
+      if (!missing.length && !p.reference_report_id && zNumbers.length) {
+        await sbUpdate("fortnox_postings", `id=eq.${p.id}`, { reference_report_id: zNumbers.join(", ") });
       }
       if (missing.length) {
         await sbUpdate("fortnox_postings", `id=eq.${p.id}`, {

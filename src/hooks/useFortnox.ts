@@ -24,6 +24,8 @@ export interface FortnoxPosting {
   id: string
   qopla_shop_id: string
   business_date: string
+  /** Z-report number(s) of the day's closing. */
+  reference_report_id: string | null
   company_id: string | null
   voucher_series: string | null
   voucher_number: string | null
@@ -117,14 +119,14 @@ export function useUpsertShopMap() {
 }
 
 // ---- Posting log ----
-export function useFortnoxPostings(limit = 300) {
+export function useFortnoxPostings(limit = 1000) {
   return useQuery({
     queryKey: ['fortnox-postings'],
     queryFn: async (): Promise<FortnoxPosting[]> => {
       const { data, error } = await supabase
         .from('fortnox_postings')
         .select('*')
-        .order('created_at', { ascending: false })
+        .order('business_date', { ascending: false })
         .limit(limit)
       if (error) return []
       return data

@@ -8,7 +8,7 @@
 import { sbSelect, sbInsert, getUserFromJwt } from "./_lib/supabaseAdmin.js";
 import { getDailyTotals, getSIE } from "./_lib/ancon.js";
 import { parseSie4 } from "./_lib/sie.js";
-import { buildVouchersFromSie, getCompanyAccessToken, createVoucher } from "./_lib/fortnox.js";
+import { buildVouchersFromSie, getCompanyAccessToken, createVoucherOnce, zNumberOf } from "./_lib/fortnox.js";
 
 const SHOP_ID = `ancon:${process.env.ANCON_TENANT || "IgE"}`;
 const SHOP_NAME = "Woso Emporia";
@@ -77,6 +77,7 @@ export default async function handler(req, res) {
     const okSet = new Set((posted || []).filter(p => p.status === "ok").map(p => p.business_date));
 
     let accessToken = null;
+    const claimed = new Set();
     for (const day of totals) { // already chronological
       const base = { shop: SHOP_NAME, date: day.date };
       if (okSet.has(day.date)) { results.push({ ...base, status: "skipped", message: "redan bokfört" }); continue; }
@@ -88,9 +89,16 @@ export default async function handler(req, res) {
         if (!vouchers.length) { if (!(skipped || []).length) { await record(day.date, mapRow.company_id, null, "skipped", "Inga verifikationer"); results.push({ ...base, status: "skipped", message: "Inga verifikationer" }); } continue; }
         if (!accessToken) accessToken = await getCompanyAccessToken(tokenRow);
         const nums = [];
-        for (const v of vouchers) { const c = await createVoucher(accessToken, v); nums.push(`${c.VoucherSeries}${c.VoucherNumber}`); }
-        await record(day.date, mapRow.company_id, nums.join(", "), "ok", "OK");
-        results.push({ ...base, status: "ok", voucherNumbers: nums });
+        let existed = 0;
+        for (const v of vouchers) {
+          const r = await createVoucherOnce(accessToken, v, claimed);
+          nums.push(r.number);
+          if (r.existed) existed++;
+        }
+        const message = existed ? "Fanns redan i Fortnox" : "OK";
+        const zNumbers = vouchers.map(v => zNumberOf(v.Description)).filter(Boolean).join(", ");
+        await record(day.date, mapRow.company_id, nums.join(", "), "ok", message, zNumbers);
+        results.push({ ...base, status: "ok", voucherNumbers: nums, message });
       } catch (e) {
         await record(day.date, mapRow.company_id, null, "error", e.message);
         results.push({ ...base, status: "error", message: e.message });
@@ -102,11 +110,11 @@ export default async function handler(req, res) {
   }
 }
 
-async function record(businessDate, companyId, voucherNumber, status, message) {
+async function record(businessDate, companyId, voucherNumber, status, message, zNumbers) {
   try {
     await sbInsert("fortnox_postings", {
       qopla_shop_id: SHOP_ID, business_date: businessDate, company_id: companyId,
-      voucher_series: "F", voucher_number: voucherNumber, status,
+      voucher_series: "F", voucher_number: voucherNumber, status, reference_report_id: zNumbers || null,
       message: message ? String(message).slice(0, 500) : null, created_at: new Date().toISOString(),
     }, { onConflict: "qopla_shop_id,business_date" });
   } catch { /* logging must not break the run */ }

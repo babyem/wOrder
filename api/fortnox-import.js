@@ -10,7 +10,7 @@
 import crypto from "node:crypto";
 import { sbSelect, sbInsert, getUserFromJwt } from "./_lib/supabaseAdmin.js";
 import { parseSie4 } from "./_lib/sie.js";
-import { buildVouchersFromSie, getCompanyAccessToken, createVoucher } from "./_lib/fortnox.js";
+import { buildVouchersFromSie, getCompanyAccessToken, createVoucherOnce, zNumberOf } from "./_lib/fortnox.js";
 
 function getBearer(req) {
   const h = req.headers.authorization || req.headers.Authorization || "";
@@ -66,6 +66,7 @@ export default async function handler(req, res) {
     const okSet = new Set((existing || []).map(p => `${p.qopla_shop_id}|${p.business_date}`));
 
     const accessToken = await getCompanyAccessToken(tokenRow);
+    const claimed = new Set();
     for (const v of vouchers) {
       const shopKey = `sie:${companyId}:${voucherHash(v)}`;
       const date = v.TransactionDate;
@@ -74,11 +75,10 @@ export default async function handler(req, res) {
         continue;
       }
       try {
-        const created = await createVoucher(accessToken, v);
-        const num = `${created.VoucherSeries}${created.VoucherNumber}`;
-        await record(shopKey, date, companyId, num, "ok", source);
+        const { number: num, existed } = await createVoucherOnce(accessToken, v, claimed);
+        await record(shopKey, date, companyId, num, "ok", existed ? "Fanns redan i Fortnox" : source, zNumberOf(v.Description));
         okSet.add(`${shopKey}|${date}`);
-        results.push({ date, voucher: num, status: "ok" });
+        results.push({ date, voucher: num, status: existed ? "skipped" : "ok", message: existed ? "Fanns redan i Fortnox" : undefined });
       } catch (e) {
         await record(shopKey, date, companyId, null, "error", e.message);
         results.push({ date, status: "error", message: e.message });
@@ -94,7 +94,7 @@ export default async function handler(req, res) {
   }
 }
 
-async function record(shopKey, businessDate, companyId, voucherNumber, status, message) {
+async function record(shopKey, businessDate, companyId, voucherNumber, status, message, zNumber) {
   try {
     await sbInsert("fortnox_postings", {
       qopla_shop_id: shopKey,
@@ -102,6 +102,7 @@ async function record(shopKey, businessDate, companyId, voucherNumber, status, m
       company_id: companyId,
       voucher_series: "F",
       voucher_number: voucherNumber,
+      reference_report_id: zNumber || null,
       status,
       message: message ? String(message).slice(0, 500) : "SIE-uppladdning",
       created_at: new Date().toISOString(),

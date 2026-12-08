@@ -78,6 +78,81 @@ export async function createVoucher(accessToken, voucher) {
   return json.Voucher;
 }
 
+// ---------- Duplicate guard ----------
+// fortnox_postings only knows what wOrder booked itself. Before posting we also ask
+// Fortnox, so a day uploaded by hand (or a booking whose log write failed) isn't
+// posted twice.
+
+// Z-report number = the trailing number of a voucher description ("Woso Emporia 464").
+export function zNumberOf(description) {
+  const m = /\s(\d+)$/.exec(String(description || "").trim());
+  return m ? m[1] : null;
+}
+
+function rowSignature(rows) {
+  return (rows || [])
+    .filter(r => !r.Removed && (Number(r.Debit) || Number(r.Credit)))
+    .map(r => `${r.Account}:${round2(r.Debit || 0)}:${round2(r.Credit || 0)}`)
+    .sort()
+    .join("|");
+}
+
+async function getJson(accessToken, path) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${API_BASE}${path}`, {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+    });
+    if (res.status === 429 && attempt < 3) {
+      await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+      continue;
+    }
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Fortnox dubblettkontroll ${res.status}: ${text.slice(0, 200)}`);
+    return JSON.parse(text);
+  }
+}
+
+// Returns the existing voucher matching `voucher` (same date, and same rows or same
+// Z-report number), or null. `claimed` holds numbers already matched or created in this
+// run, so two identical Z-reports on one day don't both match the same voucher.
+export async function findExistingVoucher(accessToken, voucher, claimed = new Set()) {
+  const date = voucher.TransactionDate;
+  const series = voucher.VoucherSeries;
+  const wantedRows = rowSignature(voucher.VoucherRows);
+  const wantedText = String(voucher.Description || "").trim().toLowerCase();
+  const hasZ = !!zNumberOf(wantedText);
+
+  const sameDay = [];
+  for (let page = 1, pages = 1; page <= pages; page++) {
+    const json = await getJson(accessToken,
+      `/vouchers/sublist/${encodeURIComponent(series)}?financialyeardate=${date}&fromdate=${date}&todate=${date}&limit=500&page=${page}`);
+    pages = Number(json.MetaInformation?.["@TotalPages"] || 1);
+    sameDay.push(...(json.Vouchers || []).filter(v => v.TransactionDate === date));
+  }
+  // Likeliest matches first, so the common case costs a single detail request.
+  const sameText = v => String(v.Description || "").trim().toLowerCase() === wantedText;
+  sameDay.sort((a, b) => Number(sameText(b)) - Number(sameText(a)));
+
+  for (const v of sameDay) {
+    if (claimed.has(`${v.VoucherSeries}${v.VoucherNumber}`)) continue;
+    if (hasZ && sameText(v)) return v;
+    const full = await getJson(accessToken,
+      `/vouchers/${encodeURIComponent(v.VoucherSeries)}/${v.VoucherNumber}?financialyeardate=${date}`);
+    if (rowSignature(full.Voucher?.VoucherRows) === wantedRows) return v;
+  }
+  return null;
+}
+
+// createVoucher() unless Fortnox already has it. Returns { number: "F123", existed }.
+// A failed lookup throws: better to retry tomorrow than to book twice.
+export async function createVoucherOnce(accessToken, voucher, claimed = new Set()) {
+  const found = await findExistingVoucher(accessToken, voucher, claimed);
+  const v = found || await createVoucher(accessToken, voucher);
+  const number = `${v.VoucherSeries}${v.VoucherNumber}`;
+  claimed.add(number);
+  return { number, existed: !!found };
+}
+
 // Fetch one voucher. Returns { found: false } if it no longer exists in Fortnox
 // (deleted), { found: true, voucher } otherwise. Throws on transient errors so the
 // caller can leave the row unchanged instead of falsely flagging it deleted.

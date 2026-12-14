@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chooseDeliveryAddress,
+  dialogText,
   findNewOrders,
   findPaymentPage,
   parseSummary,
@@ -490,6 +491,26 @@ describe("order summary and warnings", () => {
     expect(warningText([])).toBeNull();
     expect(warningText(undefined)).toBeNull();
     expect(warningText(["<b>Slut i lager</b>", { message: "Levereras vecka 2" }])).toBe("Slut i lager · Levereras vecka 2");
+  });
+
+  it("reads the text of the dialog a warning points at", async () => {
+    const dialog = `<div class="modal-header"><h5>Information</h5></div><div class="modal-body">Det rekommenderade antalet för produkten 220282M är 10 infp. Vill du lägga till 10 infp i din varukorg?</div><a>Nej</a><a>Ja</a><script>$('#main-modal').on('x', function () {});</script>`;
+    expect(dialogText(dialog)).toBe("Det rekommenderade antalet för produkten 220282M är 10 infp.");
+    expect(warningText([{ Message: null, RenderUri: "/se-sv/fixed/cartdialogue/recomendQuantity?sku=1" }])).toBeNull();
+
+    mockShop();
+    const real = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, opts = {}) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/cartdialogue/recomendQuantity")) return response(200, dialog);
+      if (pathname.endsWith("/cart/AddToCart") && new URLSearchParams(opts.body).get("productNumber") === "7981") {
+        await real(url, opts);
+        return response(200, { sku: "7981", warnings: [{ Message: null, RenderUri: "/se-sv/fixed/cartdialogue/recomendQuantity?sku=7981&quantity=2" }] });
+      }
+      return real(url, opts);
+    });
+    const prepared = await prepareOrder(createSession(), order);
+    expect(prepared.added[0].warning).toBe("Det rekommenderade antalet för produkten 220282M är 10 infp.");
   });
 
   it("keeps the main article and passes the warning on", async () => {

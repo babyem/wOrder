@@ -145,11 +145,33 @@ export function warningText(warnings) {
     if (Array.isArray(w)) return w.map(one).filter(Boolean).join(" · ");
     if (typeof w === "object") {
       const text = w.message ?? w.Message ?? w.text ?? w.Text ?? w.description ?? w.Description;
-      return text ? plainText(String(text)) : JSON.stringify(w).slice(0, 160);
+      if (text) return plainText(String(text));
+      // { Message: null, RenderUri } points at a dialog; its text is fetched separately.
+      return w.RenderUri ? "" : JSON.stringify(w).slice(0, 160);
     }
     return String(w);
   };
   return one(warnings) || null;
+}
+
+// The dialogs Tingstad's warnings point at ({ RenderUri }), as site paths.
+export function warningDialogs(warnings) {
+  const list = Array.isArray(warnings) ? warnings : warnings ? [warnings] : [];
+  return list
+    .filter((w) => w && typeof w === "object" && !(w.message ?? w.Message) && typeof w.RenderUri === "string")
+    .map((w) => w.RenderUri)
+    .filter((uri) => /^\/[^/]/.test(uri));
+}
+
+// What a Tingstad dialog says, without its heading, buttons and the question it ends on:
+// "Det rekommenderade antalet för produkten 220282M är 10 infp."
+export function dialogText(html) {
+  const text = plainText(String(html || "").replace(/<script\b[\s\S]*?<\/script>/gi, " "))
+    .replace(/^\s*Information\s+/i, "")
+    .replace(/(\s+(Nej|Ja|Avbryt|OK|Stäng))+\s*$/i, "")
+    .replace(/\s*Vill du [^?]*\?\s*$/i, "")
+    .trim();
+  return text.slice(0, 200) || null;
 }
 
 const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9åäö]+/g, " ").trim();
@@ -354,7 +376,13 @@ export function createSession() {
     if (res.ok) {
       let warning = null;
       try {
-        warning = warningText(JSON.parse(text).warnings);
+        const { warnings } = JSON.parse(text);
+        const parts = [warningText(warnings)];
+        for (const uri of warningDialogs(warnings).slice(0, 2)) {
+          const dialog = await request(uri);
+          if (dialog.ok) parts.push(dialogText(await dialog.text()));
+        }
+        warning = parts.filter(Boolean).join(" · ") || null;
       } catch {
         /* no JSON, no warnings */
       }

@@ -30,6 +30,12 @@ const PILL: Record<TingstadReviewItem['status'], { label: string; className: str
   missing: { label: 'Saknas', className: 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300' },
 }
 
+// Produkten hos Tingstad: deras sök på artikelnumret (det första, om flera provades).
+const productUrl = (artnr: string | null) => {
+  const first = artnr?.split('/')[0].trim()
+  return first ? `https://www.tingstad.com/se-sv/sokresultat?q=${encodeURIComponent(first)}` : null
+}
+
 // Varor som avviker visas alltid; vanliga varor fyller på upp till så här många rader.
 const VISIBLE_ROWS = 3
 
@@ -119,7 +125,12 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
                   <div className="min-w-0">
                     <div className="text-slate-800 dark:text-zinc-100">
                       {item.quantity != null && <span className="text-slate-400 dark:text-zinc-500 tabular-nums">{item.quantity} × </span>}
-                      {item.name}
+                      {productUrl(item.artnr) ? (
+                        <a href={productUrl(item.artnr)!} target="_blank" rel="noreferrer"
+                          className="underline decoration-slate-300 dark:decoration-zinc-600 underline-offset-2 hover:decoration-slate-500">
+                          {item.name}
+                        </a>
+                      ) : item.name}
                     </div>
                     {item.status === 'alt' && <div className="text-xs text-slate-500 dark:text-zinc-400">Reservartikel {item.artnr}</div>}
                     {item.status === 'missing' && (

@@ -3,7 +3,7 @@
  * from a wOrder order. Runs entirely server-side (no userscript, no open tab).
  *
  * Body:  { location_id, location_name, products: [{ name, quantity, tingstad_id, tingstad_alt_id }] }
- * Reply: { ok, listId, listName, url, added: [...], failed: [...] }
+ * Reply: { ok, account, listId, listName, url, added: [...], failed: [...] }
  *
  * The user then opens `url` on tingstad.com, buys the whole list and checks out
  * (choosing delivery address there). Nothing is ordered from here.
@@ -52,7 +52,8 @@ export default async function handler(req, res) {
         failed: result.failed,
       });
     }
-    return res.status(200).json({ ok: true, ...result });
+    // The username (never the password) tells the user which Tingstad login owns the list.
+    return res.status(200).json({ ok: true, account: account.username, ...result });
   } catch (err) {
     console.error("[tingstad-list]", err);
     return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });

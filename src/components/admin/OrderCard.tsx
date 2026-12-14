@@ -32,6 +32,7 @@ interface TingstadList {
   added: number
   failed: string[]
   usedAlt: string[]
+  account?: string
 }
 
 interface TingstadListResponse {
@@ -39,6 +40,7 @@ interface TingstadListResponse {
   error?: string
   url?: string | null
   listName?: string
+  account?: string
   added?: { name: string; artnr: string; quantity: number; usedAlt: boolean }[]
   failed?: { name: string; artnr: string | null; reason: string }[]
 }
@@ -477,6 +479,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         added: body.added?.length ?? 0,
         failed,
         usedAlt,
+        account: body.account,
       })
       if (failed.length > 0) toast.error(`Lista skapad — ${failed.length} ${failed.length === 1 ? 'vara' : 'varor'} kom inte med`, { duration: 8000 })
       else toast.success(`✓ Inköpslista skapad hos Tingstad (${body.added?.length ?? 0} varor)`, { duration: 6000 })
@@ -651,8 +654,13 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
             <div>
               <div className="font-medium">Inköpslista klar: {tingstadList.name}</div>
-              <div className="opacity-80">
-                {tingstadList.added} {tingstadList.added === 1 ? 'vara' : 'varor'}. Öppna listan, köp allt och välj leveransadress{order.location?.name ? ` för ${order.location.name}` : ''} i kassan.
+              <ol className="opacity-80 list-decimal pl-4 space-y-0.5 mt-1">
+                <li>Öppna listan ({tingstadList.added} {tingstadList.added === 1 ? 'vara' : 'varor'}){tingstadList.account ? <> — inloggad som <span className="font-medium">{tingstadList.account}</span></> : null}</li>
+                <li>Tryck <span className="font-medium">Köp allt</span> — då hamnar varorna i varukorgen</li>
+                <li>Välj leveransadress{order.location?.name ? ` för ${order.location.name}` : ''} i kassan</li>
+              </ol>
+              <div className="opacity-80 mt-1">
+                Hamnar du på startsidan är du inloggad på fel Tingstad-konto: logga ut och öppna listan igen.
               </div>
             </div>
             {tingstadList.usedAlt.length > 0 && (
@@ -668,6 +676,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               <a href={tingstadList.url} target="_blank" rel="noreferrer"
                 className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
                 <ShoppingBag size={12} /> Öppna hos Tingstad
+              </a>
+              <a href="https://www.tingstad.com/se-sv/fixed/logout" target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
+                Logga ut hos Tingstad
               </a>
               <button
                 onClick={() => { setTingstadList(null); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}

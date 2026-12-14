@@ -31,7 +31,7 @@ import {
 } from '../../hooks/useOrderFlow'
 import {
   resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
-  timesFor, effectiveVendor, DEFAULT_FLOW_SETTINGS, planAutoSend, autoSendWindowStart,
+  timesFor, effectiveVendor, DEFAULT_FLOW_SETTINGS, planAutoSend, autoSendWindowStart, AUTO_HOLD_TEXT,
   type ColumnState, type OrdererPick,
 } from '../../lib/orderFlow'
 import { cardAutoSendMap } from '../../lib/autoSendCard'
@@ -453,6 +453,19 @@ export default function OrdersPage() {
       .sort((a, b) => Number(b.open) - Number(a.open) || a.name.localeCompare(b.name, 'sv'))
   }, [expressData, columns])
   const [vendorView, setVendorView] = useState<string | null>(null)
+
+  // Vad det automatiska utskicket gör med leverantören i dag (samma plan som korten visar)
+  const vendorSendNote = (vendor: string): string => {
+    if (!flow?.settings.autoSend) return ''
+    if (sendRan) return 'Dagens utskick är gjort'
+    const decisions = autoPlan.filter(d => d.vendor === vendor)
+    if (!decisions.length) return ''
+    const dry = flow.settings.dryRun ? ' · torrkörning' : ''
+    const send = decisions.find(d => d.action === 'send')
+    if (send) return `${send.channel === 'sms' ? 'SMS från Macen' : 'Mailas automatiskt'} ${flowTimes.send}${dry}`
+    const reason = decisions[0].reason
+    return `Skickas för hand${reason ? ` · ${AUTO_HOLD_TEXT[reason]}` : ''}`
+  }
 
   const vendorViewData = (() => {
     if (!vendorView) return null
@@ -1105,7 +1118,7 @@ export default function OrdersPage() {
             await markVendorDoneAcrossOrders(vendorViewData.name, vendorViewData.orderIds)
             setVendorView(null)
           }}
-          sendNote={flow?.settings.autoSend ? `Skickas automatiskt ${flowTimes.send}${flow.settings.dryRun ? ' · torrkörning' : ''}` : ''}
+          sendNote={vendorSendNote(vendorViewData?.name ?? '')}
         />
       )}
 

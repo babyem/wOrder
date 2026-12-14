@@ -33,6 +33,17 @@ interface TingstadList {
   failed: string[]
   usedAlt: string[]
   account?: string
+  cartUrl?: string            // listan med shopAll=true — Tingstad lägger allt i varukorgen
+  checkoutUrl?: string
+  carted?: boolean            // länken ovan är redan öppnad (öppnas den igen dubblas varukorgen)
+  address?: TingstadAddress | null
+  addresses?: TingstadAddress[] // val när butikens adress inte kunde räknas ut
+}
+
+interface TingstadAddress {
+  id: string
+  label: string
+  detail: string
 }
 
 interface TingstadListResponse {
@@ -41,6 +52,10 @@ interface TingstadListResponse {
   url?: string | null
   listName?: string
   account?: string
+  cartUrl?: string
+  checkoutUrl?: string
+  address?: TingstadAddress | null
+  addresses?: TingstadAddress[]
   added?: { name: string; artnr: string; quantity: number; usedAlt: boolean }[]
   failed?: { name: string; artnr: string | null; reason: string }[]
 }
@@ -444,6 +459,37 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   // Varukorgen hos Tingstad är bunden till webbläsarsessionen, men inköpslistor är
   // bundna till kontot. /api/tingstad-list loggar in och skapar listan i bakgrunden;
   // användaren öppnar listan, köper allt och väljer leveransadress i Tingstads kassa.
+  // Vald leveransadress per butik minns vi på enheten, för konton där butikens namn
+  // inte går att känna igen bland Tingstad-kontots adresser.
+  const tingstadAddressKey = `tingstad_address_${order.location_id}`
+  const [settingTingstadAddress, setSettingTingstadAddress] = useState(false)
+
+  const handlePickTingstadAddress = async (address: TingstadAddress) => {
+    if (!tingstadList) return
+    setSettingTingstadAddress(true)
+    try {
+      const res = await authedFetch('/api/tingstad-list', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'address',
+          location_id: order.location_id,
+          location_name: order.location?.name ?? '',
+          address_id: address.id,
+        }),
+      })
+      const body = await res.json().catch(() => null) as TingstadListResponse | null
+      if (!res.ok || !body?.ok || !body.address) throw new Error(body?.error ?? `HTTP ${res.status}`)
+      localStorage.setItem(tingstadAddressKey, body.address.id)
+      setTingstadList({ ...tingstadList, address: body.address, addresses: [] })
+      toast.success(`✓ Leveransadress: ${body.address.label}`)
+    } catch (err) {
+      toast.error(`Tingstad: ${err instanceof Error ? err.message : String(err)}`, { duration: 8000 })
+    } finally {
+      setSettingTingstadAddress(false)
+    }
+  }
+
   const handleSendToTingstad = async () => {
     if (tingstadVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === tingstadVendorName)), tingstadVendorName)) return
     const products = tingstadItems
@@ -465,6 +511,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         body: JSON.stringify({
           location_id: order.location_id,
           location_name: order.location?.name ?? '',
+          address_id: localStorage.getItem(tingstadAddressKey) ?? undefined,
           products,
         }),
         signal: controller.signal,
@@ -480,6 +527,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         failed,
         usedAlt,
         account: body.account,
+        cartUrl: body.cartUrl,
+        checkoutUrl: body.checkoutUrl,
+        address: body.address ?? null,
+        addresses: body.addresses ?? [],
       })
       if (failed.length > 0) toast.error(`Lista skapad — ${failed.length} ${failed.length === 1 ? 'vara' : 'varor'} kom inte med`, { duration: 8000 })
       else toast.success(`✓ Inköpslista skapad hos Tingstad (${body.added?.length ?? 0} varor)`, { duration: 6000 })
@@ -653,16 +704,41 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         {tingstadList && (
           <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
             <div>
-              <div className="font-medium">Inköpslista klar: {tingstadList.name}</div>
-              <ol className="opacity-80 list-decimal pl-4 space-y-0.5 mt-1">
-                <li>Öppna listan ({tingstadList.added} {tingstadList.added === 1 ? 'vara' : 'varor'}){tingstadList.account ? <> — inloggad som <span className="font-medium">{tingstadList.account}</span></> : null}</li>
-                <li>Tryck <span className="font-medium">Köp allt</span> — då hamnar varorna i varukorgen</li>
-                <li>Välj leveransadress{order.location?.name ? ` för ${order.location.name}` : ''} i kassan</li>
-              </ol>
-              <div className="opacity-80 mt-1">
-                Hamnar du på startsidan är du inloggad på fel Tingstad-konto: logga ut och öppna listan igen.
+              <div className="font-medium">Klart hos Tingstad: {tingstadList.name}</div>
+              <div className="opacity-80">
+                {tingstadList.added} {tingstadList.added === 1 ? 'vara' : 'varor'}
+                {tingstadList.account ? <> · konto <span className="font-medium">{tingstadList.account}</span></> : null}
               </div>
             </div>
+            {tingstadList.address && (
+              <div className="flex items-start gap-1.5 text-emerald-700 dark:text-emerald-400">
+                <CheckCircle size={13} className="shrink-0 mt-0.5" />
+                <span>Leveransadress vald: <span className="font-medium">{tingstadList.address.label}</span>{tingstadList.address.detail ? ` — ${tingstadList.address.detail}` : ''}</span>
+              </div>
+            )}
+            {!tingstadList.address && (tingstadList.addresses?.length ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <span>Välj leveransadress{order.location?.name ? ` för ${order.location.name}` : ''} (sparas till nästa gång):</span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {tingstadList.addresses!.map(a => (
+                    <button
+                      key={a.id}
+                      onClick={() => handlePickTingstadAddress(a)}
+                      disabled={settingTingstadAddress}
+                      className="text-left px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 disabled:opacity-50 transition-colors">
+                      <span className="font-medium">{a.label}</span>
+                      {a.detail ? <span className="block opacity-80">{a.detail}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!tingstadList.address && (tingstadList.addresses?.length ?? 0) === 0 && (
+              <div className="opacity-80">Kontrollera leveransadressen{order.location?.name ? ` för ${order.location.name}` : ''} i kassan.</div>
+            )}
             {tingstadList.usedAlt.length > 0 && (
               <div className="opacity-80">Alternativ artikel användes: {tingstadList.usedAlt.join(', ')}</div>
             )}
@@ -672,20 +748,40 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                 <span>Kom inte med: {tingstadList.failed.join(', ')}</span>
               </div>
             )}
+            <div className="opacity-80">
+              {tingstadList.carted
+                ? 'Varorna är lagda i varukorgen. Granska och slutför köpet i kassan.'
+                : 'Knappen öppnar Tingstad och lägger alla varor i varukorgen. Hamnar du på startsidan är du inloggad på fel konto: logga ut och försök igen.'}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <a href={tingstadList.url} target="_blank" rel="noreferrer"
-                className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
-                <ShoppingBag size={12} /> Öppna hos Tingstad
-              </a>
-              <a href="https://www.tingstad.com/se-sv/fixed/logout" target="_blank" rel="noreferrer"
-                className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
-                Logga ut hos Tingstad
-              </a>
+              {!tingstadList.carted ? (
+                <a href={tingstadList.cartUrl ?? tingstadList.url} target="_blank" rel="noreferrer"
+                  onClick={() => setTingstadList({ ...tingstadList, carted: true })}
+                  className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
+                  <ShoppingBag size={12} /> Lägg i varukorgen
+                </a>
+              ) : (
+                <>
+                  <a href={tingstadList.checkoutUrl ?? 'https://www.tingstad.com/se-sv/kassa'} target="_blank" rel="noreferrer"
+                    className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
+                    <ShoppingBag size={12} /> Öppna kassan
+                  </a>
+                  <button
+                    onClick={() => setTingstadList({ ...tingstadList, carted: false })}
+                    className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
+                    Blev inte lagd
+                  </button>
+                </>
+              )}
               <button
                 onClick={() => { setTingstadList(null); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}
                 className="flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 font-medium transition-colors">
                 <CheckCircle size={12} /> Beställt
               </button>
+              <a href="https://www.tingstad.com/se-sv/fixed/logout" target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
+                Logga ut hos Tingstad
+              </a>
               <button
                 onClick={() => setTingstadList(null)}
                 className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">

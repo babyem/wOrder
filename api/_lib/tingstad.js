@@ -13,6 +13,13 @@
 //        → { status: "ok", data: { listId, listName } }
 //   POST /se-sv/fixed/customerproductlists/addtolist          { id, productNumber, quantity, ticketId }
 //        → { status: "ok" }; unknown article → HTTP 500
+//   GET  /se-sv/fixed/account/showDefaultDeliveryAddressModal → HTML form with one radio
+//        (selectedAddressId) per delivery address on the account
+//   POST /se-sv/fixed/account/updateDefaultAddress            form: address.id (repeated), selectedAddressId
+//        The default address belongs to the account and is what the checkout preselects.
+//
+// Opening the list with &shopAll=true makes Tingstad's own page script put the whole
+// list in the cart of whoever opens it (verified 2026-12-14).
 
 const BASE = "https://www.tingstad.com";
 const PREFIX = "/se-sv";
@@ -21,6 +28,59 @@ const USER_AGENT =
 
 export function listUrl(listId) {
   return `${BASE}${PREFIX}/nya-mina-sidor/favoritlistor/lista?listId=${encodeURIComponent(listId)}`;
+}
+
+const decodeEntities = (text) =>
+  text
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ");
+
+const plainText = (html) => decodeEntities(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+
+// Delivery addresses from the "Ändra leveransadress" modal:
+// [{ id, label, detail, selected }] — label is the address name, detail its lines.
+export function parseAddresses(html) {
+  const addresses = [];
+  const blocks = String(html || "").split(/(?=<input[^>]*name="address\.id")/i).slice(1);
+  for (const block of blocks) {
+    const radio = /<input[^>]*name="selectedAddressId"[^>]*>/i.exec(block);
+    if (!radio) continue;
+    const id = /value="([^"]+)"/i.exec(radio[0])?.[1];
+    if (!id) continue;
+    const after = block.slice(radio.index + radio[0].length);
+    const labelEnd = after.search(/<\/label>/i);
+    const label = plainText(labelEnd >= 0 ? after.slice(0, labelEnd) : "");
+    const spans = [...after.matchAll(/<span[^>]*>([\s\S]*?)<\/span>/gi)].map((m) => plainText(m[1])).filter(Boolean);
+    addresses.push({ id, label, detail: spans.join(", "), selected: /\schecked/i.test(radio[0]) });
+  }
+  return addresses;
+}
+
+const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9åäö]+/g, " ").trim();
+
+// Which delivery address belongs to a store: an explicit id wins, then the text
+// configured for the store, then the store's own name. A text matches when every
+// word of it occurs in the address; an ambiguous match counts as no match.
+export function matchAddress(addresses, { addressId, hint, locationName } = {}) {
+  if (addressId) {
+    const byId = addresses.find((a) => String(a.id) === String(addressId));
+    if (byId) return byId;
+  }
+  for (const text of [hint, locationName]) {
+    const words = norm(text).split(" ").filter(Boolean);
+    if (words.length === 0) continue;
+    const hits = addresses.filter((a) => {
+      const haystack = ` ${norm(`${a.label} ${a.detail}`)} `;
+      return words.every((w) => haystack.includes(` ${w} `));
+    });
+    if (hits.length === 1) return hits[0];
+  }
+  return null;
 }
 
 // Picks the Tingstad login for a store. TINGSTAD_ACCOUNTS is JSON keyed by location
@@ -153,7 +213,40 @@ export function createSession() {
     throw new Error("Inloggningen på Tingstad misslyckades — kontrollera användarnamn och lösenord");
   }
 
-  return { request, postJson, login, isLoggedIn };
+  async function getAddresses() {
+    const res = await request(`${PREFIX}/fixed/account/showDefaultDeliveryAddressModal`);
+    if (!res.ok) return [];
+    return parseAddresses(await res.text());
+  }
+
+  // Makes `id` the account's default delivery address; true once Tingstad reports it selected.
+  async function setDefaultAddress(id, addresses) {
+    const body = new URLSearchParams();
+    for (const a of addresses) body.append("address.id", a.id);
+    body.append("selectedAddressId", id);
+    await request(`${PREFIX}/fixed/account/updateDefaultAddress`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+      body: body.toString(),
+    });
+    const after = await getAddresses();
+    return after.some((a) => String(a.id) === String(id) && a.selected);
+  }
+
+  return { request, postJson, login, isLoggedIn, getAddresses, setDefaultAddress };
+}
+
+// Points the account's default delivery address at the store's address.
+// Returns { address, changed, addresses }: `address` is null when the store could not
+// be matched (the caller then lets the user pick from `addresses`).
+export async function chooseDeliveryAddress(session, { addressId, hint, locationName } = {}) {
+  const addresses = await session.getAddresses();
+  if (addresses.length === 0) return { address: null, changed: false, addresses };
+  const wanted = addresses.length === 1 ? addresses[0] : matchAddress(addresses, { addressId, hint, locationName });
+  if (!wanted) return { address: null, changed: false, addresses };
+  if (wanted.selected) return { address: wanted, changed: false, addresses };
+  const ok = await session.setDefaultAddress(wanted.id, addresses);
+  return { address: ok ? wanted : null, changed: ok, addresses, failed: !ok };
 }
 
 // Creates one purchase list holding `items` ([{ name, quantity, tingstad_id, tingstad_alt_id }]).

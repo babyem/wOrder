@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPurchaseList, createSession, listUrl, pickAccount } from "../tingstad.js";
+import {
+  chooseDeliveryAddress,
+  createPurchaseList,
+  createSession,
+  listUrl,
+  matchAddress,
+  parseAddresses,
+  pickAccount,
+} from "../tingstad.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -121,5 +129,86 @@ describe("createPurchaseList", () => {
     expect(result.listId).toBeNull();
     expect(result.url).toBeNull();
     expect(result.failed).toHaveLength(1);
+  });
+});
+
+// The "Ändra leveransadress" modal as Tingstad renders it.
+function addressModal(selectedId) {
+  const row = (id, label, lines) => `
+    <div><input name="address.id" type="hidden" value="${id}" id="address_id">
+      <div><label><input name="selectedAddressId" type="radio" value="${id}"${id === selectedId ? ' checked="checked"' : ""}>
+        ${label}</label>
+        <div>${lines.map((l) => `<span>${l}</span>`).join("")}</div></div></div>`;
+  return `<form id="ajax_form" action="/se-sv/fixed/account/updateDefaultAddress">
+    ${row("331660", "WOSO SUSHI &amp; SALAD", ["1 - WOSO SUSHI &amp; SALAD", "HYLLIE STATIONSVÄG 22", "215 32 MALMÖ"])}
+    ${row("544005", "IZAKAI EMPORIA", ["IZAKAI EMPORIA", "HYLLIE STATIONSVÄG 22", "215 32 MALMÖ"])}
+    ${row("437503", "NN IMPORT (WOSO)", ["NN IMPORT (WOSO)", "Silverviksgatan 3"])}
+  </form>`;
+}
+
+function mockAddresses(initial = "331660") {
+  const state = { selected: initial, posts: [] };
+  vi.stubGlobal("fetch", vi.fn(async (url, opts = {}) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/showDefaultDeliveryAddressModal")) return response(200, addressModal(state.selected));
+    if (path.endsWith("/updateDefaultAddress")) {
+      state.posts.push(opts.body);
+      state.selected = new URLSearchParams(opts.body).get("selectedAddressId");
+      return response(200, { status: "ok" });
+    }
+    return response(404, "");
+  }));
+  return state;
+}
+
+describe("delivery addresses", () => {
+  const addresses = parseAddresses(addressModal("331660"));
+
+  it("parses id, name, lines and the selected one", () => {
+    expect(addresses).toEqual([
+      { id: "331660", label: "WOSO SUSHI & SALAD", detail: "1 - WOSO SUSHI & SALAD, HYLLIE STATIONSVÄG 22, 215 32 MALMÖ", selected: true },
+      { id: "544005", label: "IZAKAI EMPORIA", detail: "IZAKAI EMPORIA, HYLLIE STATIONSVÄG 22, 215 32 MALMÖ", selected: false },
+      { id: "437503", label: "NN IMPORT (WOSO)", detail: "NN IMPORT (WOSO), Silverviksgatan 3", selected: false },
+    ]);
+  });
+
+  it("matches a store by its name", () => {
+    expect(matchAddress(addresses, { locationName: "Izakai Emporia" }).id).toBe("544005");
+  });
+
+  it("does not guess when the name fits no single address", () => {
+    expect(matchAddress(addresses, { locationName: "Woso Emporia" })).toBeNull();
+    expect(matchAddress(addresses, { locationName: "Woso" })).toBeNull(); // two addresses contain "woso"
+  });
+
+  it("prefers an explicit id, then the configured text", () => {
+    expect(matchAddress(addresses, { addressId: "437503", locationName: "Izakai Emporia" }).id).toBe("437503");
+    expect(matchAddress(addresses, { hint: "woso sushi", locationName: "Woso Emporia" }).id).toBe("331660");
+  });
+
+  it("switches the account default and confirms it", async () => {
+    const state = mockAddresses("331660");
+    const choice = await chooseDeliveryAddress(createSession(), { locationName: "Izakai Emporia" });
+    expect(choice.address.id).toBe("544005");
+    expect(choice.changed).toBe(true);
+    expect(state.posts).toHaveLength(1);
+    expect(state.posts[0]).toContain("selectedAddressId=544005");
+    expect(state.posts[0]).toContain("address.id=331660");
+  });
+
+  it("leaves an already correct default alone", async () => {
+    const state = mockAddresses("544005");
+    const choice = await chooseDeliveryAddress(createSession(), { locationName: "Izakai Emporia" });
+    expect(choice.address.id).toBe("544005");
+    expect(choice.changed).toBe(false);
+    expect(state.posts).toHaveLength(0);
+  });
+
+  it("offers the addresses when the store cannot be matched", async () => {
+    const state = mockAddresses("331660");
+    const choice = await chooseDeliveryAddress(createSession(), { locationName: "Woso Emporia" });
+    expect(choice.address).toBeNull();
+    expect(choice.addresses).toHaveLength(3);
+    expect(state.posts).toHaveLength(0);
   });
 });

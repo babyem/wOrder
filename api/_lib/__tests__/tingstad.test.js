@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chooseDeliveryAddress,
+  findNewOrders,
   findPaymentPage,
+  parseSummary,
+  warningText,
   startCardPayment,
   createPurchaseList,
   createSession,
@@ -469,5 +472,53 @@ describe("card payment", () => {
   it("finds an auto-posting form to the provider", () => {
     const page = findPaymentPage({ text: '<form method="post" action="https://secure.pay.com/start"><input type="hidden" name="token" value="a&amp;b"></form>' });
     expect(page).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "a&b"]] } });
+  });
+});
+
+describe("order summary and warnings", () => {
+  it("takes the amount to pay, not the total without VAT", () => {
+    const html = "<div>Varuvärde (exkl. moms) 2 253,00SEK NPA-avgift 190,64SEK Fraktkostnad 0,00SEK Totalt (exkl. moms) 2 444,09SEK Moms 610,91SEK Öresutjämning 0,45SEK Totalt att betala: 3 055,00SEK</div>";
+    expect(parseSummary(html).total).toBe(3055);
+  });
+
+  it("falls back to the largest total", () => {
+    expect(parseSummary("<p>Totalt exkl. moms 100,00SEK Moms 25,00SEK Totalt 125,00SEK</p>").total).toBe(125);
+    expect(parseSummary("<p>inget</p>").total).toBeNull();
+  });
+
+  it("reads Tingstad's cart warnings in whatever shape they come", () => {
+    expect(warningText([])).toBeNull();
+    expect(warningText(undefined)).toBeNull();
+    expect(warningText(["<b>Slut i lager</b>", { message: "Levereras vecka 2" }])).toBe("Slut i lager · Levereras vecka 2");
+  });
+
+  it("keeps the main article and passes the warning on", async () => {
+    mockShop();
+    const real = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, opts = {}) => {
+      if (new URL(url).pathname.endsWith("/cart/AddToCart") && new URLSearchParams(opts.body).get("productNumber") === "7981") {
+        await real(url, opts);
+        return response(200, { quantityTotal: 1, sku: "7981", warnings: ["Tillfälligt slut"] });
+      }
+      return real(url, opts);
+    });
+    const prepared = await prepareOrder(createSession(), order);
+    expect(prepared.added.map((a) => [a.artnr, a.usedAlt, a.warning])).toEqual([["7981", false, "Tillfälligt slut"], ["5982", false, null]]);
+  });
+});
+
+describe("findNewOrders", () => {
+  it("finds the order that was not there before the payment", async () => {
+    const state = mockShop();
+    const session = createSession();
+    expect(await findNewOrders(session, { known: ["1000001"], since: "2026-12-14" })).toEqual([]);
+    state.orders.push("1000002");
+    expect(await findNewOrders(session, { known: ["1000001"], since: "2026-12-14" })).toEqual([{ nr: "1000002", date: "2026-12-14" }]);
+    expect(await findNewOrders(session, { known: ["1000001"], since: "2026-12-15" })).toEqual([]);
+  });
+
+  it("returns null when the order list cannot be read", async () => {
+    mockShop({ ordersReadable: false });
+    expect(await findNewOrders(createSession(), { known: [], since: "2026-12-14" })).toBeNull();
   });
 });

@@ -112,7 +112,11 @@ export function parseSummary(html) {
   const lines = [...text.matchAll(/([^\d]+?)\s*:?\s*(-?[\d\s\u00a0.]+,\d{2})\s*SEK/g)]
     .map((m) => ({ label: m[1].replace(/[:\s]+$/, "").trim(), amount: sek(m[2]) }))
     .filter((l) => l.label && l.amount != null);
-  const total = lines.find((l) => /totalt/i.test(l.label))?.amount ?? null;
+  // The amount to pay, VAT included. The summary also has a total without VAT, so take
+  // the line that says "att betala"; failing that the largest total.
+  const totals = lines.filter((l) => /totalt|summa/i.test(l.label));
+  const pay = lines.filter((l) => /att betala/i.test(l.label)).pop() ?? lines.filter((l) => /inkl/i.test(l.label)).pop();
+  const total = pay?.amount ?? (totals.length ? Math.max(...totals.map((l) => l.amount)) : null);
   return { lines, total };
 }
 
@@ -130,6 +134,22 @@ export function parseOrders(html) {
   }
   if (orders.length === 0 && !/Ordernummer/i.test(String(html || ""))) return null;
   return orders;
+}
+
+// Tingstad's warnings for a cart row (stock, backorder) as one line of text, or null.
+// Their shape is not documented: take strings as they are and the message of objects.
+export function warningText(warnings) {
+  const one = (w) => {
+    if (!w) return "";
+    if (typeof w === "string") return plainText(w);
+    if (Array.isArray(w)) return w.map(one).filter(Boolean).join(" · ");
+    if (typeof w === "object") {
+      const text = w.message ?? w.Message ?? w.text ?? w.Text ?? w.description ?? w.Description;
+      return text ? plainText(String(text)) : JSON.stringify(w).slice(0, 160);
+    }
+    return String(w);
+  };
+  return one(warnings) || null;
 }
 
 const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9åäö]+/g, " ").trim();
@@ -331,7 +351,15 @@ export function createSession() {
       body: new URLSearchParams({ productNumber: artnr, amount: String(amount), productId: "", ticketId: "" }).toString(),
     });
     const text = await res.text();
-    if (res.ok) return { ok: true, reason: null };
+    if (res.ok) {
+      let warning = null;
+      try {
+        warning = warningText(JSON.parse(text).warnings);
+      } catch {
+        /* no JSON, no warnings */
+      }
+      return { ok: true, reason: null, warning };
+    }
     let reason = `HTTP ${res.status}`;
     try {
       reason = JSON.parse(text).errorMessage || reason;
@@ -418,15 +446,17 @@ export async function prepareOrder(session, { items, addressId, hint, locationNa
     }
     let used = null;
     let reason = null;
+    let warning = null;
     for (const artnr of candidates) {
       const r = await session.addToCart(artnr, quantity);
       if (r.ok) {
         used = artnr;
+        warning = r.warning ?? null;
         break;
       }
       reason = r.reason;
     }
-    if (used) added.push({ name: item.name, artnr: used, quantity, usedAlt: used !== candidates[0] });
+    if (used) added.push({ name: item.name, artnr: used, quantity, usedAlt: used !== candidates[0], warning });
     else failed.push({ name: item.name, artnr: candidates.join(" / "), reason: reason || "kunde inte läggas i varukorgen" });
   }
 
@@ -669,4 +699,16 @@ export async function startCardPayment(session, prepared) {
   }
   if (payment?.next) payment = null;
   return { payment, errors: [], shape };
+}
+
+// Orders that have appeared in Tingstad's order list since `known` (order numbers) was
+// read, dated `since` (YYYY-MM-DD) or later. A card order only shows up there once it is
+// paid, so a new order is the proof of payment. null when the list cannot be read.
+export async function findNewOrders(session, { known, since }) {
+  const orders = await session.getOrders();
+  if (!orders) return null;
+  const seen = new Set((known || []).map(String));
+  return orders
+    .filter((o) => !seen.has(o.nr) && (!since || o.date >= since))
+    .sort((a, b) => Number(b.nr) - Number(a.nr));
 }

@@ -16,6 +16,7 @@ import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
+import TingstadReviewDialog, { type TingstadReview } from './TingstadReviewDialog'
 
 interface Props {
   order: OrderWithDetails
@@ -44,7 +45,7 @@ interface TingstadPreview {
   ok?: boolean
   error?: string
   account?: string
-  added?: { name: string; artnr: string; quantity: number; usedAlt: boolean }[]
+  added?: { name: string; artnr: string; quantity: number; usedAlt: boolean; warning?: string | null }[]
   failed?: { name: string; artnr: string | null; reason: string }[]
   address?: TingstadAddress | null
   addresses?: TingstadAddress[]
@@ -53,7 +54,14 @@ interface TingstadPreview {
   placed?: boolean | null
   orderNumber?: string | null
   payment?: TingstadPaymentPage | null
+  knownOrders?: string[] | null
+  since?: string
+  paid?: boolean
 }
+
+// En kortorder som väntar på betalning. knownOrders = Tingstads orderlista före
+// beställningen; en order som inte finns där är beviset på att betalningen gått igenom.
+type TingstadPending = TingstadPaymentPage & { total: number; knownOrders?: string[] | null; since?: string }
 
 // Tingstads betalleverantörs sida för en kortorder: en länk, eller ett formulär att posta.
 interface TingstadPaymentPage {
@@ -518,6 +526,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   // Servern bygger ordern i en egen Tingstad-session (varukorg + leveransadress),
   // vi visar summan och lägger ordern först när användaren bekräftat.
   const [orderingTingstad, setOrderingTingstad] = useState(false)
+  // Bekräftelserutan före en Tingstad-order; `answer` löser ut väntan i handleOrderTingstad.
+  const [tingstadReview, setTingstadReview] = useState<{ review: TingstadReview; answer: (ok: boolean) => void } | null>(null)
+  const reviewTingstadOrder = (review: TingstadReview) => new Promise<boolean>(resolve => {
+    setTingstadReview({ review, answer: ok => { setTingstadReview(null); resolve(ok) } })
+  })
   const [tingstadAddressChoices, setTingstadAddressChoices] = useState<TingstadAddress[] | null>(null)
   // Ordern skickades men Tingstad gick inte att läsa av efteråt: får inte skickas igen på måfå.
   const [tingstadUnsure, setTingstadUnsureState] = useState(() => localStorage.getItem(`tingstad_unsure_${order.id}`) === '1')
@@ -528,11 +541,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   }
 
   // Kortorder som väntar på betalning hos Tingstads betalleverantör
-  const [tingstadPayment, setTingstadPaymentState] = useState<(TingstadPaymentPage & { total: number }) | null>(() => {
-    try { return JSON.parse(localStorage.getItem(`tingstad_payment_${order.id}`) ?? 'null') as (TingstadPaymentPage & { total: number }) | null }
+  const [tingstadPayment, setTingstadPaymentState] = useState<TingstadPending | null>(() => {
+    try { return JSON.parse(localStorage.getItem(`tingstad_payment_${order.id}`) ?? 'null') as TingstadPending | null }
     catch { return null }
   })
-  const setTingstadPayment = (payment: (TingstadPaymentPage & { total: number }) | null) => {
+  const setTingstadPayment = (payment: TingstadPending | null) => {
     setTingstadPaymentState(payment)
     if (payment) localStorage.setItem(`tingstad_payment_${order.id}`, JSON.stringify(payment))
     else localStorage.removeItem(`tingstad_payment_${order.id}`)
@@ -573,6 +586,48 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     }
   }
 
+  // Fråga Tingstad om kortordern är betald. Betald = ny order i deras orderlista.
+  const [checkingTingstad, setCheckingTingstad] = useState(false)
+  const checkTingstadPayment = async (manual: boolean) => {
+    const pending = tingstadPayment
+    if (!pending?.knownOrders || checkingTingstad) return
+    setCheckingTingstad(true)
+    try {
+      const { res, body } = await callTingstad({ action: 'check', known_orders: pending.knownOrders, since: pending.since })
+      if (!res.ok || !body?.ok) throw new Error(body?.error ?? `HTTP ${res.status}`)
+      if (body.paid) {
+        setTingstadPayment(null)
+        setTingstadList(null)
+        if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames)
+        toast.success(`✓ Betalt — Tingstad-order ${body.orderNumber ?? ''} lagd`.replace('  ', ' '), { duration: 8000 })
+      } else if (manual) {
+        toast('Ingen betald order hos Tingstad än', { duration: 5000 })
+      }
+    } catch (err) {
+      if (manual) toast.error(`Tingstad: ${err instanceof Error ? err.message : String(err)}`, { duration: 8000 })
+    } finally {
+      setCheckingTingstad(false)
+    }
+  }
+  // Kolla själv när användaren kommer tillbaka från betalsidan, och några gånger till.
+  const checkTingstadRef = useRef(checkTingstadPayment)
+  checkTingstadRef.current = checkTingstadPayment
+  const awaitingTingstad = !!tingstadPayment?.knownOrders
+  useEffect(() => {
+    if (!awaitingTingstad) return
+    let tries = 0
+    const tick = () => { if (document.visibilityState === 'visible' && tries++ < 12) checkTingstadRef.current(false) }
+    const onVisible = () => { if (document.visibilityState === 'visible') checkTingstadRef.current(false) }
+    const timer = setInterval(tick, 30_000)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [awaitingTingstad])
+
   const handleOrderTingstad = async (payment: 'invoice' | 'card', skipQtyCheck = false) => {
     const byCard = payment === 'card'
     setTingstadPayKind(payment)
@@ -598,22 +653,15 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         throw new Error(blocking.join(' · ') || 'Kunde inte läsa ordersumman hos Tingstad')
       }
 
-      const ok = await confirmDialog({
-        title: byCard ? 'Beställ hos Tingstad med kort?' : 'Beställ hos Tingstad på faktura?',
-        message: byCard
-          ? `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern skickas när du bekräftar, sedan betalar du på Tingstads betalsida.`
-          : `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern läggs direkt när du bekräftar.`,
-        details: [
-          { label: 'Leveransadress', value: preview.address?.label ?? 'Kontots adress', hint: preview.address?.detail, tone: 'blue' },
-          ...(preview.summary?.lines ?? [])
-            .filter(l => !/totalt/i.test(l.label))
-            .map(l => ({ label: l.label, value: formatSek(l.amount), tone: 'neutral' as const })),
-          { label: 'Totalt att betala', value: formatSek(total), tone: 'blue' },
-          ...added.filter(a => a.usedAlt).map(a => ({ label: a.name, value: 'Alternativ artikel', hint: a.artnr, tone: 'amber' as const })),
-          ...failed.map(f => ({ label: f.name, value: 'Kommer inte med', hint: f.reason, tone: 'red' as const })),
+      const ok = await reviewTingstadOrder({
+        payment,
+        addressLabel: preview.address?.label ?? order.location?.name ?? 'Kontots leveransadress',
+        addressDetail: preview.address?.detail,
+        total,
+        items: [
+          ...added.map(a => ({ name: a.name, quantity: a.quantity, artnr: a.artnr, status: a.usedAlt ? 'alt' as const : 'ok' as const, note: a.warning })),
+          ...failed.map(f => ({ name: f.name, artnr: f.artnr, status: 'missing' as const, note: f.reason })),
         ],
-        confirmLabel: byCard ? 'Gå till betalning' : 'Slutför beställning',
-        cancelLabel: 'Avbryt',
       })
       if (!ok) return
 
@@ -627,7 +675,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       if (!orderRes.ok || !placed?.ok) throw new Error(placed?.error ?? `HTTP ${orderRes.status}`)
       if (byCard) {
         if (placed.payment?.url || placed.payment?.form) {
-          setTingstadPayment({ ...placed.payment, total })
+          setTingstadPayment({ ...placed.payment, total, knownOrders: placed.knownOrders, since: placed.since })
           toast.success('Ordern är skickad — öppna betalsidan och betala', { duration: 8000 })
         } else {
           // Ordern gick iväg men Tingstad gav ingen betalsida: kan ligga obetald hos dem.
@@ -876,7 +924,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
             <div>
               <div className="font-medium">Ordern väntar på betalning: {formatSek(tingstadPayment.total)}</div>
-              <div className="opacity-80">Betala med kort på Tingstads betalsida. Ordern gäller först när betalningen gått igenom.</div>
+              <div className="opacity-80">
+                {tingstadPayment.knownOrders
+                  ? 'Betala med kort på Tingstads betalsida. Ordern markeras klar här av sig själv när betalningen gått igenom.'
+                  : 'Betala med kort på Tingstads betalsida. Ordern gäller först när betalningen gått igenom.'}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {tingstadPayment.url ? (
@@ -895,6 +947,14 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                   </button>
                 </form>
               ) : null}
+              {tingstadPayment.knownOrders && (
+                <button
+                  onClick={() => checkTingstadPayment(true)}
+                  disabled={checkingTingstad}
+                  className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 disabled:opacity-50 font-medium transition-colors">
+                  {checkingTingstad ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Kontrollera betalning
+                </button>
+              )}
               <button
                 onClick={() => { setTingstadPayment(null); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}
                 className="flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 font-medium transition-colors">
@@ -1531,6 +1591,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         </motion.div>
       )}
     </AnimatePresence>
+
+    {createPortal(
+      <TingstadReviewDialog review={tingstadReview?.review ?? null} onAnswer={ok => tingstadReview?.answer(ok)} />,
+      document.body,
+    )}
 
     {isPending && (
       <AddItemModal

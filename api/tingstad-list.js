@@ -19,7 +19,11 @@
  *            (placed null = outcome unknown, check at Tingstad before trying again)
  *        { action: "preview" | "order", payment: "card", ... } — same, but with card as payment:
  *            "order" stops at Tingstad's payment provider and returns
- *            payment: { url } | { form: { action, fields } } | null for the user to open.
+ *            payment: { url } | { form: { action, fields } } | null for the user to open,
+ *            plus knownOrders and since for the check below.
+ *        { action: "check", location_id, location_name, known_orders, since } — has the card
+ *            order been paid? A paid order shows up in Tingstad's order list.
+ *            Reply: { paid, orderNumber }
  * Reply: { ok, account, listId, listName, url, cartUrl, checkoutUrl, added, failed,
  *          address: { id, label, detail } | null, addresses: [...] }
  *        `addresses` is filled when the store's address could not be worked out, so the
@@ -38,6 +42,7 @@ import {
   chooseDeliveryAddress,
   createPurchaseList,
   createSession,
+  findNewOrders,
   pickAccount,
   placeOrder,
   prepareOrder,
@@ -70,8 +75,9 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
   const addressOnly = body.action === "address";
+  const checkOnly = body.action === "check";
   const products = Array.isArray(body.products) ? body.products : [];
-  if (!addressOnly) {
+  if (!addressOnly && !checkOnly) {
     if (products.length === 0) return res.status(400).json({ error: "Inga Tingstad-artiklar i ordern" });
     if (products.length > MAX_ITEMS) return res.status(400).json({ error: `För många artiklar (max ${MAX_ITEMS})` });
   }
@@ -85,6 +91,16 @@ export default async function handler(req, res) {
     });
     const session = createSession();
     await session.login(account);
+
+    if (checkOnly) {
+      // Has the card order been paid? Without the list from before there is nothing to
+      // compare with, and an older order must never pass for this one.
+      const known = Array.isArray(body.known_orders) ? body.known_orders.slice(0, 500) : null;
+      if (!known) return res.status(400).json({ error: "Saknar orderlistan från före beställningen" });
+      const fresh = await findNewOrders(session, { known, since: String(body.since || "").slice(0, 10) });
+      if (!fresh) return res.status(502).json({ error: "Kunde inte läsa orderlistan hos Tingstad" });
+      return res.status(200).json({ ok: true, paid: fresh.length > 0, orderNumber: fresh[0]?.nr ?? null });
+    }
 
     const pickAddress = () =>
       chooseDeliveryAddress(session, {
@@ -113,6 +129,8 @@ export default async function handler(req, res) {
         summary: prepared.summary,
         problems: prepared.problems,
       };
+      const warned = prepared.added.filter((item) => item.warning);
+      if (warned.length > 0) console.log("[tingstad-list] warnings", JSON.stringify(warned.map((item) => ({ artnr: item.artnr, warning: item.warning }))));
       if (body.action === "preview") return res.status(200).json({ ok: true, ...preview });
 
       // Place only what the user saw and confirmed.
@@ -129,12 +147,20 @@ export default async function handler(req, res) {
       if (body.payment === "card") {
         // Card: Tingstad hands over to its payment provider. We pass that page on to the
         // user, who pays in their own browser — no card data ever passes through here.
+        const before = await session.getOrders();
         const card = await startCardPayment(session, prepared);
         console.log("[tingstad-list] card", JSON.stringify({ location: locationName, found: !!card.payment, kind: card.payment?.url ? "url" : card.payment?.form ? "form" : null, host: card.payment ? new URL(card.payment.url ?? card.payment.form.action).host : null, shape: card.shape }));
         if (card.errors.length > 0) {
           return res.status(502).json({ error: `Tingstad tog inte emot ordern: ${card.errors.join(" · ")}`, ...preview });
         }
-        return res.status(200).json({ ok: true, ...preview, payment: card.payment, shape: card.shape });
+        return res.status(200).json({
+          ok: true,
+          ...preview,
+          payment: card.payment,
+          // For the "check" action: a paid order is one that is not in this list
+          knownOrders: before ? before.map((o) => o.nr) : null,
+          since: stockholmStamp().slice(0, 10),
+        });
       }
       const outcome = await placeOrder(session, prepared);
       console.log("[tingstad-list] order", JSON.stringify({ location: locationName, placed: outcome.placed, orderNumber: outcome.orderNumber, trail: outcome.trail }));

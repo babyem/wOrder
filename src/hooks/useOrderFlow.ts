@@ -29,6 +29,7 @@ interface SettingsRow {
   auto_send: boolean
   dry_run: boolean
   sms_fallback?: boolean
+  mac_sms?: boolean
   times_changed_at?: string | null
 }
 
@@ -40,6 +41,7 @@ const fromRow = (r: SettingsRow): FlowSettings => ({
   autoSend: r.auto_send,
   dryRun: r.dry_run,
   smsFallback: r.sms_fallback ?? false,
+  macSms: r.mac_sms ?? false,
 })
 
 const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
@@ -50,6 +52,7 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
   ...(s.autoSend !== undefined && { auto_send: s.autoSend }),
   ...(s.dryRun !== undefined && { dry_run: s.dryRun }),
   ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
+  ...(s.macSms !== undefined && { mac_sms: s.macSms }),
   // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
   ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
 })
@@ -478,7 +481,10 @@ export interface AutoSendRow {
   order_id: string
   location_id: string | null
   vendor: string
-  status: 'sending' | 'sent' | 'failed' | 'dry' | 'held'
+  /** 'queued' = SMS:et väntar på att Macen ska skicka det */
+  status: 'sending' | 'queued' | 'sent' | 'failed' | 'dry' | 'held'
+  /** Saknas innan migration 047 (då alltid mail) */
+  channel?: 'email' | 'sms'
   reason: string | null
   contact_value: string | null
   subject: string | null
@@ -517,5 +523,59 @@ export function useVendorLastSends() {
       return (data ?? []) as LastSend[]
     },
     staleTime: 5 * 60_000,
+  })
+}
+
+// ── SMS via Macen (migration 047) ────────────────────────────────────────────
+
+export interface MacHelperStatus {
+  /** Senaste gången Macen hämtade från SMS-kön (var 10:e sekund när den är på) */
+  lastSeen: string | null
+  version: number | null
+  paired: boolean
+}
+
+/** Macen räknas som på om den hämtat från kön inom så här lång tid (samma som servern) */
+export const MAC_ONLINE_MS = 120_000
+
+export const macIsOnline = (s: MacHelperStatus | null | undefined, now = Date.now()): boolean =>
+  !!s?.paired && !!s.lastSeen && now - new Date(s.lastSeen).getTime() < MAC_ONLINE_MS
+
+const MAC_STATUS_KEY = ['mac-helper-status'] as const
+
+export function useMacHelperStatus({ enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: MAC_STATUS_KEY,
+    queryFn: async (): Promise<MacHelperStatus | null> => {
+      const { data, error } = await supabase.rpc('mac_helper_status')
+      if (error) return null // funktionen saknas innan migration 047
+      const row = (Array.isArray(data) ? data[0] : data) as { last_seen: string | null; version: number | null; has_token: boolean } | undefined
+      return row ? { lastSeen: row.last_seen, version: row.version, paired: row.has_token } : null
+    },
+    enabled,
+    refetchInterval: 30_000,
+  })
+}
+
+/** Sparar Macens nyckel (bara hashen) så att den får hämta SMS-kön. Ersätter en tidigare koppling. */
+export function usePairMacHelper() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (tokenHash: string) => {
+      const { error } = await supabase.rpc('mac_helper_pair', { p_token_hash: tokenHash })
+      if (error) throw error
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: MAC_STATUS_KEY }),
+  })
+}
+
+export function useUnpairMacHelper() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      const { error } = await supabase.rpc('mac_helper_unpair')
+      if (error) throw error
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: MAC_STATUS_KEY }),
   })
 }

@@ -33,6 +33,9 @@ function splitLines(rules, location, lines) {
   if (rest.length) blocks.push({ label: location, lines: rest });
   return blocks;
 }
+function splitLocations(rules, locations) {
+  return locations.flatMap(({ loc, items }) => splitLines(rules, loc, items).map((b) => ({ loc: b.label, items: b.lines })));
+}
 function formatSplitText(rules, location, lines, formatLine) {
   const blocks = splitLines(rules, location, lines);
   if (blocks.length === 1 && blocks[0].label === location) {
@@ -52,6 +55,9 @@ var VENDOR_LOCATION_MERGE = {
   }
 };
 var norm2 = (s) => (s ?? "").trim().toLowerCase();
+function hasLocationMerge(vendorName, rulesByVendor = VENDOR_LOCATION_MERGE) {
+  return !!rulesByVendor[norm2(vendorName)];
+}
 function sendLocationName(vendorName, locationName, rulesByVendor = VENDOR_LOCATION_MERGE) {
   return rulesByVendor[norm2(vendorName)]?.[norm2(locationName)] ?? locationName;
 }
@@ -77,6 +83,124 @@ function orderEmail(locationName, vendorName, items, vendor, overrides = {}) {
     bccSubject: `Order ${vendorName} – ${sendLocation}${sendLocation !== locationName ? ` (${locationName})` : ""}`,
     body,
     lines: lines.length
+  };
+}
+
+// src/lib/express.ts
+var addItem = (list, item) => {
+  const existing = list.find((e) => e.product === item.product);
+  if (existing) {
+    existing.quantity += item.quantity;
+    if (!existing.unit && item.unit) existing.unit = item.unit;
+    if (!existing.artnr && item.artnr) existing.artnr = item.artnr;
+  } else {
+    list.push({ ...item });
+  }
+};
+function buildExpressData(orders) {
+  const itemsByVendor = /* @__PURE__ */ new Map();
+  const orderIdsByVendor = /* @__PURE__ */ new Map();
+  const noOrderByVendor = /* @__PURE__ */ new Map();
+  const noOrderIds = /* @__PURE__ */ new Set();
+  const trackOrder = (vendor, orderId) => {
+    if (!orderIdsByVendor.has(vendor)) orderIdsByVendor.set(vendor, /* @__PURE__ */ new Set());
+    orderIdsByVendor.get(vendor).add(orderId);
+  };
+  for (const order of orders) {
+    if (order.status !== "pending") continue;
+    const doneSet = new Set(order.done_vendors ?? []);
+    const loc = order.location?.name ?? "Unknown";
+    if (order.no_order_vendor) {
+      const v = order.no_order_vendor;
+      if (doneSet.has(v)) continue;
+      const locs = noOrderByVendor.get(v) ?? [];
+      if (!locs.includes(loc)) locs.push(loc);
+      noOrderByVendor.set(v, locs);
+      noOrderIds.add(order.id);
+      trackOrder(v, order.id);
+      continue;
+    }
+    for (const item of order.items) {
+      if (item.notify_excluded) continue;
+      const v = item.vendor_override ?? item.product?.vendor;
+      if (!v || doneSet.has(v)) continue;
+      if (!itemsByVendor.has(v)) itemsByVendor.set(v, /* @__PURE__ */ new Map());
+      const locMap = itemsByVendor.get(v);
+      const list = locMap.get(loc) ?? [];
+      addItem(list, {
+        product: item.product?.vendor_name ?? item.product?.name ?? "?",
+        quantity: item.quantity,
+        // || (inte ??) så tom unit_override faller tillbaka på produktens enhet
+        unit: item.unit_override || item.product?.unit || "",
+        artnr: item.product?.tingstad_id || item.product?.tingstad_alt_id || void 0,
+        product_id: item.product_id
+      });
+      locMap.set(loc, list);
+      trackOrder(v, order.id);
+    }
+  }
+  return { itemsByVendor, orderIdsByVendor, noOrderByVendor, noOrderIds };
+}
+var EXPRESS_LOCATION_MERGE = VENDOR_LOCATION_MERGE;
+function mergeExpressLocations(vendorName, locMap, rulesByVendor = EXPRESS_LOCATION_MERGE) {
+  if (!hasLocationMerge(vendorName, rulesByVendor)) return locMap;
+  const merged = /* @__PURE__ */ new Map();
+  for (const [loc, items] of locMap) {
+    const target = sendLocationName(vendorName, loc, rulesByVendor);
+    const list = merged.get(target) ?? [];
+    for (const item of items) addItem(list, item);
+    merged.set(target, list);
+  }
+  return merged;
+}
+function vendorSendLocations(vendorName, locMap, splitRules, rank = {}, rulesByVendor = EXPRESS_LOCATION_MERGE) {
+  const merged = mergeExpressLocations(vendorName, locMap, rulesByVendor);
+  return splitLocations(splitRules, [...merged.entries()].map(([loc, items]) => ({ loc, items })).sort((a, b) => (rank[a.loc] ?? 999) - (rank[b.loc] ?? 999)));
+}
+function formatVendorBlocks(vendorName, blocks, hideUnit) {
+  const isTingstad = vendorName.toLowerCase().includes("tingstad");
+  return blocks.map(
+    ({ loc, items }) => `${loc}
+${items.map((i) => {
+      const prefix = isTingstad && i.artnr ? `${i.artnr} — ` : "";
+      return hideUnit ? `${prefix}${i.product}: ${i.quantity}` : `${prefix}${i.product}: ${i.quantity} ${i.unit}`.trimEnd();
+    }).join("\n")}`
+  ).join("\n\n");
+}
+
+// src/lib/autoSendMessage.ts
+function groupAutoSends(plan) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const d of plan) {
+    if (d.action !== "send" || !d.channel || !d.contact) continue;
+    const key = `${d.vendor}|${d.channel}|${d.contact}`;
+    const group = groups.get(key) ?? { vendor: d.vendor, channel: d.channel, contact: d.contact, contactLabel: d.contactLabel, decisions: [] };
+    group.decisions.push(d);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+var unique = (xs) => [...new Set(xs)];
+function autoSendMessage(vendorName, orders, vendor, rank = {}) {
+  if (orders.length === 1) {
+    const location = orders[0].location?.name ?? "";
+    return { ...orderEmail(location, vendorName, orders[0].items, vendor), locations: location ? [location] : [] };
+  }
+  const names = unique(orders.map((o) => o.location?.name ?? "").filter(Boolean));
+  const all = unique([...names, ...names.map((l) => sendLocationName(vendorName, l))]).sort((a, b) => a.localeCompare(b, "sv"));
+  const order = { ...Object.fromEntries(all.map((n, i) => [n, 1e3 + i])), ...rank };
+  const byRank = (a, b) => order[a] - order[b];
+  const data = buildExpressData(orders);
+  const blocks = vendorSendLocations(vendorName, data.itemsByVendor.get(vendorName) ?? /* @__PURE__ */ new Map(), vendor?.split_rules, order);
+  const locations = [...names].sort(byRank);
+  const sendNames = unique(locations.map((l) => sendLocationName(vendorName, l)));
+  const merged = sendNames.join(", ") !== locations.join(", ");
+  return {
+    subject: `Order – ${sendNames.join(", ")}`,
+    bccSubject: `Order ${vendorName} – ${sendNames.join(", ")}${merged ? ` (${locations.join(", ")})` : ""}`,
+    body: formatVendorBlocks(vendorName, blocks, vendor?.hide_unit ?? false),
+    lines: blocks.reduce((n, b) => n + b.items.length, 0),
+    locations
   };
 }
 
@@ -625,7 +749,8 @@ var DEFAULT_FLOW_SETTINGS = {
   remindersEnabled: false,
   autoSend: false,
   dryRun: true,
-  smsFallback: false
+  smsFallback: false,
+  macSms: false
 };
 var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validateTimes(t) {
@@ -829,9 +954,17 @@ var AUTO_HOLD_TEXT = {
   sms: "skickas via SMS",
   no_email: "ingen e-post",
   choose: "ingen tidigare e-post",
-  special: "egen beställningsväg"
+  special: "egen beställningsväg",
+  mac_off: "Macen var av, SMS:et skickades inte"
 };
 var normEmail = (s) => s.trim().toLowerCase();
+function normPhone(s) {
+  const p = s.replace(/[^\d+]/g, "");
+  if (p.startsWith("00")) return `+${p.slice(2)}`;
+  if (p.startsWith("0")) return `+46${p.slice(1)}`;
+  if (p.startsWith("46")) return `+${p}`;
+  return p;
+}
 function autoSendRoute(vendor, last) {
   const name = (vendor?.name ?? last?.vendor_name ?? "").toLowerCase().replace(/[\s-]/g, "");
   if (name.includes("tingstad") || name.includes("chefsculinar") || vendor?.use_chefsculinar) return { kind: "hold", reason: "special" };
@@ -841,6 +974,10 @@ function autoSendRoute(vendor, last) {
   ];
   const emails = contacts.filter((c) => c.type === "email");
   const phones = contacts.filter((c) => c.type === "phone");
+  if (last && last.channel === "sms") {
+    const same = phones.find((p) => normPhone(p.value) === normPhone(last.contact_value));
+    return same ? { kind: "sms", phone: same.value.trim(), label: same.label?.trim() || null } : { kind: "hold", reason: "sms" };
+  }
   if (!emails.length) return { kind: "hold", reason: "no_email" };
   if (last && last.channel !== "email") return { kind: "hold", reason: "sms" };
   if (last) {
@@ -852,7 +989,7 @@ function autoSendRoute(vendor, last) {
   }
   return { kind: "hold", reason: "choose" };
 }
-function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends }) {
+function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends, macSms = false }) {
   const vendorByName = new Map(vendors.map((v) => [v.name, v]));
   const lastByVendor = new Map(lastSends.map((l) => [l.vendor_name, l]));
   const dup = new Set(duplicates.flatMap((g) => g.orderIds.map((id) => `${id}|${g.vendor}`)));
@@ -866,30 +1003,37 @@ function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSend
       if (vendorLines(order, vendor).size === 0) continue;
       const base = { orderId: order.id, locationId: order.location_id, vendor };
       const key = `${order.id}|${vendor}`;
+      const hold = (reason) => ({ ...base, action: "hold", reason, channel: null, contact: null, contactLabel: null });
       if (dup.has(key)) {
-        out.push({ ...base, action: "hold", reason: "duplicate", email: null, contactLabel: null });
+        out.push(hold("duplicate"));
         continue;
       }
       if (qtyFlagged.has(key)) {
-        out.push({ ...base, action: "hold", reason: "qty", email: null, contactLabel: null });
+        out.push(hold("qty"));
         continue;
       }
       const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor));
-      out.push(route.kind === "email" ? { ...base, action: "send", reason: null, email: route.email, contactLabel: route.label } : { ...base, action: "hold", reason: route.reason, email: null, contactLabel: null });
+      if (route.kind === "email") out.push({ ...base, action: "send", reason: null, channel: "email", contact: route.email, contactLabel: route.label });
+      else if (route.kind === "sms" && macSms) out.push({ ...base, action: "send", reason: null, channel: "sms", contact: route.phone, contactLabel: route.label });
+      else out.push(hold(route.kind === "hold" ? route.reason : "sms"));
     }
   }
   return out;
 }
 function autoSendSummary(c, dryRun) {
+  const macOff = c.macOff ?? [];
+  const waiting = c.smsWaiting ?? 0;
   const parts = [
     dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? "skickad" : "skickade"}`,
     c.failed > 0 && `${c.failed} misslyckades`,
+    macOff.length > 0 && `Macen är av, SMS skickades inte till ${macOff.join(", ")}`,
+    waiting > 0 && `${waiting} SMS väntar på Macen`,
     `${c.duplicates} ${c.duplicates === 1 ? "dubblett" : "dubbletter"} väntar`,
     `${c.missing} saknas`,
     c.manual > 0 && `${c.manual} för hand`
   ].filter(Boolean);
   return {
-    title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 ? "Utskick klart, men något misslyckades" : "Beställningarna är skickade",
+    title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 ? "Utskick klart, men något misslyckades" : macOff.length > 0 ? "Utskick klart, men Macen var av" : "Beställningarna är skickade",
     body: parts.join(" · ")
   };
 }
@@ -906,6 +1050,7 @@ export {
   WEEKDAY_SHORT,
   addDays,
   aggregateVendorLines,
+  autoSendMessage,
   autoSendRoute,
   autoSendSummary,
   autoSendWindowStart,
@@ -921,9 +1066,11 @@ export {
   flowSteps,
   formatCountdown,
   formatWeekdays,
+  groupAutoSends,
   isWeekend,
   joinSwedish,
   matchRestaurant,
+  normPhone,
   normalizeName,
   orderEmail,
   pairStats,

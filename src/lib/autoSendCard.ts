@@ -4,7 +4,9 @@ import { AUTO_HOLD_TEXT, type AutoHoldReason, type AutoSendDecision } from './or
 interface AutoSendRowLike {
   order_id: string
   vendor: string
-  status: 'sending' | 'sent' | 'failed' | 'dry' | 'held'
+  status: 'sending' | 'queued' | 'sent' | 'failed' | 'dry' | 'held'
+  /** Saknas innan migration 047 (då alltid mail) */
+  channel?: 'email' | 'sms'
   reason: string | null
   contact_value: string | null
   error: string | null
@@ -17,12 +19,14 @@ export interface CardAutoSend {
   dryRun: boolean
   /** Utskicket har körts i dag: raderna nedan är resultatet, inte planen */
   ran: boolean
-  /** Före utskicket: leverantörer som kommer att mailas */
+  /** Före utskicket: leverantörer som kommer att skickas (mail eller SMS) */
   planned: string[]
+  /** De av dem som får SMS från Macen */
+  sms: string[]
   /** Leverantörer som skickas för hand, med skäl */
   held: { vendor: string; reason: string }[]
   /** Efter utskicket */
-  results: { vendor: string; status: 'sent' | 'failed' | 'dry' | 'sending'; error: string | null; to: string | null }[]
+  results: { vendor: string; channel: 'email' | 'sms'; status: 'sent' | 'failed' | 'dry' | 'sending' | 'queued'; error: string | null; to: string | null }[]
 }
 
 const holdText = (reason: string) => AUTO_HOLD_TEXT[reason as AutoHoldReason] ?? reason
@@ -38,7 +42,7 @@ export function cardAutoSendMap({ time, dryRun, ran, plan, rows }: {
   const map = new Map<string, CardAutoSend>()
   const get = (orderId: string) => {
     let c = map.get(orderId)
-    if (!c) { c = { time, dryRun, ran, planned: [], held: [], results: [] }; map.set(orderId, c) }
+    if (!c) { c = { time, dryRun, ran, planned: [], sms: [], held: [], results: [] }; map.set(orderId, c) }
     return c
   }
   if (ran) {
@@ -47,13 +51,15 @@ export function cardAutoSendMap({ time, dryRun, ran, plan, rows }: {
         // "done" = skickad för hand innan klockan hann: inget att visa
         if (r.reason && r.reason !== 'done') get(r.order_id).held.push({ vendor: r.vendor, reason: holdText(r.reason) })
       } else {
-        get(r.order_id).results.push({ vendor: r.vendor, status: r.status, error: r.error, to: r.contact_value })
+        get(r.order_id).results.push({ vendor: r.vendor, channel: r.channel ?? 'email', status: r.status, error: r.error, to: r.contact_value })
       }
     }
   } else {
     for (const d of plan) {
-      if (d.action === 'send') get(d.orderId).planned.push(d.vendor)
-      else get(d.orderId).held.push({ vendor: d.vendor, reason: holdText(d.reason ?? '') })
+      if (d.action === 'send') {
+        get(d.orderId).planned.push(d.vendor)
+        if (d.channel === 'sms') get(d.orderId).sms.push(d.vendor)
+      } else get(d.orderId).held.push({ vendor: d.vendor, reason: holdText(d.reason ?? '') })
     }
   }
   return map

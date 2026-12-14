@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Plus, Trash2, Pencil, ChevronRight, Link2, GripVertical, Mail, MailCheck, Phone, X, Check, Split, Bell,
-  Store, Search, Hash, Clock, Smartphone,
+  Store, Search, Hash, Clock, Smartphone, MessageSquare, Laptop,
 } from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent,
@@ -13,13 +13,13 @@ import { toSlug } from '../../lib/slug'
 import { vendorContacts, newContactId, type VendorContact, type ContactType } from '../../lib/vendorContacts'
 import type { SplitRule } from '../../lib/vendorSplit'
 import { SMS_SHORTCUT_NAME } from '../../lib/smsShortcut'
-import { getSmsMode, setSmsMode, macHelperHealth, type SmsMode } from '../../lib/smsMode'
+import { getSmsMode, setSmsMode, macHelperInfo, macHelperPair, type MacHelperInfo, type SmsMode } from '../../lib/smsMode'
 import { getQtySensitivity, setQtySensitivity } from '../../lib/qtySensitivity'
 import { QTY_SENSITIVITIES, type QtySensitivity } from '../../lib/qtyAnomaly'
 import { useProducts } from '../../hooks/useProducts'
 import {
   useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
-  useVendorLastSends,
+  useVendorLastSends, useMacHelperStatus, usePairMacHelper, useUnpairMacHelper, macIsOnline, type MacHelperStatus,
 } from '../../hooks/useOrderFlow'
 import { toE164, SMS_FALLBACK_AVAILABLE, autoSendRoute, AUTO_HOLD_TEXT, type AutoRoute } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
@@ -418,6 +418,8 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, 
         <p className={`${hintCls} mt-0.5 truncate`}>
           {route.kind === 'email'
             ? <><MailCheck size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />Mailas automatiskt till {route.email}</>
+            : route.kind === 'sms'
+            ? <><MessageSquare size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />SMS från Macen till {route.phone}</>
             : `För hand · ${AUTO_HOLD_TEXT[route.reason]}`}
         </p>
 
@@ -497,6 +499,8 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, 
 function VendorsTab() {
   const { data: vendors, isLoading } = useVendors()
   const { data: lastSends } = useVendorLastSends()
+  const { data: flow } = useFlowSettings()
+  const macSms = !!flow?.settings.macSms
   const createVendor = useCreateVendor()
   const deleteVendor = useDeleteVendor()
   const reorderVendors = useReorderVendors()
@@ -562,7 +566,7 @@ function VendorsTab() {
                       contacts={vendorContacts(v)}
                       hide_unit={v.hide_unit}
                       split_rules={v.split_rules ?? []}
-                      route={autoSendRoute(v, lastByVendor.get(v.name))}
+                      route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), macSms)}
                       onDelete={() => { void handleDelete(v.id, v.name) }}
                     />
                   ))}
@@ -853,6 +857,26 @@ function MoreText({ summary, children }: { summary: ReactNode; children: ReactNo
   )
 }
 
+/** SMS-vägen gäller bara när SMS via Macen är påslaget; annars skickas leverantören för hand. */
+function shownRoute(route: AutoRoute, macSms: boolean): AutoRoute {
+  return route.kind === 'sms' && !macSms ? { kind: 'hold', reason: 'sms' } : route
+}
+
+/** "20:31" i dag, annars "2026-12-13 20:31" */
+function seenText(iso: string): string {
+  const d = new Date(iso)
+  const day = d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Stockholm' })
+  const time = d.toLocaleTimeString('sv-SE', { timeZone: 'Europe/Stockholm', hour: '2-digit', minute: '2-digit' })
+  return day === new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Stockholm' }) ? time : `${day} ${time}`
+}
+
+/** Macens läge i en mening, till brytaren och Min enhet */
+function macStatusText(status: MacHelperStatus | null | undefined): string {
+  if (!status?.paired) return 'Ingen Mac är kopplad.'
+  if (macIsOnline(status)) return `Macen är på (hördes av ${seenText(status.lastSeen!)}).`
+  return status.lastSeen ? `Macen är av sedan ${seenText(status.lastSeen)}.` : 'Macen är kopplad men har inte hörts av än.'
+}
+
 function SwitchRow({ title, on, disabled, onToggle, children }: {
   title: string; on: boolean; disabled?: boolean; onToggle: () => void; children: ReactNode
 }) {
@@ -875,11 +899,12 @@ function OrderFlowTab() {
   const { data: phones } = useEmployeeContacts()
   const { data: vendors } = useVendors()
   const { data: lastSends } = useVendorLastSends()
+  const { data: macStatus } = useMacHelperStatus()
   const [editingTimes, setEditingTimes] = useState(false)
   if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
   if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
-  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun } = data.settings
+  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun, macSms } = data.settings
   const onError = (err: unknown) => toast.error(err instanceof Error ? err.message : 'Kunde inte spara')
   const toggle = () => update.mutate({ boardOverview: !on }, { onError })
 
@@ -899,7 +924,7 @@ function OrderFlowTab() {
     if (!autoSend && !dryRun) {
       const ok = await confirmDialog({
         title: 'Slå på automatiskt utskick?',
-        message: `Öppna ordrar utan flagga mailas till leverantörerna ${weekday.send} (helg ${weekend.send}).`,
+        message: `Öppna ordrar utan flagga skickas till leverantörerna ${weekday.send} (helg ${weekend.send}), ett meddelande per leverantör.`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -920,11 +945,28 @@ function OrderFlowTab() {
     update.mutate({ dryRun: !dryRun }, { onError })
   }
 
+  const toggleMacSms = async () => {
+    if (!macSms) {
+      const ok = await confirmDialog({
+        title: 'Slå på SMS via Macen?',
+        message: `Leverantörer som senast fick sin order via SMS får den från Macen via Meddelanden vid utskickstiden${dryRun ? ' (i torrkörning skickas inget)' : ''}. Är Macen av skickas inget SMS och notisen säger det.`,
+        confirmLabel: 'Slå på',
+      })
+      if (!ok) return
+    }
+    update.mutate({ macSms: !macSms }, { onError })
+  }
+
   // Vilka leverantörer som kan mailas automatiskt: samma bedömning som utskicket gör
   const lastByVendor = new Map((lastSends ?? []).map(l => [l.vendor_name, l]))
-  const routes = (vendors ?? []).map(v => ({ name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
+  const allRoutes = (vendors ?? []).map(v => ({ name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
+  const routes = allRoutes.map(r => ({ ...r, route: shownRoute(r.route, macSms) }))
   const autoVendors = routes.filter(r => r.route.kind === 'email')
+  const smsVendors = routes.filter(r => r.route.kind === 'sms')
   const manualVendors = routes.filter(r => r.route.kind === 'hold')
+  // Leverantörerna som skulle få SMS om brytaren slogs på
+  const smsCandidates = allRoutes.filter(r => r.route.kind === 'sms')
+  const macOnline = macIsOnline(macStatus)
 
   const active = (employees ?? []).filter(e => e.active)
   const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
@@ -935,6 +977,7 @@ function OrderFlowTab() {
     { label: 'Påminnelser', on: remindersEnabled },
     ...(SMS_FALLBACK_AVAILABLE ? [{ label: 'SMS-reserv', on: smsFallback }] : []),
     { label: 'Auto-utskick', on: autoSend },
+    { label: 'SMS via Macen', on: macSms, warn: macSms && !macOnline },
     { label: 'Torrkörning', on: dryRun, warn: true },
   ]
   const timeCell = 'font-semibold text-slate-900 dark:text-zinc-100'
@@ -983,7 +1026,9 @@ function OrderFlowTab() {
             </SwitchRow>
           )}
           <SwitchRow title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
-            <MoreText summary={vendors ? `Mailas: ${autoVendors.length} · för hand: ${manualVendors.length}.` : 'Mailar öppna ordrar vid utskickstiden.'}>
+            <MoreText summary={vendors
+              ? `Mailas: ${autoVendors.length}${macSms ? ` · SMS från Macen: ${smsVendors.length}` : ''} · för hand: ${manualVendors.length}.`
+              : 'Skickar öppna ordrar vid utskickstiden.'}>
               {vendors && (
                 <>
                   <div className="flex flex-wrap gap-1.5">
@@ -993,6 +1038,13 @@ function OrderFlowTab() {
                       ))
                       : <span className={pillCls}>Ingen leverantör mailas än</span>}
                   </div>
+                  {smsVendors.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {smsVendors.map(r => (
+                        <span key={r.name} className={pillOkCls}><MessageSquare size={13} />{r.route.kind === 'sms' ? `${r.name} (${r.route.phone})` : r.name}</span>
+                      ))}
+                    </div>
+                  )}
                   {manualVendors.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {manualVendors.map(r => (
@@ -1003,16 +1055,29 @@ function OrderFlowTab() {
                 </>
               )}
               <p>
-                Vid utskickstiden mailas öppna ordrar till leverantören, med samma text och adress som Order-knappen.
-                Dubbletter och ovanliga antal hålls kvar tills du har valt. Efteråt får backoffice en notis.
+                Vid utskickstiden skickas öppna ordrar till leverantören, med samma adress som senast. Har flera butiker
+                beställt från samma leverantör går det ett meddelande med en del per butik, som Express.
+                Dubbletter och ovanliga antal hålls kvar tills du har valt. När leverantören är skickad blir den klar på
+                kortet, och kortet blir klart när alla leverantörer är det. Efteråt får backoffice en notis.
               </p>
+            </MoreText>
+          </SwitchRow>
+          <SwitchRow title="SMS via Macen" on={macSms} disabled={update.isPending} onToggle={() => { void toggleMacSms() }}>
+            <MoreText summary={<><Laptop size={13} className="inline -mt-0.5 mr-1" />{macStatusText(macStatus)}</>}>
+              <p>
+                Leverantörer som senast fick sin order via SMS
+                {smsCandidates.length > 0 && <> ({smsCandidates.map(r => r.name).join(', ')})</>} får den från Macen,
+                via Meddelanden, ett SMS per leverantör. Är Macen av eller i viloläge vid utskickstiden skickas inget
+                SMS: notisen säger det och ordern ligger kvar för hand.
+              </p>
+              <p>Macen kopplas under Min enhet, på Macen, med SMS-utskick Mac-hjälpare.</p>
             </MoreText>
           </SwitchRow>
           <SwitchRow title="Torrkörning" on={dryRun} disabled={update.isPending} onToggle={toggleDryRun}>
             <p className={bodyCls}>
               {dryRun
-                ? 'På: inget skickas. Det som skulle ha mailats visas på korten och i Logg, med mottagare och text.'
-                : 'Av: ordrarna mailas på riktigt vid utskickstiden.'}
+                ? 'På: inget skickas. Det som skulle ha skickats visas på korten och i Logg, med mottagare och text.'
+                : 'Av: ordrarna skickas på riktigt vid utskickstiden.'}
             </p>
           </SwitchRow>
         </div>
@@ -1065,11 +1130,18 @@ const SMS_MODES: { mode: SmsMode; label: string; help: ReactNode }[] = [
 function SmsModeSection() {
   const [mode, setMode] = useState(getSmsMode)
   const [helper, setHelper] = useState<'idle' | 'checking' | 'ok' | 'missing'>('idle')
+  const [info, setInfo] = useState<MacHelperInfo | null>(null)
 
   const check = async () => {
     setHelper('checking')
-    setHelper(await macHelperHealth() ? 'ok' : 'missing')
+    const i = await macHelperInfo()
+    setInfo(i)
+    setHelper(i ? 'ok' : 'missing')
   }
+
+  useEffect(() => {
+    if (getSmsMode() === 'mac') void check()
+  }, [])
 
   const choose = (m: SmsMode) => {
     setSmsMode(m)
@@ -1098,8 +1170,88 @@ function SmsModeSection() {
             {helper === 'missing' && <span className="text-sm font-medium text-red-600 dark:text-red-400">Ingen Mac-hjälpare hittades på den här datorn</span>}
           </div>
         )}
+        {mode === 'mac' && helper === 'ok' && info && <MacPairing info={info} onPaired={() => { void check() }} />}
       </div>
     </Section>
+  )
+}
+
+// Automatiskt utskick: Macen hämtar SMS-kön (rpc mac_sms_poll). Kopplingen ger Macen en egen nyckel.
+function MacPairing({ info, onPaired }: { info: MacHelperInfo; onPaired: () => void }) {
+  const { data: status } = useMacHelperStatus()
+  const pair = usePairMacHelper()
+  const unpair = useUnpairMacHelper()
+  const [busy, setBusy] = useState(false)
+  // Kopplad här = hjälparen har en nyckel och databasen har en. Har en annan Mac kopplats sedan
+  // dess svarar databasen "Fel nyckel" och den här Macen syns som av.
+  const pairedHere = info.paired && !!status?.paired
+
+  const doPair = async () => {
+    if (status?.paired && !info.paired) {
+      const ok = await confirmDialog({
+        title: 'Koppla den här Macen i stället?',
+        message: 'En annan Mac är kopplad. Bara en Mac i taget kan skicka SMS:en.',
+        confirmLabel: 'Koppla den här',
+      })
+      if (!ok) return
+    }
+    setBusy(true)
+    try {
+      const hash = await macHelperPair(import.meta.env.VITE_SUPABASE_URL as string, import.meta.env.VITE_SUPABASE_ANON_KEY as string)
+      await pair.mutateAsync(hash)
+      toast.success('Macen är kopplad')
+      onPaired()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Kunde inte koppla Macen')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doUnpair = async () => {
+    const ok = await confirmDialog({
+      title: 'Koppla bort Macen?',
+      message: 'Då skickas inga SMS automatiskt förrän en Mac kopplas igen.',
+      confirmLabel: 'Koppla bort',
+      danger: true,
+    })
+    if (!ok) return
+    try { await unpair.mutateAsync(); toast.success('Macen är bortkopplad') }
+    catch (err) { toast.error(err instanceof Error ? err.message : 'Kunde inte koppla bort') }
+  }
+
+  return (
+    <div className="border-t border-slate-200 dark:border-zinc-700 pt-3 space-y-2">
+      <p className={titleCls}>Automatiskt utskick</p>
+      {info.version < 3 ? (
+        <p className={bodyCls}>
+          Mac-hjälparen behöver uppdateras för att kunna skicka SMS:en vid utskickstiden. Kör
+          <code className="mx-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100">bash scripts/mac-sms-helper/install.sh</code>
+          i wOrder-mappen och tryck sedan Testa anslutning.
+        </p>
+      ) : (
+        <>
+          <p className={bodyCls}>
+            {pairedHere
+              ? <><Laptop size={13} className="inline -mt-0.5 mr-1" />Den här Macen är kopplad. {macStatusText(status)}</>
+              : status?.paired
+              ? 'En annan Mac är kopplad. Koppla den här om det är den som ska skicka SMS:en.'
+              : 'Koppla Macen så att den kan skicka SMS till leverantörerna vid utskickstiden (Beställningsflöde → SMS via Macen). Den behöver vara på och inloggad då.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => { void doPair() }} disabled={busy} className={pairedHere ? secondaryBtnCls : primaryBtnCls}>
+              {busy ? <Spinner size={14} /> : <Laptop size={16} />}
+              {pairedHere ? 'Koppla om' : 'Koppla den här Macen'}
+            </button>
+            {status?.paired && (
+              <button onClick={() => { void doUnpair() }} disabled={unpair.isPending} className={secondaryBtnCls}>
+                Koppla bort
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 

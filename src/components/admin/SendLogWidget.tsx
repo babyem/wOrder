@@ -50,26 +50,39 @@ function recipient(e: SendLogEntry): string {
 // Utskick till leverantörer och påminnelser till personalen i samma lista, nyast först.
 type LogItem = { kind: 'send'; at: string; e: SendLogEntry } | { kind: 'reminder'; at: string; n: ReminderNotice }
 
-/** Torrkörningens rader (order_auto_sends): det som skulle ha mailats, visat som ett utskick. */
+/**
+ * Torrkörningens rader (order_auto_sends): det som skulle ha skickats, visat som ett utskick. Flera
+ * ordrar till samma leverantör blir ett meddelande, så raderna med samma text visas som ett.
+ */
 function dryEntries(rows: AutoSendRow[], locationName: (id: string) => string): SendLogEntry[] {
-  return rows.filter(r => r.status === 'dry').map(r => {
+  const byMessage = new Map<string, SendLogEntry>()
+  for (const r of rows) {
+    if (r.status !== 'dry') continue
     const where = r.location_id ? locationName(r.location_id) : ''
-    return {
+    const key = `${r.day}|${r.vendor}|${r.contact_value ?? ''}|${r.body ?? r.id}`
+    const entry = byMessage.get(key)
+    if (entry) {
+      if (where && !entry.location_names.includes(where)) entry.location_names.push(where)
+      entry.order_ids.push(r.order_id)
+      continue
+    }
+    byMessage.set(key, {
       id: `dry-${r.id}`,
       sent_at: r.created_at,
       vendor_name: r.vendor,
       location_names: where ? [where] : [],
-      channel: 'email' as const,
+      channel: r.channel ?? 'email',
       contact_value: r.contact_value ?? '',
       contact_label: null,
       order_ids: [r.order_id],
-      subject: r.subject,
+      subject: r.channel === 'sms' ? null : r.subject,
       body: r.body,
       status: 'dry' as const,
       error: null,
       auto: true,
-    }
-  })
+    })
+  }
+  return [...byMessage.values()]
 }
 
 const sendNote = (e: SendLogEntry) => (e.status === 'dry' ? ' · torrkörning, inte skickat' : e.auto ? ' · automatiskt' : '')

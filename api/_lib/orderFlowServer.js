@@ -27,6 +27,7 @@ export function settingsFromRow(r) {
     autoSend: r.auto_send,
     dryRun: r.dry_run,
     smsFallback: r.sms_fallback ?? false,
+    macSms: r.mac_sms ?? false,
     timesChangedAt: r.times_changed_at ?? null,
   };
 }

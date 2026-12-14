@@ -21,7 +21,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import type { OrderWithDetails } from '../../types'
 import { vendorContacts } from '../../lib/vendorContacts'
-import { buildExpressData, expressOrderCount, vendorSendLocations, type VendorItem } from '../../lib/express'
+import { buildExpressData, expressOrderCount, formatVendorBlocks, vendorSendLocations, type VendorItem } from '../../lib/express'
 import { normalizeSearch, orderMatchesSearch } from '../../lib/orderSearch'
 import type { Location } from '../../types/database'
 import {
@@ -374,18 +374,8 @@ export default function OrdersPage() {
     })
     .filter(v => v.contacts.length > 0)
 
-  const buildBatchBody = (vendor: typeof batchNotifiableVendors[0]) => {
-    const hideUnit = vendorMap[vendor.name]?.hide_unit ?? false
-    const isTingstad = vendor.name.toLowerCase().includes('tingstad')
-    return vendor.locations
-      .map(({ loc, items }) =>
-        `${loc}\n${items.map(i => {
-          const prefix = isTingstad && i.artnr ? `${i.artnr} — ` : ''
-          return hideUnit ? `${prefix}${i.product}: ${i.quantity}` : `${prefix}${i.product}: ${i.quantity} ${i.unit}`.trimEnd()
-        }).join('\n')}`
-      )
-      .join('\n\n')
-  }
+  const buildBatchBody = (vendor: typeof batchNotifiableVendors[0]) =>
+    formatVendorBlocks(vendor.name, vendor.locations, vendorMap[vendor.name]?.hide_unit ?? false)
 
   // ── Dagens flöde: förväntade leverantörer, dubbletter, vem som beställer ──
   // Logiken ligger i src/lib/orderFlow.ts (testad i src/lib/__tests__/orderFlow.test.ts)
@@ -442,6 +432,7 @@ export default function OrdersPage() {
       qtyFlagged: new Set(qtyFlags.flags.map(f => `${f.orderId}|${f.vendor}`)),
       vendors: vendorList ?? [],
       lastSends: lastSends ?? [],
+      macSms: flow.settings.macSms,
     })
   }, [overview, flow?.settings, sendRan, orders, today, duplicates, qtyFlags.flags, vendorList, lastSends])
   const cardAuto = useMemo(() => cardAutoSendMap({

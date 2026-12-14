@@ -727,6 +727,8 @@ export interface FlowSettings {
   dryRun: boolean
   /** SMS via 46elks när push saknas eller inte öppnats inom SMS_AFTER_MINUTES */
   smsFallback: boolean
+  /** Automatiskt utskick: SMS-leverantörer får sitt SMS från Macen (Meddelanden), om den är på */
+  macSms: boolean
 }
 
 export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
@@ -737,6 +739,7 @@ export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
   autoSend: false,
   dryRun: true,
   smsFallback: false,
+  macSms: false,
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -1052,6 +1055,7 @@ export function smsFallbackDue(
 // Culinar skickas för hand. Används av tavlan (vad som kommer att hända) och av servern (gör det).
 
 export { orderEmail } from './orderEmail'
+export { groupAutoSends, autoSendMessage } from './autoSendMessage'
 export type { OrderEmail, EmailItem, EmailVendor } from './orderEmail'
 export { flagOrders, HISTORY_SIZE } from './qtyAnomaly'
 
@@ -1092,7 +1096,7 @@ export function dueSendStep(
   return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t
 }
 
-export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special'
+export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off'
 
 /** Kort förklaring på kortet: "För hand: Kho (skickas via SMS)" */
 export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
@@ -1102,6 +1106,7 @@ export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
   no_email: 'ingen e-post',
   choose: 'ingen tidigare e-post',
   special: 'egen beställningsväg',
+  mac_off: 'Macen var av, SMS:et skickades inte',
 }
 
 export interface AutoVendorInfo {
@@ -1120,15 +1125,26 @@ export interface LastSend {
 
 export type AutoRoute =
   | { kind: 'email'; email: string; label: string | null }
-  | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty'> }
+  | { kind: 'sms'; phone: string; label: string | null }
+  | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty' | 'mac_off'> }
 
 const normEmail = (s: string) => s.trim().toLowerCase()
 
+/** "+46 70-123 45 67", "070-123 45 67" och "0046701234567" blir samma nummer */
+export function normPhone(s: string): string {
+  const p = s.replace(/[^\d+]/g, '')
+  if (p.startsWith('00')) return `+${p.slice(2)}`
+  if (p.startsWith('0')) return `+46${p.slice(1)}`
+  if (p.startsWith('46')) return `+${p}`
+  return p
+}
+
 /**
- * Får leverantören automatiskt mail, och till vilken adress? Leverantören ska ha fått sin
- * senaste order via e-post: då samma adress igen. Senast via SMS → för hand. Utan historik bara
- * om leverantören har exakt en e-postadress och inget telefonnummer. Tingstad och Chefs Culinar
- * har egna flöden (granskning, betalning) och skickas alltid för hand.
+ * Hur når utskicket leverantören? Samma väg som den senaste ordern för hand: senast via e-post →
+ * samma adress igen, senast via SMS → SMS till samma nummer (går bara när SMS via Macen är
+ * påslaget, annars för hand; se planAutoSend). Utan historik bara mail, och bara om leverantören
+ * har exakt en e-postadress och inget telefonnummer. Tingstad och Chefs Culinar har egna flöden
+ * (granskning, betalning) och skickas alltid för hand.
  */
 export function autoSendRoute(vendor: AutoVendorInfo | null | undefined, last: LastSend | null | undefined): AutoRoute {
   const name = (vendor?.name ?? last?.vendor_name ?? '').toLowerCase().replace(/[\s-]/g, '')
@@ -1142,6 +1158,10 @@ export function autoSendRoute(vendor: AutoVendorInfo | null | undefined, last: L
       ]
   const emails = contacts.filter(c => c.type === 'email')
   const phones = contacts.filter(c => c.type === 'phone')
+  if (last && last.channel === 'sms') {
+    const same = phones.find(p => normPhone(p.value) === normPhone(last.contact_value))
+    return same ? { kind: 'sms', phone: same.value.trim(), label: same.label?.trim() || null } : { kind: 'hold', reason: 'sms' }
+  }
   if (!emails.length) return { kind: 'hold', reason: 'no_email' }
   if (last && last.channel !== 'email') return { kind: 'hold', reason: 'sms' }
 
@@ -1161,7 +1181,10 @@ export interface AutoSendDecision {
   vendor: string
   action: 'send' | 'hold'
   reason: AutoHoldReason | null
-  email: string | null
+  /** Hur det skickas: mail, eller SMS från Macen */
+  channel: 'email' | 'sms' | null
+  /** E-postadressen eller telefonnumret */
+  contact: string | null
   contactLabel: string | null
 }
 
@@ -1174,14 +1197,17 @@ export interface AutoSendInput {
   qtyFlagged: ReadonlySet<string>
   vendors: AutoVendorInfo[]
   lastSends: LastSend[]
+  /** SMS via Macen påslaget (FlowSettings.macSms). Av: SMS-leverantörer hålls kvar för hand. */
+  macSms?: boolean
 }
 
 /**
- * Vad utskicket gör med varje öppen order × leverantör: skicka (adress) eller håll kvar (skäl).
- * Leverantörer som redan är klara på ordern och rader som är strukna räknas inte. Dubbletter och
- * "Ovanligt antal" hålls alltid kvar tills någon har valt.
+ * Vad utskicket gör med varje öppen order × leverantör: skicka (mail eller SMS) eller håll kvar
+ * (skäl). Leverantörer som redan är klara på ordern och rader som är strukna räknas inte.
+ * Dubbletter och "Ovanligt antal" hålls alltid kvar tills någon har valt. Flera ordrar till samma
+ * leverantör blir ett meddelande (groupAutoSends).
  */
-export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends }: AutoSendInput): AutoSendDecision[] {
+export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends, macSms = false }: AutoSendInput): AutoSendDecision[] {
   const vendorByName = new Map(vendors.map(v => [v.name, v]))
   const lastByVendor = new Map(lastSends.map(l => [l.vendor_name, l]))
   const dup = new Set(duplicates.flatMap(g => g.orderIds.map(id => `${id}|${g.vendor}`)))
@@ -1198,18 +1224,21 @@ export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, l
       if (vendorLines(order, vendor).size === 0) continue
       const base = { orderId: order.id, locationId: order.location_id, vendor }
       const key = `${order.id}|${vendor}`
-      if (dup.has(key)) { out.push({ ...base, action: 'hold', reason: 'duplicate', email: null, contactLabel: null }); continue }
-      if (qtyFlagged.has(key)) { out.push({ ...base, action: 'hold', reason: 'qty', email: null, contactLabel: null }); continue }
+      const hold = (reason: AutoHoldReason): AutoSendDecision =>
+        ({ ...base, action: 'hold', reason, channel: null, contact: null, contactLabel: null })
+      if (dup.has(key)) { out.push(hold('duplicate')); continue }
+      if (qtyFlagged.has(key)) { out.push(hold('qty')); continue }
       const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor))
-      out.push(route.kind === 'email'
-        ? { ...base, action: 'send', reason: null, email: route.email, contactLabel: route.label }
-        : { ...base, action: 'hold', reason: route.reason, email: null, contactLabel: null })
+      if (route.kind === 'email') out.push({ ...base, action: 'send', reason: null, channel: 'email', contact: route.email, contactLabel: route.label })
+      else if (route.kind === 'sms' && macSms) out.push({ ...base, action: 'send', reason: null, channel: 'sms', contact: route.phone, contactLabel: route.label })
+      else out.push(hold(route.kind === 'hold' ? route.reason : 'sms'))
     }
   }
   return out
 }
 
 export interface AutoSendCounts {
+  /** Meddelanden (ett per leverantör), mail och SMS */
   sent: number
   failed: number
   /** Torrkörning: skulle ha skickats */
@@ -1220,19 +1249,30 @@ export interface AutoSendCounts {
   duplicates: number
   /** Butik × leverantör som väntas men saknas */
   missing: number
+  /** SMS som Macen inte hunnit skicka när sammanfattningen gick (en senare notis berättar) */
+  smsWaiting?: number
+  /** Leverantörer vars SMS inte skickades för att Macen var av */
+  macOff?: string[]
 }
 
 /** Pushen till backoffice efter utskicket: "3 skickade · 1 dubblett väntar · 2 saknas". */
 export function autoSendSummary(c: AutoSendCounts, dryRun: boolean): { title: string; body: string } {
+  const macOff = c.macOff ?? []
+  const waiting = c.smsWaiting ?? 0
   const parts = [
     dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? 'skickad' : 'skickade'}`,
     c.failed > 0 && `${c.failed} misslyckades`,
+    macOff.length > 0 && `Macen är av, SMS skickades inte till ${macOff.join(', ')}`,
+    waiting > 0 && `${waiting} SMS väntar på Macen`,
     `${c.duplicates} ${c.duplicates === 1 ? 'dubblett' : 'dubbletter'} väntar`,
     `${c.missing} saknas`,
     c.manual > 0 && `${c.manual} för hand`,
   ].filter(Boolean)
   return {
-    title: dryRun ? 'Torrkörning: inget skickades' : c.failed > 0 ? 'Utskick klart, men något misslyckades' : 'Beställningarna är skickade',
+    title: dryRun ? 'Torrkörning: inget skickades'
+      : c.failed > 0 ? 'Utskick klart, men något misslyckades'
+      : macOff.length > 0 ? 'Utskick klart, men Macen var av'
+      : 'Beställningarna är skickade',
     body: parts.join(' · '),
   }
 }

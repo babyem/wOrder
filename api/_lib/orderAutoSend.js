@@ -1,22 +1,47 @@
 // api/_lib/orderAutoSend.js — automatiskt utskick vid utskickstiden (fas 4).
 //
-// Öppna ordrar sedan gårdagens utskick mailas till leverantören på samma sätt som Order-knappen:
-// samma text (orderEmail), samma edge-funktion (send-email), samma logg (order_send_log) och
-// leverantören markeras klar på ordern. Bara e-post. Vad som skickas och vad som hålls kvar räknas
-// ut av planAutoSend (src/lib/orderFlow.ts), samma funktion som tavlan visar.
+// Öppna ordrar sedan gårdagens utskick skickas till leverantören: ett meddelande per leverantör,
+// även när flera butiker har beställt (groupAutoSends + autoSendMessage, samma text som Express).
+// Vad som skickas och vad som hålls kvar räknas ut av planAutoSend (src/lib/orderFlow.ts), samma
+// funktion som tavlan visar.
 //
-// Torrkörning (order_automation_settings.dry_run, på som standard): inget skickas, men allt som
-// SKULLE ha skickats sparas i order_auto_sends med ämne och text, och visas på tavlan och i Logg.
+//   Mail: edge-funktionen send-email, samma väg som Order-knappen. Loggas i order_send_log och
+//         leverantören markeras klar på varje order (mark_vendor_sent gör ordern klar när alla
+//         leverantörer är det).
+//   SMS:  bara om "SMS via Macen" är påslaget. Servern når inte Macen, så SMS:et läggs i kön
+//         mac_sms_jobs och Mac-hjälparen (scripts/mac-sms-helper) hämtar det, skickar via
+//         Meddelanden och rapporterar (mac_sms_report gör loggen och markerar klart). Har Macen
+//         inte hörts av på MAC_ONLINE_SECONDS köas inget: notisen säger att SMS:et inte gick.
+//         Utskicket väntar en stund på Macen så att sammanfattningen kan säga hur det gick;
+//         det som inte hunnit bli klart berättar macSmsFollowUp om senare.
+//
+// Torrkörning (order_automation_settings.dry_run): inget skickas, men allt som SKULLE ha skickats
+// sparas i order_auto_sends med ämne och text, och visas på tavlan och i Logg.
 //
 // Aldrig två gånger: varje order × leverantör får en rad i order_auto_sends (unik per dag) INNAN
-// mailet går. Finns raden redan skickas inget. Går något fel mitt i blir raden kvar som
+// något skickas. Finns raden redan är ordern inte med. Går något fel mitt i blir raden kvar som
 // "sending": hellre ett missat utskick (syns på tavlan) än en dubbelbeställning.
 
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
 import { pushTo } from "./orderFlowServer.js";
 import {
-  autoSendWindowStart, autoSendSummary, findDuplicates, flagOrders, orderEmail, planAutoSend, HISTORY_SIZE,
+  autoSendMessage, autoSendWindowStart, autoSendSummary, findDuplicates, flagOrders, groupAutoSends, planAutoSend,
+  HISTORY_SIZE,
 } from "./orderFlow.gen.js";
+
+/** Macen räknas som på om hjälparen har hämtat från kön inom så här många sekunder (den hämtar var 10:e) */
+export const MAC_ONLINE_SECONDS = 120;
+/** Så länge utskicket väntar på att Macen ska skicka SMS:en innan sammanfattningen går */
+const MAC_WAIT_MS = 35_000;
+const MAC_POLL_MS = 3_000;
+/** Köat men aldrig hämtat (Macen somnade), eller hämtat men aldrig rapporterat (hjälparen kraschade) */
+const QUEUED_EXPIRE_MS = 15 * 60_000;
+const SENDING_EXPIRE_MS = 10 * 60_000;
+
+const KEY = "day,order_id,vendor";
+const isoNow = () => new Date().toISOString();
+const idIn = ids => `id=in.(${ids.join(",")})`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Mailet går via edge-funktionen send-email, precis som när Order-knappen trycks i appen. */
 export async function sendOrderEmail({ to, subject, text, bccSubject }) {
@@ -40,6 +65,13 @@ export async function sendOrderEmail({ to, subject, text, bccSubject }) {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** Är Macen kopplad och har den hämtat från kön nyligen? */
+export async function macHelperOnline(now = Date.now()) {
+  const [m] = await sbSelect("mac_helper", "select=token_hash,last_seen&id=eq.1").catch(() => []);
+  if (!m?.token_hash || !m.last_seen) return false;
+  return now - new Date(m.last_seen).getTime() < MAC_ONLINE_SECONDS * 1000;
 }
 
 const num = v => Number(v);
@@ -78,89 +110,163 @@ async function stillOpen(orderId, vendor) {
   return !!o && o.status === "pending" && !o.deleted_at && !(o.done_vendors ?? []).includes(vendor);
 }
 
+/** Väntar tills Macen har skickat (eller misslyckats med) jobben, högst MAC_WAIT_MS. */
+async function waitForMac(jobIds, waitMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const jobs = await sbSelect("mac_sms_jobs", `select=id,vendor,status,error,service&${idIn(jobIds)}`);
+    const open = jobs.filter(j => j.status === "queued" || j.status === "sending");
+    if (!open.length || Date.now() + MAC_POLL_MS > deadline) return jobs;
+    await sleep(MAC_POLL_MS);
+  }
+}
+
 /**
  * Kör utskicket. `preview` (?dry=1 på klockan) räknar bara ut och skriver ingenting alls.
  * `missing` = butik × leverantör som väntas men saknas (till sammanfattningen).
- * Returnerar en rad per order × leverantör och räknarna till sammanfattningen.
+ * Returnerar ett resultat per meddelande (och per kvarhållen order) och räknarna till sammanfattningen.
  */
-export async function runAutoSend(ctx, { preview = false, missing = 0 } = {}) {
+export async function runAutoSend(ctx, { preview = false, missing = 0, macWaitMs = MAC_WAIT_MS } = {}) {
   const dryRun = !!ctx.settings.dryRun;
   const data = await loadSendData(ctx);
-  const plan = planAutoSend(data);
+  const plan = planAutoSend({ ...data, macSms: !!ctx.settings.macSms });
   const orderById = new Map(data.orders.map(o => [o.id, o]));
   const vendorByName = new Map(data.vendors.map(v => [v.name, v]));
+  // Butikerna i texten i samma ordning som kolumnerna på tavlan (bokstavsordning)
+  const rank = Object.fromEntries(
+    [...new Set(data.orders.map(o => o.location?.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "sv")).map((n, i) => [n, i]),
+  );
 
   const results = [];
-  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: data.duplicates.length, missing };
+  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: data.duplicates.length, missing, smsWaiting: 0, macOff: [] };
+  const where = d => orderById.get(d.orderId)?.location?.name ?? "";
+  const base = d => ({ day: ctx.day, order_id: d.orderId, location_id: d.locationId, vendor: d.vendor });
 
   for (const d of plan) {
-    const order = orderById.get(d.orderId);
-    const locationName = order?.location?.name ?? "";
-    const base = { day: ctx.day, order_id: d.orderId, location_id: d.locationId, vendor: d.vendor };
-    const out = { orderId: d.orderId, location: locationName, vendor: d.vendor };
+    if (d.action !== "hold") continue;
+    if (d.reason !== "duplicate") counts.manual++;
+    results.push({ orderId: d.orderId, location: where(d), vendor: d.vendor, status: "held", reason: d.reason });
+    if (!preview) await sbInsertIgnore("order_auto_sends", { ...base(d), status: "held", reason: d.reason }, KEY);
+  }
 
-    if (d.action === "hold") {
-      if (d.reason !== "duplicate") counts.manual++;
-      results.push({ ...out, status: "held", reason: d.reason });
-      if (!preview) await sbInsertIgnore("order_auto_sends", { ...base, status: "held", reason: d.reason }, "day,order_id,vendor");
+  const groups = groupAutoSends(plan);
+  const macOnline = groups.some(g => g.channel === "sms") ? await macHelperOnline() : false;
+  const queued = [];
+
+  for (const g of groups) {
+    const out = { vendor: g.vendor, channel: g.channel, to: g.contact };
+
+    // Macen är av: SMS:et skickas inte, och sammanfattningen säger det
+    if (g.channel === "sms" && !macOnline) {
+      counts.macOff.push(g.vendor);
+      for (const d of g.decisions) {
+        results.push({ ...out, orderIds: [d.orderId], location: where(d), status: "held", reason: "mac_off" });
+        if (!preview) {
+          await sbInsertIgnore("order_auto_sends",
+            { ...base(d), channel: "sms", contact_value: g.contact, status: "held", reason: "mac_off" }, KEY);
+        }
+      }
       continue;
     }
 
-    const mail = orderEmail(locationName, d.vendor, order?.items ?? [], vendorByName.get(d.vendor));
-    if (mail.lines === 0) continue;
-    const row = { ...base, contact_value: d.email, subject: mail.subject, body: mail.body };
-
     if (preview) {
-      results.push({ ...out, status: dryRun ? "dry" : "would_send", to: d.email, subject: mail.subject });
+      const msg = autoSendMessage(g.vendor, g.decisions.map(d => orderById.get(d.orderId)), vendorByName.get(g.vendor), rank);
+      if (!msg.lines) continue;
+      results.push({ ...out, orderIds: g.decisions.map(d => d.orderId), status: dryRun ? "dry" : "would_send", subject: msg.subject });
       if (dryRun) counts.dry++;
       continue;
     }
 
+    // Låset: en rad per order × leverantör innan något skickas. Finns den redan är ordern inte med.
+    const status = dryRun ? "dry" : g.channel === "sms" ? "queued" : "sending";
+    const claimed = [];
+    for (const d of g.decisions) {
+      const rows = await sbInsertIgnore("order_auto_sends",
+        { ...base(d), channel: g.channel, contact_value: g.contact, status }, KEY);
+      if (!rows.length) { results.push({ ...out, orderIds: [d.orderId], status: "already" }); continue; }
+      if (!dryRun && !await stillOpen(d.orderId, g.vendor)) {
+        await sbUpdate("order_auto_sends", `id=eq.${rows[0].id}`, { status: "held", reason: "done", finished_at: isoNow() });
+        results.push({ ...out, orderIds: [d.orderId], status: "held", reason: "done" });
+        continue;
+      }
+      claimed.push({ d, id: rows[0].id });
+    }
+    if (!claimed.length) continue;
+
+    const rowIds = claimed.map(c => c.id);
+    const orderIds = claimed.map(c => c.d.orderId);
+    const msg = autoSendMessage(g.vendor, orderIds.map(id => orderById.get(id)), vendorByName.get(g.vendor), rank);
+    const sentOut = { ...out, orderIds, locations: msg.locations, subject: msg.subject };
+
     if (dryRun) {
-      const claimed = await sbInsertIgnore("order_auto_sends", { ...row, status: "dry", finished_at: new Date().toISOString() }, "day,order_id,vendor");
-      if (claimed.length) counts.dry++;
-      results.push({ ...out, status: claimed.length ? "dry" : "already", to: d.email });
+      await sbUpdate("order_auto_sends", idIn(rowIds), { subject: msg.subject, body: msg.body, finished_at: isoNow() });
+      counts.dry++;
+      results.push({ ...sentOut, status: "dry" });
       continue;
     }
 
-    // Låset: raden skrivs innan mailet går. Finns den redan har någon annan anrop tagit den.
-    const claimed = await sbInsertIgnore("order_auto_sends", { ...row, status: "sending" }, "day,order_id,vendor");
-    if (!claimed.length) { results.push({ ...out, status: "already" }); continue; }
-    const id = claimed[0].id;
-
-    if (!await stillOpen(d.orderId, d.vendor)) {
-      await sbUpdate("order_auto_sends", `id=eq.${id}`, { status: "held", reason: "done", finished_at: new Date().toISOString() });
-      results.push({ ...out, status: "held", reason: "done" });
+    if (g.channel === "sms") {
+      await sbUpdate("order_auto_sends", idIn(rowIds), { body: msg.body });
+      const [job] = await sbInsert("mac_sms_jobs", {
+        day: ctx.day,
+        vendor: g.vendor,
+        phone: g.contact,
+        contact_label: g.contactLabel,
+        body: msg.body,
+        order_ids: orderIds,
+        location_names: msg.locations,
+        auto_send_ids: rowIds,
+      });
+      queued.push({ id: job.id, out: sentOut });
       continue;
     }
 
-    const sent = await sendOrderEmail({ to: d.email, subject: mail.subject, text: mail.body, bccSubject: mail.bccSubject });
+    const sent = await sendOrderEmail({ to: g.contact, subject: msg.subject, text: msg.body, bccSubject: msg.bccSubject });
     await sbInsert("order_send_log", {
-      vendor_name: d.vendor,
-      location_names: locationName ? [locationName] : [],
+      vendor_name: g.vendor,
+      location_names: msg.locations,
       channel: "email",
-      contact_value: d.email,
-      contact_label: d.contactLabel,
-      order_ids: [d.orderId],
-      subject: mail.subject,
-      body: mail.body,
+      contact_value: g.contact,
+      contact_label: g.contactLabel,
+      order_ids: orderIds,
+      subject: msg.subject,
+      body: msg.body,
       status: sent.ok ? "sent" : "failed",
       error: sent.ok ? null : sent.error,
       auto: true,
     }).catch(err => console.error("[auto-send] order_send_log", err.message));
-    await sbUpdate("order_auto_sends", `id=eq.${id}`, {
+    await sbUpdate("order_auto_sends", idIn(rowIds), {
       status: sent.ok ? "sent" : "failed",
+      subject: msg.subject,
+      body: msg.body,
       error: sent.ok ? null : sent.error,
-      finished_at: new Date().toISOString(),
+      finished_at: isoNow(),
     });
     if (sent.ok) {
       counts.sent++;
-      await sbRpc("mark_vendor_sent", { p_order_id: d.orderId, p_vendor: d.vendor })
-        .catch(err => console.error("[auto-send] mark_vendor_sent", err.message));
+      for (const orderId of orderIds) {
+        await sbRpc("mark_vendor_sent", { p_order_id: orderId, p_vendor: g.vendor })
+          .catch(err => console.error("[auto-send] mark_vendor_sent", err.message));
+      }
     } else {
       counts.failed++;
     }
-    results.push({ ...out, status: sent.ok ? "sent" : "failed", to: d.email, error: sent.ok ? null : sent.error });
+    results.push({ ...sentOut, status: sent.ok ? "sent" : "failed", error: sent.ok ? null : sent.error });
+  }
+
+  // SMS:en: vänta en stund på Macen så att sammanfattningen kan säga hur det gick
+  if (queued.length) {
+    const jobs = await waitForMac(queued.map(q => q.id), macWaitMs).catch(() => []);
+    const byId = new Map(jobs.map(j => [j.id, j]));
+    const reported = [];
+    for (const q of queued) {
+      const j = byId.get(q.id);
+      if (j?.status === "sent") { counts.sent++; reported.push(j.id); }
+      else if (j?.status === "failed") { counts.failed++; reported.push(j.id); }
+      else counts.smsWaiting++;
+      results.push({ ...q.out, status: j?.status === "sent" || j?.status === "failed" ? j.status : "queued", error: j?.error ?? null, service: j?.service ?? null });
+    }
+    if (reported.length) await sbUpdate("mac_sms_jobs", idIn(reported), { notified_at: isoNow() }).catch(() => {});
   }
 
   return { dryRun, since: data.since.toISOString(), counts, results };
@@ -172,4 +278,56 @@ export async function notifyAdmins(counts, dryRun) {
   if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
   const { title, body } = autoSendSummary(counts, dryRun);
   return pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag: "auto-send" }, "push_subscriptions");
+}
+
+/**
+ * Varje klockslag (var 5:e minut) när SMS via Macen är påslaget: SMS som blivit klara efter
+ * sammanfattningen får en egen notis, och jobb som Macen aldrig hämtade eller aldrig svarade på
+ * markeras som misslyckade (raden på tavlan och loggen säger det, ordern skickas för hand).
+ * En fråga när inget väntar.
+ */
+export async function macSmsFollowUp({ dry = false, now = Date.now() } = {}) {
+  const jobs = await sbSelect("mac_sms_jobs",
+    "select=id,vendor,phone,contact_label,body,order_ids,location_names,auto_send_ids,status,error,created_at,claimed_at" +
+    "&notified_at=is.null&order=created_at");
+  if (!jobs.length) return { reported: 0 };
+
+  const report = [];
+  for (const j of jobs) {
+    if (j.status === "sent" || j.status === "failed") { report.push(j); continue; }
+    const neverFetched = j.status === "queued" && now - new Date(j.created_at).getTime() > QUEUED_EXPIRE_MS;
+    const noAnswer = j.status === "sending" && now - new Date(j.claimed_at ?? j.created_at).getTime() > SENDING_EXPIRE_MS;
+    if (!neverFetched && !noAnswer) continue;
+    const error = neverFetched
+      ? "Macen hämtade aldrig SMS:et (av eller i viloläge)"
+      : "Macen svarade aldrig. Kolla i Meddelanden om SMS:et gick iväg innan du skickar igen";
+    if (dry) { report.push({ ...j, status: "failed", error }); continue; }
+    // Bara om läget är detsamma: hann Macen svara under tiden gäller dess svar
+    const changed = await sbUpdate("mac_sms_jobs", `id=eq.${j.id}&status=eq.${j.status}`, { status: "failed", error, finished_at: isoNow() });
+    if (!changed.length) continue;
+    if (j.auto_send_ids?.length) {
+      await sbUpdate("order_auto_sends", idIn(j.auto_send_ids), { status: "failed", error, finished_at: isoNow() }).catch(() => {});
+    }
+    await sbInsert("order_send_log", {
+      vendor_name: j.vendor, location_names: j.location_names ?? [], channel: "sms", contact_value: j.phone,
+      contact_label: j.contact_label, order_ids: j.order_ids ?? [], body: j.body, status: "failed", error, auto: true,
+    }).catch(err => console.error("[auto-send] order_send_log", err.message));
+    report.push({ ...j, status: "failed", error });
+  }
+  if (!report.length || dry) return { reported: report.length, dry };
+
+  const sent = report.filter(j => j.status === "sent").map(j => j.vendor);
+  const failed = report.filter(j => j.status === "failed");
+  const title = failed.length ? "SMS från Macen: något gick inte iväg" : "SMS från Macen skickade";
+  const body = [
+    sent.length > 0 && `Skickat till ${sent.join(", ")}`,
+    ...failed.map(j => `${j.vendor}: skickades inte${j.error ? ` (${j.error})` : ""}`),
+  ].filter(Boolean).join(" · ");
+  const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
+  const pushed = subs.length
+    ? await pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag: "auto-send-sms" }, "push_subscriptions")
+        .catch(err => ({ sent: 0, error: err.message }))
+    : { sent: 0, error: "Inga notiser påslagna i backoffice" };
+  await sbUpdate("mac_sms_jobs", idIn(report.map(j => j.id)), { notified_at: isoNow() });
+  return { reported: report.length, pushed };
 }

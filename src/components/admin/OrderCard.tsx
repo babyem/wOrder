@@ -1539,7 +1539,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           </AnimatePresence>
           {isPending && autoSend && replacesDone(autoSend) ? (
             <div className="w-full flex items-stretch rounded-b-2xl bg-indigo-600 text-white text-xs font-semibold border-t border-black/5 dark:border-transparent overflow-hidden">
-              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Mailas automatiskt till ${autoSend.planned.join(', ')}`}>
+              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Skickas automatiskt till ${autoSend.planned.join(', ')}`}>
                 <Clock size={12} /> Skickas {autoSend.time}
               </span>
               <button

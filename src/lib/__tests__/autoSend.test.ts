@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_FLOW_SETTINGS, autoSendRoute, autoSendSummary, autoSendWindowStart, dueSendStep, findDuplicates,
-  orderEmail, planAutoSend, stockholmInstant, type AutoVendorInfo, type FlowSettings, type LastSend, type StepKey,
+  DEFAULT_FLOW_SETTINGS, autoSendMessage, autoSendRoute, autoSendSummary, autoSendWindowStart, dueSendStep,
+  findDuplicates, groupAutoSends, normPhone, orderEmail, planAutoSend, stockholmInstant,
+  type AutoSendDecision, type AutoVendorInfo, type FlowSettings, type LastSend, type StepKey,
 } from '../orderFlow'
 import { item, order, product } from './fixtures'
 import { cardAutoSendMap, replacesDone } from '../autoSendCard'
@@ -71,8 +72,20 @@ describe('autoSendRoute', () => {
     expect(route('Nassim')).toEqual({ kind: 'email', email: 'order@nassim.test', label: null })
   })
 
-  it('senast via SMS: för hand', () => {
-    expect(route('Kho')).toEqual({ kind: 'hold', reason: 'sms' })
+  it('senast via SMS: SMS till samma nummer (skickas bara när SMS via Macen är på)', () => {
+    expect(route('Kho')).toEqual({ kind: 'sms', phone: '0702', label: null })
+    // Samma nummer skrivet på ett annat sätt
+    expect(autoSendRoute({ name: 'G', contacts: [{ type: 'phone', value: '+46 70-123 45 67' }] },
+      { vendor_name: 'G', channel: 'sms', contact_value: '070-1234567' })).toEqual({ kind: 'sms', phone: '+46 70-123 45 67', label: null })
+    // Numret från senaste SMS:et finns inte kvar: för hand
+    expect(autoSendRoute({ name: 'G', contacts: [{ type: 'phone', value: '0709' }] },
+      { vendor_name: 'G', channel: 'sms', contact_value: '0701' })).toEqual({ kind: 'hold', reason: 'sms' })
+  })
+
+  it('normPhone: samma nummer i olika former', () => {
+    expect(normPhone('070-123 45 67')).toBe('+46701234567')
+    expect(normPhone('+46 70 123 45 67')).toBe('+46701234567')
+    expect(normPhone('0046701234567')).toBe('+46701234567')
   })
 
   it('Tingstad och Chefs Culinar: alltid för hand', () => {
@@ -105,9 +118,18 @@ describe('planAutoSend', () => {
   it('skickar e-postleverantörer, håller SMS-leverantörer', () => {
     const o = order({ created_at: at(MONDAY, '11:00').toISOString(), items: [item({ product: garden, quantity: 2 }), item({ product: kho, quantity: 1 })] })
     const plan = planAutoSend({ ...base, orders: [o], duplicates: [] })
-    expect(plan.map(d => [d.vendor, d.action, d.reason, d.email])).toEqual([
-      ['Gården Malmö', 'send', null, 'order@garden.test'],
-      ['Kho', 'hold', 'sms', null],
+    expect(plan.map(d => [d.vendor, d.action, d.reason, d.channel, d.contact])).toEqual([
+      ['Gården Malmö', 'send', null, 'email', 'order@garden.test'],
+      ['Kho', 'hold', 'sms', null, null],
+    ])
+  })
+
+  it('SMS via Macen på: SMS-leverantörer skickas också', () => {
+    const o = order({ created_at: at(MONDAY, '11:00').toISOString(), items: [item({ product: garden, quantity: 2 }), item({ product: kho, quantity: 1 })] })
+    const plan = planAutoSend({ ...base, orders: [o], duplicates: [], macSms: true })
+    expect(plan.map(d => [d.vendor, d.action, d.channel, d.contact])).toEqual([
+      ['Gården Malmö', 'send', 'email', 'order@garden.test'],
+      ['Kho', 'send', 'sms', '0702'],
     ])
   })
 
@@ -182,13 +204,23 @@ describe('autoSendSummary', () => {
     expect(autoSendSummary({ sent: 0, failed: 0, dry: 4, manual: 2, duplicates: 0, missing: 0 }, true))
       .toEqual({ title: 'Torrkörning: inget skickades', body: '4 skulle ha skickats · 0 dubbletter väntar · 0 saknas · 2 för hand' })
   })
+
+  it('Macen av: säger vilka som inte fick sitt SMS', () => {
+    expect(autoSendSummary({ sent: 2, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, macOff: ['Kho', 'Gustav'] }, false))
+      .toEqual({
+        title: 'Utskick klart, men Macen var av',
+        body: '2 skickade · Macen är av, SMS skickades inte till Kho, Gustav · 0 dubbletter väntar · 0 saknas',
+      })
+    expect(autoSendSummary({ sent: 1, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, smsWaiting: 1 }, false).body)
+      .toBe('1 skickad · 1 SMS väntar på Macen · 0 dubbletter väntar · 0 saknas')
+  })
 })
 
 describe('kortet: Skickas 20:30 eller Done', () => {
-  const plan = [
-    { orderId: 'a', locationId: 'L', vendor: 'FDC', action: 'send' as const, reason: null, email: 'x@y', contactLabel: null },
-    { orderId: 'b', locationId: 'L', vendor: 'FDC', action: 'send' as const, reason: null, email: 'x@y', contactLabel: null },
-    { orderId: 'b', locationId: 'L', vendor: 'Kho', action: 'hold' as const, reason: 'sms' as const, email: null, contactLabel: null },
+  const plan: AutoSendDecision[] = [
+    { orderId: 'a', locationId: 'L', vendor: 'FDC', action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null },
+    { orderId: 'b', locationId: 'L', vendor: 'FDC', action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null },
+    { orderId: 'b', locationId: 'L', vendor: 'Kho', action: 'hold', reason: 'sms', channel: null, contact: null, contactLabel: null },
   ]
 
   it('"Skickas 20:30" bara när allt på ordern mailas på riktigt', () => {
@@ -206,7 +238,54 @@ describe('kortet: Skickas 20:30 eller Done', () => {
       { order_id: 'b', vendor: 'FDC', status: 'held' as const, reason: 'done', contact_value: null, error: null },
     ]
     const after = cardAutoSendMap({ time: '20:30', dryRun: false, ran: true, plan, rows })
-    expect(after.get('a')!.results).toEqual([{ vendor: 'FDC', status: 'sent', error: null, to: 'x@y' }])
+    expect(after.get('a')!.results).toEqual([{ vendor: 'FDC', channel: 'email', status: 'sent', error: null, to: 'x@y' }])
     expect(after.has('b')).toBe(false)
+  })
+})
+
+describe('ett meddelande per leverantör', () => {
+  const garden = product({ name: 'Gurka', vendor: 'Gården Malmö', unit: 'låda' })
+  const tomat = product({ name: 'Tomat', vendor: 'Gården Malmö', unit: 'kg' })
+  const ris = product({ name: 'Ris', vendor: 'Kho', unit: 'säck' })
+
+  it('groupAutoSends: samma leverantör och adress blir en grupp, kvarhållna är inte med', () => {
+    const d = (orderId: string, vendor: string, channel: 'email' | 'sms' | null, contact: string | null): AutoSendDecision =>
+      ({ orderId, locationId: 'L', vendor, action: channel ? 'send' : 'hold', reason: channel ? null : 'qty', channel, contact, contactLabel: null })
+    const groups = groupAutoSends([
+      d('a', 'Gården Malmö', 'email', 'order@garden.test'),
+      d('b', 'Kho', 'sms', '0702'),
+      d('c', 'Gården Malmö', 'email', 'order@garden.test'),
+      d('d', 'Gården Malmö', null, null),
+    ])
+    expect(groups.map(g => [g.vendor, g.channel, g.decisions.map(x => x.orderId)])).toEqual([
+      ['Gården Malmö', 'email', ['a', 'c']],
+      ['Kho', 'sms', ['b']],
+    ])
+  })
+
+  it('en order: samma text som Order-knappen', () => {
+    const o = order({ locationName: 'Lets Grab', items: [item({ product: garden, quantity: 2 })] })
+    const msg = autoSendMessage('Gården Malmö', [o], null)
+    expect(msg).toMatchObject({ subject: 'Order – Lets Grab', body: 'Lets Grab\n\nGurka: 2 låda', lines: 1, locations: ['Lets Grab'] })
+  })
+
+  it('flera butiker: ett block per butik, samma vara summeras inom butiken', () => {
+    const a = order({ locationName: 'Woso Triangeln', items: [item({ product: garden, quantity: 2 }), item({ product: tomat, quantity: 1 })] })
+    const b = order({ locationName: 'Lets Grab', items: [item({ product: garden, quantity: 3 })] })
+    const c = order({ locationName: 'Lets Grab', items: [item({ product: garden, quantity: 1 })] })
+    const msg = autoSendMessage('Gården Malmö', [a, b, c], null)
+    expect(msg.subject).toBe('Order – Lets Grab, Woso Triangeln')
+    expect(msg.body).toBe('Lets Grab\nGurka: 4 låda\n\nWoso Triangeln\nGurka: 2 låda\nTomat: 1 kg')
+    expect(msg.lines).toBe(3)
+    expect(msg.locations).toEqual(['Lets Grab', 'Woso Triangeln'])
+  })
+
+  it('Kho: Lets Grab slås ihop med Woso Triangeln och bara antal visas', () => {
+    const a = order({ locationName: 'Woso Triangeln', items: [item({ product: ris, quantity: 1 })] })
+    const b = order({ locationName: 'Lets Grab', items: [item({ product: ris, quantity: 2 })] })
+    const msg = autoSendMessage('Kho', [a, b], { hide_unit: true })
+    expect(msg.subject).toBe('Order – Woso Triangeln')
+    expect(msg.bccSubject).toBe('Order Kho – Woso Triangeln (Lets Grab, Woso Triangeln)')
+    expect(msg.body).toBe('Woso Triangeln\nRis: 3')
   })
 })

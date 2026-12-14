@@ -4,13 +4,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // och att samma order aldrig mailas två gånger till samma leverantör.
 
 const SB = "https://sb.test";
-let runAutoSend, DEFAULT_FLOW_SETTINGS;
+let runAutoSend, macSmsFollowUp, DEFAULT_FLOW_SETTINGS;
 
 beforeAll(async () => {
   process.env.SUPABASE_URL = SB;
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-key";
   process.env.SUPABASE_ANON_KEY = "anon-key";
-  ({ runAutoSend } = await import("../orderAutoSend.js"));
+  ({ runAutoSend, macSmsFollowUp } = await import("../orderAutoSend.js"));
   ({ DEFAULT_FLOW_SETTINGS } = await import("../orderFlow.gen.js"));
 });
 
@@ -26,6 +26,11 @@ const ORDER = {
   created_at: "2026-12-14T10:00:00Z", location: { id: "L1", name: "Lets Grab" },
   items: [item(product("Gurka", "Gården Malmö"), 2), item(product("Ris", "Kho"), 1)],
 };
+// En andra butik som beställt från samma leverantörer samma dag
+const ORDER_2 = {
+  ...ORDER, id: "o-2", location_id: "L2", created_at: "2026-12-14T11:00:00Z", location: { id: "L2", name: "Woso Triangeln" },
+  items: [item(product("Tomat", "Gården Malmö"), 3), item(product("Ris", "Kho"), 2)],
+};
 const VENDORS = [
   { name: "Gården Malmö", contacts: [{ type: "email", value: "order@garden.test" }, { type: "phone", value: "0701" }] },
   { name: "Kho", contacts: [{ type: "email", value: "kho@test" }, { type: "phone", value: "0702" }] },
@@ -39,9 +44,18 @@ const LAST = [
  * Låtsad Supabase med en riktig unik nyckel på order_auto_sends (day, order_id, vendor), så att
  * två körningar i rad beter sig som mot databasen.
  */
-function fakeDb({ doneVendors = [], emailFails = false } = {}) {
+function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [] } = {}) {
   const autoRows = new Map();
+  const macJobs = new Map(jobs.map(j => [j.id, { ...j }]));
   const calls = [];
+  const patchRows = (rows, path, body) => {
+    const q = path.split("?")[1];
+    const ids = q.startsWith("id=in.(") ? q.slice(7, q.indexOf(")")).split(",") : [q.split("&")[0].slice(6)];
+    const status = q.match(/&status=eq\.(\w+)/)?.[1];
+    const hit = [...rows.values()].filter(r => ids.includes(r.id) && (!status || r.status === status));
+    for (const r of hit) Object.assign(r, body);
+    return hit;
+  };
   vi.stubGlobal("fetch", vi.fn(async (url, opts = {}) => {
     const u = String(url);
     const method = opts.method ?? "GET";
@@ -54,7 +68,7 @@ function fakeDb({ doneVendors = [], emailFails = false } = {}) {
     }
     const path = u.slice(`${SB}/rest/v1/`.length);
     if (path.startsWith("orders?select=status")) return json([{ status: "pending", deleted_at: null, done_vendors: doneVendors }]);
-    if (path.startsWith("orders?")) return json([ORDER]);
+    if (path.startsWith("orders?")) return json(orders);
     if (path.startsWith("vendors?")) return json(VENDORS);
     if (path === "rpc/vendor_last_sends") return json(LAST);
     if (path === "rpc/order_item_history") return json([]);
@@ -68,23 +82,36 @@ function fakeDb({ doneVendors = [], emailFails = false } = {}) {
       }).map(r => autoRows.get(`${r.day}|${r.order_id}|${r.vendor}`));
       return json(inserted, 201);
     }
-    if (path.startsWith("order_auto_sends?id=eq.")) {
-      const id = path.split("eq.")[1];
-      for (const r of autoRows.values()) if (r.id === id) Object.assign(r, body);
-      return json([]);
+    if (path.startsWith("order_auto_sends?id=")) return json(patchRows(autoRows, path, body));
+    if (path.startsWith("mac_helper?")) {
+      return json([{ token_hash: macLastSeen ? "hash" : null, last_seen: macLastSeen }]);
     }
+    if (path === "mac_sms_jobs" && method === "POST") {
+      const rows = body.map(r => ({ ...r, id: `job-${macJobs.size + 1}`, status: "queued", created_at: new Date().toISOString() }));
+      for (const r of rows) macJobs.set(r.id, r);
+      return json(rows, 201);
+    }
+    if (path.startsWith("mac_sms_jobs?") && method === "GET") {
+      // Macen svarar på allt som köats (som mac_sms_report gör)
+      if (macAnswers) for (const j of macJobs.values()) if (j.status === "queued") Object.assign(j, macAnswers);
+      if (path.includes("notified_at=is.null")) return json([...macJobs.values()].filter(j => !j.notified_at));
+      return json([...macJobs.values()]);
+    }
+    if (path.startsWith("mac_sms_jobs?") && method === "PATCH") return json(patchRows(macJobs, path, body));
+    if (path.startsWith("push_subscriptions")) return json([]);
     if (path === "order_send_log") return json(body, 201);
     if (path === "rpc/mark_vendor_sent") return json(null);
     return json([]);
   }));
-  return { calls, autoRows, emails: () => calls.filter(c => c.url.endsWith("/send-email")) };
+  return { calls, autoRows, macJobs, emails: () => calls.filter(c => c.url.endsWith("/send-email")) };
 }
 
-const ctx = (dryRun) => ({
+const ctx = (dryRun, extra = {}) => ({
   day: "2026-12-14",
   now: new Date("2026-12-14T19:35:00Z"),
-  settings: { ...DEFAULT_FLOW_SETTINGS, autoSend: true, dryRun },
+  settings: { ...DEFAULT_FLOW_SETTINGS, autoSend: true, dryRun, ...extra },
 });
+const MAC = { macSms: true };
 
 describe("runAutoSend", () => {
   it("torrkörning: inget mail, men det som skulle ha skickats sparas med text", async () => {
@@ -150,5 +177,78 @@ describe("runAutoSend", () => {
     const r = await runAutoSend(ctx(false), { preview: true });
     expect(r.results.find(x => x.vendor === "Gården Malmö")).toMatchObject({ status: "would_send", to: "order@garden.test" });
     expect(db.calls.filter(c => c.method !== "GET" && !c.url.includes("/rpc/"))).toEqual([]);
+  });
+
+  it("flera butiker till samma leverantör: ett mail, alla ordrar klara", async () => {
+    const db = fakeDb({ orders: [ORDER, ORDER_2] });
+    const r = await runAutoSend(ctx(false));
+    expect(db.emails()).toHaveLength(1);
+    expect(r.counts).toMatchObject({ sent: 1, failed: 0, manual: 2 });
+    const mail = db.emails()[0].body;
+    expect(mail.subject).toBe("Order – Lets Grab, Woso Triangeln");
+    expect(mail.text).toBe("Lets Grab\nGurka: 2 st\n\nWoso Triangeln\nTomat: 3 st");
+    const log = db.calls.filter(c => c.url.endsWith("/order_send_log"));
+    expect(log).toHaveLength(1);
+    expect(log[0].body[0]).toMatchObject({ order_ids: ["o-1", "o-2"], location_names: ["Lets Grab", "Woso Triangeln"] });
+    expect(db.calls.filter(c => c.url.endsWith("rpc/mark_vendor_sent")).map(c => c.body.p_order_id)).toEqual(["o-1", "o-2"]);
+    const garden = [...db.autoRows.values()].filter(x => x.vendor === "Gården Malmö");
+    expect(garden.map(x => x.status)).toEqual(["sent", "sent"]);
+  });
+
+  it("SMS via Macen, Macen av: inget köas, sammanfattningen säger det", async () => {
+    const db = fakeDb({ orders: [ORDER, ORDER_2], macLastSeen: new Date(Date.now() - 10 * 60_000).toISOString() });
+    const r = await runAutoSend(ctx(false, MAC));
+    expect(r.counts.macOff).toEqual(["Kho"]);
+    expect(db.macJobs.size).toBe(0);
+    const kho = [...db.autoRows.values()].filter(x => x.vendor === "Kho");
+    expect(kho.map(x => [x.status, x.reason])).toEqual([["held", "mac_off"], ["held", "mac_off"]]);
+    expect(db.emails()).toHaveLength(1); // Gården Malmö går ändå
+  });
+
+  it("SMS via Macen, Macen på: ett SMS per leverantör köas och Macens svar räknas", async () => {
+    const db = fakeDb({ orders: [ORDER, ORDER_2], macLastSeen: new Date().toISOString(), macAnswers: { status: "sent", service: "iMessage" } });
+    const r = await runAutoSend(ctx(false, MAC), { macWaitMs: 0 });
+    expect(db.macJobs.size).toBe(1);
+    const job = [...db.macJobs.values()][0];
+    expect(job).toMatchObject({ vendor: "Kho", phone: "0702", order_ids: ["o-1", "o-2"], location_names: ["Lets Grab", "Woso Triangeln"] });
+    // Kho: Lets Grab skickas som Woso Triangeln, samma vara summeras
+    expect(job.body).toBe("Woso Triangeln\nRis: 3 st");
+    expect(job.auto_send_ids).toHaveLength(2);
+    expect([...db.autoRows.values()].filter(x => x.vendor === "Kho").map(x => [x.status, x.channel])).toEqual([["queued", "sms"], ["queued", "sms"]]);
+    expect(r.counts).toMatchObject({ sent: 2, failed: 0, smsWaiting: 0, macOff: [] });
+    expect(job.notified_at).toBeTruthy();
+  });
+
+  it("SMS via Macen, Macen hinner inte svara: väntar, en senare notis berättar", async () => {
+    const db = fakeDb({ orders: [ORDER], macLastSeen: new Date().toISOString() });
+    const r = await runAutoSend(ctx(false, MAC), { macWaitMs: 0 });
+    expect(r.counts).toMatchObject({ sent: 1, smsWaiting: 1 });
+    expect([...db.macJobs.values()][0].notified_at).toBeUndefined();
+  });
+
+  it("torrkörning med SMS via Macen: inget köas, texten sparas", async () => {
+    const db = fakeDb({ orders: [ORDER], macLastSeen: new Date().toISOString() });
+    const r = await runAutoSend(ctx(true, MAC));
+    expect(db.macJobs.size).toBe(0);
+    expect(r.counts.dry).toBe(2);
+    expect([...db.autoRows.values()].find(x => x.vendor === "Kho")).toMatchObject({ status: "dry", channel: "sms", body: "Woso Triangeln\n\nRis: 1 st" });
+  });
+});
+
+describe("macSmsFollowUp", () => {
+  it("SMS som Macen aldrig hämtade blir misslyckade och loggas", async () => {
+    const old = new Date(Date.now() - 20 * 60_000).toISOString();
+    const db = fakeDb({ jobs: [{ id: "job-1", vendor: "Kho", phone: "0702", body: "x", order_ids: ["o-1"], location_names: ["Lets Grab"], auto_send_ids: ["a-1"], status: "queued", created_at: old }] });
+    const r = await macSmsFollowUp();
+    expect(r.reported).toBe(1);
+    expect(db.macJobs.get("job-1")).toMatchObject({ status: "failed" });
+    expect(db.macJobs.get("job-1").notified_at).toBeTruthy();
+    expect(db.calls.find(c => c.url.endsWith("/order_send_log")).body[0]).toMatchObject({ channel: "sms", status: "failed", auto: true });
+  });
+
+  it("inget väntar: en fråga, ingen notis", async () => {
+    const db = fakeDb();
+    expect(await macSmsFollowUp()).toEqual({ reported: 0 });
+    expect(db.calls).toHaveLength(1);
   });
 });

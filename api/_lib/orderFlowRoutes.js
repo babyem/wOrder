@@ -11,8 +11,11 @@
 //   - Vid kontrolltiden: det som fortfarande saknas påminns igen, till ansvarig och reserv.
 //   - Varje anrop: SMS till den som inte öppnat sin push inom 30 minuter (om det fortfarande saknas;
 //     bara om SMS är påslaget, se SMS_FALLBACK_AVAILABLE).
-//   - Vid utskickstiden (fas 4): öppna ordrar mailas till leverantören, eller i torrkörning sparas
-//     vad som skulle ha skickats (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice.
+//   - Vid utskickstiden (fas 4): öppna ordrar skickas till leverantören, ett meddelande per
+//     leverantör (mail, eller SMS från Macen), eller i torrkörning sparas vad som skulle ha skickats
+//     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice.
+//   - Varje anrop när SMS via Macen är på: notis om SMS som Macen skickat efter sammanfattningen,
+//     och SMS som Macen aldrig hämtade markeras som misslyckade (macSmsFollowUp).
 //   Varje steg körs högst en gång per dag (order_flow_runs). ?dry=1 räknar ut allt men skickar
 //   och skriver inget; ?now=<ISO-tid> (bara med dry) låtsas att klockan är en annan.
 //
@@ -23,7 +26,7 @@ import { requireAuth } from "./apiAuth.js";
 import {
   loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun,
 } from "./orderFlowServer.js";
-import { runAutoSend, notifyAdmins } from "./orderAutoSend.js";
+import { runAutoSend, notifyAdmins, macSmsFollowUp } from "./orderAutoSend.js";
 import { planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
@@ -46,8 +49,14 @@ export async function flowTick(req, res) {
       notices: [],
       sms: [],
       send: null,
+      macSms: null,
       idle: false,
     };
+
+    // SMS från Macen som blev klara (eller aldrig hämtades) sedan förra anropet
+    if (state.settings.macSms) {
+      result.macSms = await macSmsFollowUp({ dry }).catch(err => ({ error: err.message }));
+    }
 
     if (!dry) for (const step of due.skip) await claimRun(state.day, step, "skipped");
     if (!due.run && !state.sms && !state.sendDue) return res.status(200).json({ ...result, idle: true });

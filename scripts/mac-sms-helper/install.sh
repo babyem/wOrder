@@ -13,7 +13,7 @@ DOMAIN="gui/$(id -u)"
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 
 if [ "${1:-}" = "uninstall" ]; then
-  rm -f "$PLIST" "$DIR/sms-helper.py"
+  rm -f "$PLIST" "$DIR/sms-helper.py" "$DIR/config.json"
   echo "Borttagen."
   exit 0
 fi

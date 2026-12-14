@@ -124,3 +124,22 @@ export function vendorSendLocations(
     .map(([loc, items]) => ({ loc, items }))
     .sort((a, b) => (rank[a.loc] ?? 999) - (rank[b.loc] ?? 999)))
 }
+
+// Texten till leverantören för flera butiker: ett block per butik ("Butik\nVara: 2 st"), blankrad
+// emellan. Tingstad får artikelnumret först, leverantörer med hide_unit bara antalet.
+// Används av "skicka markerade" i backoffice och av det automatiska utskicket (autoSendMessage.ts).
+export function formatVendorBlocks(
+  vendorName: string,
+  blocks: { loc: string; items: VendorItem[] }[],
+  hideUnit: boolean,
+): string {
+  const isTingstad = vendorName.toLowerCase().includes('tingstad')
+  return blocks
+    .map(({ loc, items }) =>
+      `${loc}\n${items.map(i => {
+        const prefix = isTingstad && i.artnr ? `${i.artnr} — ` : ''
+        return hideUnit ? `${prefix}${i.product}: ${i.quantity}` : `${prefix}${i.product}: ${i.quantity} ${i.unit}`.trimEnd()
+      }).join('\n')}`
+    )
+    .join('\n\n')
+}

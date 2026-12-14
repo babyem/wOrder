@@ -18,6 +18,18 @@
 //   POST /se-sv/fixed/account/updateDefaultAddress            form: address.id (repeated), selectedAddressId
 //        The default address belongs to the account and is what the checkout preselects.
 //
+// Ordering on invoice (mapped 2026-12-14; the cart belongs to the session, so the whole
+// order has to be built and placed inside one server session):
+//   POST /se-sv/fixed/cart/AddToCart                          form: productNumber, amount, productId, ticketId
+//        → { quantityTotal, sku, ... }; not orderable → HTTP 500 { errorMessage }
+//   GET  /se-sv/kassa                                         → <form id="checkoutForm"> (absent when the cart is empty)
+//   GET  /se-sv/fixed/onepagecheckout/summary                 → HTML with the totals
+//   POST /se-sv/fixed/onepagecheckout/placeOrderCheckout?validateOnly=True   (the form's fields)
+//        → { success } or { Errors: [{ PropertyName, Messages }], InvalidSections }. Places nothing;
+//        Tingstad's own page calls it on load.
+//   POST /se-sv/fixed/onepagecheckout/placeOrderCheckout      same fields — places the order
+//   GET  /se-sv/fixed/orders-content                          → table of order number + date
+//
 // Opening the list with &shopAll=true makes Tingstad's own page script put the whole
 // list in the cart of whoever opens it (verified 2026-12-14).
 
@@ -59,6 +71,65 @@ export function parseAddresses(html) {
     addresses.push({ id, label, detail: spans.join(", "), selected: /\schecked/i.test(radio[0]) });
   }
   return addresses;
+}
+
+const attr = (tag, name) => {
+  const m = new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, "i").exec(tag);
+  return m ? decodeEntities(m[1]) : null;
+};
+
+// The checkout form's fields in page order: [[name, value]], radios left out.
+// null when there is no checkout form (empty cart or not logged in).
+export function parseCheckoutForm(html) {
+  const start = String(html || "").search(/<form[^>]*id="checkoutForm"/i);
+  if (start < 0) return null;
+  const end = html.indexOf("</form>", start);
+  const form = html.slice(start, end < 0 ? undefined : end);
+  const fields = [];
+  for (const m of form.matchAll(/<input\b[^>]*>|<textarea\b[^>]*>([\s\S]*?)<\/textarea>/gi)) {
+    const tag = m[0];
+    const name = attr(tag, "name");
+    if (!name || /\sdisabled\b/i.test(tag.split(">")[0])) continue;
+    if (/^<textarea/i.test(tag)) {
+      fields.push([name, decodeEntities(m[1] || "").trim()]);
+      continue;
+    }
+    const type = (attr(tag, "type") || "text").toLowerCase();
+    if (type === "radio" || type === "checkbox" || type === "submit" || type === "button") continue;
+    fields.push([name, attr(tag, "value") ?? ""]);
+  }
+  return fields;
+}
+
+const sek = (text) => {
+  const n = Number(String(text).replace(/\s|\u00a0/g, "").replace(/\./g, "").replace(",", "."));
+  return Number.isFinite(n) ? n : null;
+};
+
+// Totals from the checkout summary: { lines: [{ label, amount }], total }.
+export function parseSummary(html) {
+  const text = plainText(String(html || ""));
+  const lines = [...text.matchAll(/([^\d]+?)\s*:?\s*(-?[\d\s\u00a0.]+,\d{2})\s*SEK/g)]
+    .map((m) => ({ label: m[1].replace(/[:\s]+$/, "").trim(), amount: sek(m[2]) }))
+    .filter((l) => l.label && l.amount != null);
+  const total = lines.find((l) => /totalt/i.test(l.label))?.amount ?? null;
+  return { lines, total };
+}
+
+// Order numbers with dates from "Mina sidor → Beställningar"; null when unreadable.
+export function parseOrders(html) {
+  const orders = [];
+  const seen = new Set();
+  for (const row of String(html || "").matchAll(/<tr\b[\s\S]*?<\/tr>/gi)) {
+    const cells = [...row[0].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => plainText(c[1]));
+    if (cells.length < 2) continue;
+    const [nr, date] = cells;
+    if (!/^\d{6,}$/.test(nr) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || seen.has(nr)) continue;
+    seen.add(nr);
+    orders.push({ nr, date });
+  }
+  if (orders.length === 0 && !/Ordernummer/i.test(String(html || ""))) return null;
+  return orders;
 }
 
 const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9åäö]+/g, " ").trim();
@@ -239,7 +310,158 @@ export function createSession() {
     return after.some((a) => String(a.id) === String(id) && a.selected);
   }
 
-  return { request, postJson, login, isLoggedIn, getAddresses, setDefaultAddress };
+  const FORM = { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" };
+
+  // Puts one article in this session's cart: { ok, reason }.
+  async function addToCart(artnr, amount) {
+    const res = await request(`${PREFIX}/fixed/cart/AddToCart`, {
+      method: "POST",
+      headers: FORM,
+      body: new URLSearchParams({ productNumber: artnr, amount: String(amount), productId: "", ticketId: "" }).toString(),
+    });
+    const text = await res.text();
+    if (res.ok) return { ok: true, reason: null };
+    let reason = `HTTP ${res.status}`;
+    try {
+      reason = JSON.parse(text).errorMessage || reason;
+    } catch {
+      /* HTML error page */
+    }
+    return { ok: false, reason };
+  }
+
+  // The checkout form's fields, or null when the cart is empty.
+  async function getCheckoutFields() {
+    const res = await request(`${PREFIX}/kassa`);
+    if (!res.ok) throw new Error(`Tingstads kassa svarade ${res.status}`);
+    return parseCheckoutForm(await res.text());
+  }
+
+  async function getSummary() {
+    const res = await request(`${PREFIX}/fixed/onepagecheckout/summary`);
+    return parseSummary(res.ok ? await res.text() : "");
+  }
+
+  async function getOrders() {
+    const res = await request(`${PREFIX}/fixed/orders-content`);
+    return res.ok ? parseOrders(await res.text()) : null;
+  }
+
+  // Posts the checkout form. validateOnly places nothing and returns Tingstad's verdict.
+  async function submitCheckout(fields, { validateOnly }) {
+    const body = new URLSearchParams();
+    for (const [name, value] of fields) body.append(name, value);
+    const res = await request(
+      `${PREFIX}/fixed/onepagecheckout/placeOrderCheckout${validateOnly ? "?validateOnly=True" : ""}`,
+      { method: "POST", headers: { ...FORM, Accept: "application/json, text/javascript, */*; q=0.01" }, body: body.toString() },
+    );
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* a confirmation page is HTML */
+    }
+    const errors = Array.isArray(json?.Errors)
+      ? json.Errors.flatMap((e) => (e.Messages || []).map((m) => `${String(e.PropertyName || "").split(".").pop()}: ${m}`))
+      : [];
+    return { status: res.status, json, errors, trail };
+  }
+
+  return {
+    request, postJson, login, isLoggedIn, getAddresses, setDefaultAddress,
+    addToCart, getCheckoutFields, getSummary, getOrders, submitCheckout,
+  };
+}
+
+// Builds the whole order inside `session` without placing it: fills the cart, sets the
+// delivery address and asks Tingstad to validate the checkout.
+// Returns { added, failed, address, addresses, summary, fields, problems }.
+// `fields` is ready for placeOrder; `problems` lists why it must not be placed yet.
+export async function prepareOrder(session, { items, addressId, hint, locationName, email, reference, note }) {
+  // A fresh login has its own empty cart. Anything already in it would be ordered too.
+  if ((await session.getCheckoutFields()) !== null) {
+    throw new Error("Tingstad-sessionens varukorg var inte tom — avbryter för att inte beställa fel varor");
+  }
+
+  const added = [];
+  const failed = [];
+  for (const item of items) {
+    const quantity = Number(item.quantity);
+    const candidates = [item.tingstad_id, item.tingstad_alt_id].filter(Boolean).map((v) => String(v).trim());
+    if (candidates.length === 0) {
+      failed.push({ name: item.name, artnr: null, reason: "saknar artikelnummer" });
+      continue;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      failed.push({ name: item.name, artnr: candidates[0], reason: "ogiltigt antal" });
+      continue;
+    }
+    let used = null;
+    let reason = null;
+    for (const artnr of candidates) {
+      const r = await session.addToCart(artnr, quantity);
+      if (r.ok) {
+        used = artnr;
+        break;
+      }
+      reason = r.reason;
+    }
+    if (used) added.push({ name: item.name, artnr: used, quantity, usedAlt: used !== candidates[0] });
+    else failed.push({ name: item.name, artnr: candidates.join(" / "), reason: reason || "kunde inte läggas i varukorgen" });
+  }
+
+  const problems = [];
+  if (added.length === 0) {
+    return { added, failed, address: null, addresses: [], summary: { lines: [], total: null }, fields: null, problems: ["Ingen vara kunde läggas i varukorgen"] };
+  }
+
+  const choice = await chooseDeliveryAddress(session, { addressId, hint, locationName });
+  if (!choice.address && choice.addresses.length > 0) problems.push("Leveransadress måste väljas");
+
+  const form = await session.getCheckoutFields();
+  if (!form) throw new Error("Tingstads kassa visade ingen varukorg trots tillagda varor");
+  const summary = await session.getSummary();
+  if (summary.total == null) problems.push("Kunde inte läsa ordersumman hos Tingstad");
+
+  const get = (name) => form.find(([n]) => n === name)?.[1] ?? "";
+  if (choice.address && get("DeliveryAddressId") !== String(choice.address.id)) {
+    problems.push("Tingstads kassa visar en annan leveransadress än den valda");
+  }
+
+  // Invoice only: card and Swish need the customer's own browser.
+  const set = { PaymentType: "Invoice" };
+  if (!get("LoggedInCustomerInformation.OrderEmailCc") && email) set["LoggedInCustomerInformation.OrderEmailCc"] = email;
+  if (!get("LoggedInCustomerInformation.OrderReference") && reference) set["LoggedInCustomerInformation.OrderReference"] = reference;
+  if (note) set.OrderDeliveryNote = note;
+  const fields = form.map(([name, value]) => [name, name in set ? set[name] : value]);
+  fields.push(["PaymentType", "Invoice"]); // the radio button
+
+  const check = await session.submitCheckout(fields, { validateOnly: true });
+  if (check.errors.length > 0) problems.push(...check.errors);
+  else if (check.json?.success !== true) problems.push(`Tingstad godkände inte kassan (${check.trail})`);
+
+  return { added, failed, address: choice.address, addresses: choice.address ? [] : choice.addresses, summary, fields, problems };
+}
+
+// Places a prepared order. Returns { placed: true, orderNumber } when a new order shows
+// up in Tingstad's order list, { placed: false } when Tingstad refused, and
+// { placed: null } when the outcome could not be confirmed (must be checked by hand —
+// never retried automatically).
+export async function placeOrder(session, prepared) {
+  const before = await session.getOrders();
+  const result = await session.submitCheckout(prepared.fields, { validateOnly: false });
+  if (result.errors.length > 0) return { placed: false, errors: result.errors, trail: result.trail };
+
+  const after = await session.getOrders();
+  if (before && after) {
+    const known = new Set(before.map((o) => o.nr));
+    const fresh = after.filter((o) => !known.has(o.nr));
+    if (fresh.length > 0) return { placed: true, orderNumber: fresh.map((o) => o.nr).sort().pop(), trail: result.trail };
+  }
+  // An emptied cart means the checkout went through even if the order list lags behind.
+  const cartEmpty = (await session.getCheckoutFields()) === null;
+  return { placed: cartEmpty ? true : null, orderNumber: null, trail: result.trail };
 }
 
 // Points the account's default delivery address at the store's address.

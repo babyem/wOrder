@@ -40,6 +40,23 @@ interface TingstadList {
   addresses?: TingstadAddress[] // val när butikens adress inte kunde räknas ut
 }
 
+interface TingstadPreview {
+  ok?: boolean
+  error?: string
+  account?: string
+  added?: { name: string; artnr: string; quantity: number; usedAlt: boolean }[]
+  failed?: { name: string; artnr: string | null; reason: string }[]
+  address?: TingstadAddress | null
+  addresses?: TingstadAddress[]
+  summary?: { lines: { label: string; amount: number }[]; total: number | null }
+  problems?: string[]
+  placed?: boolean | null
+  orderNumber?: string | null
+}
+
+const formatSek = (amount: number) =>
+  `${amount.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kr`
+
 interface TingstadAddress {
   id: string
   label: string
@@ -490,6 +507,116 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     }
   }
 
+  // ── Tingstad: beställ direkt på faktura ──
+  // Servern bygger ordern i en egen Tingstad-session (varukorg + leveransadress),
+  // vi visar summan och lägger ordern först när användaren bekräftat.
+  const [orderingTingstad, setOrderingTingstad] = useState(false)
+  const [tingstadAddressChoices, setTingstadAddressChoices] = useState<TingstadAddress[] | null>(null)
+  // Ordern skickades men Tingstad gick inte att läsa av efteråt: får inte skickas igen på måfå.
+  const [tingstadUnsure, setTingstadUnsureState] = useState(() => localStorage.getItem(`tingstad_unsure_${order.id}`) === '1')
+  const setTingstadUnsure = (unsure: boolean) => {
+    setTingstadUnsureState(unsure)
+    if (unsure) localStorage.setItem(`tingstad_unsure_${order.id}`, '1')
+    else localStorage.removeItem(`tingstad_unsure_${order.id}`)
+  }
+
+  const tingstadProducts = () => tingstadItems
+    .filter(i => !isExcluded(i.id))
+    .map(i => ({
+      tingstad_id: i.product!.tingstad_id ?? null,
+      tingstad_alt_id: i.product!.tingstad_alt_id ?? null,
+      name: i.product!.name,
+      quantity: i.quantity,
+    }))
+
+  const callTingstad = async (payload: Record<string, unknown>) => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 60_000)
+    try {
+      const res = await authedFetch('/api/tingstad-list', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          location_id: order.location_id,
+          location_name: order.location?.name ?? '',
+          address_id: localStorage.getItem(tingstadAddressKey) ?? undefined,
+          ...payload,
+        }),
+        signal: controller.signal,
+      })
+      const body = await res.json().catch(() => null) as TingstadPreview | null
+      return { res, body }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw new Error('Timeout — inget svar från Tingstad')
+      throw err
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  const handleOrderTingstad = async (skipQtyCheck = false) => {
+    if (!skipQtyCheck && tingstadVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === tingstadVendorName)), tingstadVendorName)) return
+    const products = tingstadProducts()
+    if (products.length === 0) { toast.error('Inga Tingstad-artiklar i ordern'); return }
+    setOrderingTingstad(true)
+    setTingstadAddressChoices(null)
+    try {
+      const { res, body: preview } = await callTingstad({ action: 'preview', products })
+      if (!res.ok || !preview?.ok) throw new Error(preview?.error ?? `HTTP ${res.status}`)
+
+      // Butikens leveransadress gick inte att räkna ut: låt användaren välja en gång.
+      if (!preview.address && (preview.addresses?.length ?? 0) > 0) {
+        setTingstadAddressChoices(preview.addresses!)
+        return
+      }
+      const added = preview.added ?? []
+      const failed = preview.failed ?? []
+      const total = preview.summary?.total
+      const blocking = (preview.problems ?? []).filter(p => p !== 'Leveransadress måste väljas')
+      if (blocking.length > 0 || total == null) {
+        throw new Error(blocking.join(' · ') || 'Kunde inte läsa ordersumman hos Tingstad')
+      }
+
+      const ok = await confirmDialog({
+        title: 'Beställ hos Tingstad på faktura?',
+        message: `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern läggs direkt när du bekräftar.`,
+        details: [
+          { label: 'Leveransadress', value: preview.address?.label ?? 'Kontots adress', hint: preview.address?.detail, tone: 'blue' },
+          ...(preview.summary?.lines ?? [])
+            .filter(l => !/totalt/i.test(l.label))
+            .map(l => ({ label: l.label, value: formatSek(l.amount), tone: 'neutral' as const })),
+          { label: 'Totalt att betala', value: formatSek(total), tone: 'blue' },
+          ...added.filter(a => a.usedAlt).map(a => ({ label: a.name, value: 'Alternativ artikel', hint: a.artnr, tone: 'amber' as const })),
+          ...failed.map(f => ({ label: f.name, value: 'Kommer inte med', hint: f.reason, tone: 'red' as const })),
+        ],
+        confirmLabel: 'Slutför beställning',
+        cancelLabel: 'Avbryt',
+      })
+      if (!ok) return
+
+      const { res: orderRes, body: placed } = await callTingstad({
+        action: 'order',
+        products,
+        expected_total: total,
+        expected_count: added.length,
+      })
+      if (!orderRes.ok || !placed?.ok) throw new Error(placed?.error ?? `HTTP ${orderRes.status}`)
+      if (placed.placed === true) {
+        setTingstadUnsure(false)
+        setTingstadList(null)
+        if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames)
+        toast.success(placed.orderNumber ? `✓ Tingstad-order ${placed.orderNumber} lagd — ${formatSek(total)}` : `✓ Tingstad-order lagd — ${formatSek(total)}`, { duration: 8000 })
+      } else {
+        setTingstadUnsure(true)
+        toast.error('Oklart om ordern lades — kontrollera hos Tingstad innan du försöker igen', { duration: 12000 })
+      }
+    } catch (err) {
+      toast.error(`Tingstad: ${err instanceof Error ? err.message : String(err)}`, { duration: 10000 })
+    } finally {
+      setOrderingTingstad(false)
+    }
+  }
+
   const handleSendToTingstad = async () => {
     if (tingstadVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === tingstadVendorName)), tingstadVendorName)) return
     const products = tingstadItems
@@ -690,16 +817,67 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     if (!isPending || doneVendors.has(tingstadVendorName ?? '')) return null
     return (
       <div className="mt-2 space-y-1.5">
-        {!tingstadList && (
-          <button
-            onClick={handleSendToTingstad}
-            disabled={sendingTingstad}
-            className="flex w-full items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900"
-          >
-            {sendingTingstad
-              ? <><Loader2 size={12} className="animate-spin" /> Skapar inköpslista…</>
-              : <><ShoppingBag size={12} /> Skicka till Tingstad</>}
-          </button>
+        {tingstadUnsure && (
+          <div className="bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-900 rounded-xl px-3 py-2 text-xs text-amber-700 dark:text-amber-300 space-y-2">
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+              <span>Ordern skickades till Tingstad men kunde inte bekräftas. Kontrollera under Mina sidor → Beställningar hos Tingstad innan du gör något mer.</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={() => { setTingstadUnsure(false); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}
+                className="flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 font-medium transition-colors">
+                <CheckCircle size={12} /> Den är lagd
+              </button>
+              <button
+                onClick={() => setTingstadUnsure(false)}
+                className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900 font-medium transition-colors">
+                <RotateCcw size={12} /> Den lades inte
+              </button>
+            </div>
+          </div>
+        )}
+        {!tingstadUnsure && !tingstadList && (
+          <div className="space-y-1.5">
+            <button
+              onClick={() => handleOrderTingstad()}
+              disabled={orderingTingstad || sendingTingstad}
+              className="flex w-full items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900"
+            >
+              {orderingTingstad
+                ? <><Loader2 size={12} className="animate-spin" /> Förbereder hos Tingstad…</>
+                : <><ShoppingBag size={12} /> Beställ hos Tingstad (faktura)</>}
+            </button>
+            {tingstadAddressChoices && (
+              <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-1.5">
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <span>Välj leveransadress{order.location?.name ? ` för ${order.location.name}` : ''} (sparas till nästa gång):</span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {tingstadAddressChoices.map(a => (
+                    <button
+                      key={a.id}
+                      onClick={() => { localStorage.setItem(tingstadAddressKey, a.id); handleOrderTingstad(true) }}
+                      disabled={orderingTingstad}
+                      className="text-left px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 disabled:opacity-50 transition-colors">
+                      <span className="font-medium">{a.label}</span>
+                      {a.detail ? <span className="block opacity-80">{a.detail}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <button
+              onClick={handleSendToTingstad}
+              disabled={sendingTingstad || orderingTingstad}
+              className="flex w-full items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950"
+            >
+              {sendingTingstad
+                ? <><Loader2 size={12} className="animate-spin" /> Skapar inköpslista…</>
+                : <>Betala med kort i stället (inköpslista)</>}
+            </button>
+          </div>
         )}
         {tingstadList && (
           <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
@@ -748,31 +926,17 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                 <span>Kom inte med: {tingstadList.failed.join(', ')}</span>
               </div>
             )}
-            <div className="opacity-80">
-              {tingstadList.carted
-                ? 'Varorna är lagda i varukorgen. Granska och slutför köpet i kassan.'
-                : 'Knappen öppnar Tingstad och lägger alla varor i varukorgen. Hamnar du på startsidan är du inloggad på fel konto: logga ut och försök igen.'}
-            </div>
+            <ol className="opacity-80 list-decimal pl-4 space-y-0.5">
+              <li>Öppna Tingstad och logga in på kontot ovan</li>
+              <li>Mina sidor → Favoritlistor → listan → <span className="font-medium">Köp allt</span></li>
+              <li>Betala med kort i kassan</li>
+            </ol>
+            <div className="opacity-80">Tingstad öppnar bara listan inifrån sin egen sajt, så det går inte att länka direkt till den.</div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {!tingstadList.carted ? (
-                <a href={tingstadList.cartUrl ?? tingstadList.url} target="_blank" rel="noreferrer"
-                  onClick={() => setTingstadList({ ...tingstadList, carted: true })}
-                  className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
-                  <ShoppingBag size={12} /> Lägg i varukorgen
-                </a>
-              ) : (
-                <>
-                  <a href={tingstadList.checkoutUrl ?? 'https://www.tingstad.com/se-sv/kassa'} target="_blank" rel="noreferrer"
-                    className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
-                    <ShoppingBag size={12} /> Öppna kassan
-                  </a>
-                  <button
-                    onClick={() => setTingstadList({ ...tingstadList, carted: false })}
-                    className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
-                    Blev inte lagd
-                  </button>
-                </>
-              )}
+              <a href="https://www.tingstad.com/se-sv" target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
+                <ShoppingBag size={12} /> Öppna Tingstad
+              </a>
               <button
                 onClick={() => { setTingstadList(null); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}
                 className="flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 font-medium transition-colors">

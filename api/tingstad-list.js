@@ -10,6 +10,13 @@
  *
  * Body:  { location_id, location_name, address_id?, products: [{ name, quantity, tingstad_id, tingstad_alt_id }] }
  *        { action: "address", location_id, location_name, address_id } — only set the delivery address
+ *        { action: "preview", ...products } — builds the order in a server session and asks
+ *            Tingstad to validate it; places nothing. Reply: { added, failed, address, addresses,
+ *            summary: { lines, total }, problems }
+ *        { action: "order", ...products, expected_total, expected_count } — builds the same order
+ *            again and places it ON INVOICE, but only if it still matches what the user
+ *            confirmed. Reply: { placed: true|false|null, orderNumber }
+ *            (placed null = outcome unknown, check at Tingstad before trying again)
  * Reply: { ok, account, listId, listName, url, cartUrl, checkoutUrl, added, failed,
  *          address: { id, label, detail } | null, addresses: [...] }
  *        `addresses` is filled when the store's address could not be worked out, so the
@@ -19,12 +26,24 @@
  *   { "Woso Emporia": { "username": "...", "password": "...", "address": "woso sushi" }, "default": { ... } }
  *   "address" (words found in the delivery address) or "addressId" are optional; without
  *   them the store's name is matched against the account's delivery addresses.
+ *   "email" overrides the order-confirmation address for that store.
+ *      TINGSTAD_ORDER_EMAIL — optional, order-confirmation address for all stores.
  */
 
 import { requireAuth } from "./_lib/apiAuth.js";
-import { chooseDeliveryAddress, createPurchaseList, createSession, pickAccount } from "./_lib/tingstad.js";
+import {
+  chooseDeliveryAddress,
+  createPurchaseList,
+  createSession,
+  pickAccount,
+  placeOrder,
+  prepareOrder,
+} from "./_lib/tingstad.js";
 
 const MAX_ITEMS = 150;
+// Tingstad requires an e-mail for the order confirmation. One shared inbox for all
+// stores; a store can override it with "email" in TINGSTAD_ACCOUNTS.
+const ORDER_EMAIL = process.env.TINGSTAD_ORDER_EMAIL || "woso.underlag@gmail.com";
 const CHECKOUT_URL = "https://www.tingstad.com/se-sv/kassa";
 
 function stockholmStamp() {
@@ -69,6 +88,46 @@ export default async function handler(req, res) {
         hint: account.address,
         locationName,
       });
+
+    if (body.action === "preview" || body.action === "order") {
+      const prepared = await prepareOrder(session, {
+        items: products,
+        addressId: body.address_id || account.addressId,
+        hint: account.address,
+        locationName,
+        email: account.email || ORDER_EMAIL,
+        reference: locationName,
+      });
+      const strip = (a) => (a ? { id: a.id, label: a.label, detail: a.detail } : null);
+      const preview = {
+        account: account.username,
+        added: prepared.added,
+        failed: prepared.failed,
+        address: strip(prepared.address),
+        addresses: prepared.addresses.map(strip),
+        summary: prepared.summary,
+        problems: prepared.problems,
+      };
+      if (body.action === "preview") return res.status(200).json({ ok: true, ...preview });
+
+      // Place only what the user saw and confirmed.
+      if (prepared.problems.length > 0) {
+        return res.status(409).json({ error: prepared.problems.join(" · "), ...preview });
+      }
+      const expectedTotal = Number(body.expected_total);
+      if (!Number.isFinite(expectedTotal) || Math.abs(expectedTotal - prepared.summary.total) > 0.005) {
+        return res.status(409).json({ error: "Summan hos Tingstad har ändrats — granska ordern igen", ...preview });
+      }
+      if (Number(body.expected_count) !== prepared.added.length) {
+        return res.status(409).json({ error: "Varorna hos Tingstad har ändrats — granska ordern igen", ...preview });
+      }
+      const outcome = await placeOrder(session, prepared);
+      console.log("[tingstad-list] order", JSON.stringify({ location: locationName, placed: outcome.placed, orderNumber: outcome.orderNumber, trail: outcome.trail }));
+      if (outcome.placed === false) {
+        return res.status(502).json({ error: `Tingstad tog inte emot ordern: ${outcome.errors.join(" · ")}`, ...preview });
+      }
+      return res.status(200).json({ ok: true, ...preview, placed: outcome.placed, orderNumber: outcome.orderNumber });
+    }
 
     if (addressOnly) {
       const choice = await pickAddress();

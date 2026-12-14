@@ -7,6 +7,8 @@ import {
   matchAddress,
   parseAddresses,
   pickAccount,
+  placeOrder,
+  prepareOrder,
 } from "../tingstad.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -235,5 +237,141 @@ describe("delivery addresses", () => {
     expect(choice.address).toBeNull();
     expect(choice.addresses).toHaveLength(3);
     expect(state.posts).toHaveLength(0);
+  });
+});
+
+// A fake Tingstad session-cart shop: cart, checkout form, totals, validation and order list.
+function mockShop({ known = ["7981", "5982"], stale = [], selected = "544005", email = "", acceptOrder = true, ordersReadable = true } = {}) {
+  const state = { cart: [...stale], selected, orders: ["1000001"], validations: 0, placed: [] };
+  const checkoutHtml = () => state.cart.length === 0
+    ? "<main>Din kundvagn är tom.</main>"
+    : `<form action="/se-sv/fixed/onepagecheckout/placeOrderCheckout?validateOnly=True" id="checkoutForm" method="post">
+        <input name="CustomerType" type="hidden" value="Existing">
+        <input name="PaymentType" type="hidden" value="Swish">
+        <input name="CustomerInfo" type="hidden" value="">
+        <input name="DeliveryAddressId" type="hidden" value="${state.selected}">
+        <input name="LoggedInCustomerInformation.OrderReference" type="text" value="www">
+        <input name="LoggedInCustomerInformation.OrderEmailCc" type="hidden" value="${email}">
+        <input name="LoggedInCustomerInformation.ContactPhone" type="text" value="0700000000">
+        <input name="OrderNumber" type="text" value="">
+        <textarea name="OrderDeliveryNote"></textarea>
+        <input name="PaymentType" type="radio" value="Invoice"><input name="PaymentType" type="radio" value="Swish" checked>
+        <input name="ModelInfo" type="hidden" value="">
+      </form>`;
+  vi.stubGlobal("fetch", vi.fn(async (url, opts = {}) => {
+    const { pathname, searchParams } = new URL(url);
+    const form = () => new URLSearchParams(opts.body);
+    if (pathname === "/se-sv/kassa") return response(200, checkoutHtml());
+    if (pathname.endsWith("/cart/AddToCart")) {
+      const nr = form().get("productNumber");
+      if (!known.includes(nr)) return response(500, { errorMessage: "Produkten kunde inte hittas." });
+      state.cart.push(nr);
+      return response(200, { quantityTotal: state.cart.length, sku: nr });
+    }
+    if (pathname.endsWith("/showDefaultDeliveryAddressModal")) return response(200, addressModal(state.selected));
+    if (pathname.endsWith("/updateDefaultAddress")) {
+      state.selected = form().get("selectedAddressId");
+      return response(200, { status: "ok" });
+    }
+    if (pathname.endsWith("/onepagecheckout/summary")) {
+      return response(200, `<div>Varuvärde (exkl. moms) ${state.cart.length * 100},00SEK Moms ${state.cart.length * 25},00SEK Totalt att betala: ${state.cart.length * 125},00SEK</div>`);
+    }
+    if (pathname.endsWith("/onepagecheckout/placeOrderCheckout")) {
+      const f = form();
+      if (!f.get("LoggedInCustomerInformation.OrderEmailCc")) {
+        return response(200, { Errors: [{ PropertyName: "LoggedInCustomerInformation.OrderEmailCc", Messages: ["Du måste fylla i det här fältet."] }], InvalidSections: ["customer-information"] });
+      }
+      if (searchParams.get("validateOnly") === "True") {
+        state.validations++;
+        return response(200, { success: true });
+      }
+      state.placed.push(Object.fromEntries(f));
+      if (acceptOrder) {
+        state.orders.push("1000002");
+        state.cart = [];
+      }
+      return response(200, { success: acceptOrder });
+    }
+    if (pathname.endsWith("/orders-content")) {
+      if (!ordersReadable) return response(200, "<p>fel</p>");
+      return response(200, `<table><tr><th>Ordernummer</th></tr>${state.orders.map((nr) => `<tr><td>${nr}</td><td>2026-12-14</td></tr>`).join("")}</table>`);
+    }
+    return response(404, "");
+  }));
+  return state;
+}
+
+const order = {
+  items: [
+    { name: "Servett", quantity: 2, tingstad_id: "7981", tingstad_alt_id: null },
+    { name: "Gaffel", quantity: 1, tingstad_id: "5982", tingstad_alt_id: null },
+  ],
+  locationName: "Izakai Emporia",
+  email: "order@example.com",
+  reference: "Izakai Emporia",
+};
+
+describe("prepareOrder", () => {
+  it("fills the cart, picks the address and validates without placing", async () => {
+    const state = mockShop({ selected: "331660" });
+    const prepared = await prepareOrder(createSession(), order);
+    expect(prepared.problems).toEqual([]);
+    expect(prepared.added.map((a) => a.artnr)).toEqual(["7981", "5982"]);
+    expect(prepared.address.id).toBe("544005");
+    expect(prepared.summary.total).toBe(250);
+    expect(state.validations).toBe(1);
+    expect(state.placed).toEqual([]);
+    const fields = Object.fromEntries(prepared.fields);
+    expect(fields.PaymentType).toBe("Invoice");
+    expect(prepared.fields.filter(([n, v]) => n === "PaymentType" && v !== "Invoice")).toEqual([]);
+    expect(fields.DeliveryAddressId).toBe("544005");
+    expect(fields["LoggedInCustomerInformation.OrderEmailCc"]).toBe("order@example.com");
+    expect(fields["LoggedInCustomerInformation.OrderReference"]).toBe("www"); // Tingstad's own value is kept
+  });
+
+  it("refuses to build on a cart that already holds something", async () => {
+    mockShop({ stale: ["9999"] });
+    await expect(prepareOrder(createSession(), order)).rejects.toThrow(/inte tom/);
+  });
+
+  it("reports items that cannot be ordered and Tingstad's validation errors", async () => {
+    mockShop({ known: ["7981"] });
+    const prepared = await prepareOrder(createSession(), { ...order, email: "" });
+    expect(prepared.failed).toEqual([{ name: "Gaffel", artnr: "5982", reason: "Produkten kunde inte hittas." }]);
+    expect(prepared.problems).toEqual(["OrderEmailCc: Du måste fylla i det här fältet."]);
+  });
+
+  it("asks for an address when the store cannot be matched", async () => {
+    mockShop();
+    const prepared = await prepareOrder(createSession(), { ...order, locationName: "Woso Emporia" });
+    expect(prepared.address).toBeNull();
+    expect(prepared.addresses).toHaveLength(3);
+    expect(prepared.problems).toContain("Leveransadress måste väljas");
+  });
+});
+
+describe("placeOrder", () => {
+  it("places the order once and returns the new order number", async () => {
+    const state = mockShop();
+    const session = createSession();
+    const outcome = await placeOrder(session, await prepareOrder(session, order));
+    expect(outcome).toMatchObject({ placed: true, orderNumber: "1000002" });
+    expect(state.placed).toHaveLength(1);
+    expect(state.placed[0].PaymentType).toBe("Invoice");
+  });
+
+  it("reports an unknown outcome when nothing confirms the order", async () => {
+    const state = mockShop({ acceptOrder: false });
+    const session = createSession();
+    const outcome = await placeOrder(session, await prepareOrder(session, order));
+    expect(outcome.placed).toBeNull();
+    expect(state.placed).toHaveLength(1);
+  });
+
+  it("trusts an emptied cart when the order list cannot be read", async () => {
+    mockShop({ ordersReadable: false });
+    const session = createSession();
+    const outcome = await placeOrder(session, await prepareOrder(session, order));
+    expect(outcome).toMatchObject({ placed: true, orderNumber: null });
   });
 });

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chooseDeliveryAddress,
+  findPaymentPage,
+  startCardPayment,
   createPurchaseList,
   createSession,
   listUrl,
@@ -241,7 +243,7 @@ describe("delivery addresses", () => {
 });
 
 // A fake Tingstad session-cart shop: cart, checkout form, totals, validation and order list.
-function mockShop({ known = ["7981", "5982"], stale = [], selected = "544005", email = "", acceptOrder = true, ordersReadable = true } = {}) {
+function mockShop({ known = ["7981", "5982"], stale = [], selected = "544005", email = "", acceptOrder = true, ordersReadable = true, cardAnswer = null } = {}) {
   const state = { cart: [...stale], selected, orders: ["1000001"], validations: 0, placed: [] };
   const checkoutHtml = () => state.cart.length === 0
     ? "<main>Din kundvagn är tom.</main>"
@@ -286,6 +288,7 @@ function mockShop({ known = ["7981", "5982"], stale = [], selected = "544005", e
         return response(200, { success: true });
       }
       state.placed.push(Object.fromEntries(f));
+      if (f.get("PaymentType") === "CreditCard" && cardAnswer) return cardAnswer;
       if (acceptOrder) {
         state.orders.push("1000002");
         state.cart = [];
@@ -373,5 +376,42 @@ describe("placeOrder", () => {
     const session = createSession();
     const outcome = await placeOrder(session, await prepareOrder(session, order));
     expect(outcome).toMatchObject({ placed: true, orderNumber: null });
+  });
+});
+
+describe("card payment", () => {
+  const card = { ...order, payment: "CreditCard" };
+
+  it("validates and submits with card as payment type", async () => {
+    const state = mockShop({ cardAnswer: response(200, { success: true, RedirectUrl: "https://pay.provider.se/p/abc" }) });
+    const session = createSession();
+    const prepared = await prepareOrder(session, card);
+    expect(prepared.problems).toEqual([]);
+    expect(prepared.fields.filter(([n]) => n === "PaymentType").map(([, v]) => v)).toEqual(["CreditCard", "CreditCard"]);
+    const started = await startCardPayment(session, prepared);
+    expect(started.payment).toEqual({ url: "https://pay.provider.se/p/abc" });
+    expect(state.placed[0].PaymentType).toBe("CreditCard");
+  });
+
+  it("stops at a redirect off tingstad.com without following it", async () => {
+    const redirect = { ...response(302, ""), headers: { getSetCookie: () => [], get: (h) => (h === "location" ? "https://pay.provider.se/start?id=1" : null) } };
+    mockShop({ cardAnswer: redirect });
+    const session = createSession();
+    const started = await startCardPayment(session, await prepareOrder(session, card));
+    expect(started.payment).toEqual({ url: "https://pay.provider.se/start?id=1" });
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("pay.provider.se"))).toBe(false);
+  });
+
+  it("reports when Tingstad's answer holds no payment page", async () => {
+    mockShop({ cardAnswer: response(200, { success: true }) });
+    const session = createSession();
+    const started = await startCardPayment(session, await prepareOrder(session, card));
+    expect(started.payment).toBeNull();
+    expect(started.shape.jsonKeys).toEqual(["success"]);
+  });
+
+  it("finds an auto-posting form to the provider", () => {
+    const page = findPaymentPage({ text: '<form method="post" action="https://secure.pay.com/start"><input type="hidden" name="token" value="a&amp;b"></form>' });
+    expect(page).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "a&b"]] } });
   });
 });

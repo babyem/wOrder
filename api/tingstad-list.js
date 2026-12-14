@@ -17,6 +17,9 @@
  *            again and places it ON INVOICE, but only if it still matches what the user
  *            confirmed. Reply: { placed: true|false|null, orderNumber }
  *            (placed null = outcome unknown, check at Tingstad before trying again)
+ *        { action: "preview" | "order", payment: "card", ... } — same, but with card as payment:
+ *            "order" stops at Tingstad's payment provider and returns
+ *            payment: { url } | { form: { action, fields } } | null for the user to open.
  * Reply: { ok, account, listId, listName, url, cartUrl, checkoutUrl, added, failed,
  *          address: { id, label, detail } | null, addresses: [...] }
  *        `addresses` is filled when the store's address could not be worked out, so the
@@ -38,6 +41,7 @@ import {
   pickAccount,
   placeOrder,
   prepareOrder,
+  startCardPayment,
 } from "./_lib/tingstad.js";
 
 const MAX_ITEMS = 150;
@@ -97,6 +101,7 @@ export default async function handler(req, res) {
         locationName,
         email: account.email || ORDER_EMAIL,
         reference: locationName,
+        payment: body.payment === "card" ? "CreditCard" : "Invoice",
       });
       const strip = (a) => (a ? { id: a.id, label: a.label, detail: a.detail } : null);
       const preview = {
@@ -120,6 +125,16 @@ export default async function handler(req, res) {
       }
       if (Number(body.expected_count) !== prepared.added.length) {
         return res.status(409).json({ error: "Varorna hos Tingstad har ändrats — granska ordern igen", ...preview });
+      }
+      if (body.payment === "card") {
+        // Card: Tingstad hands over to its payment provider. We pass that page on to the
+        // user, who pays in their own browser — no card data ever passes through here.
+        const card = await startCardPayment(session, prepared);
+        console.log("[tingstad-list] card", JSON.stringify({ location: locationName, found: !!card.payment, kind: card.payment?.url ? "url" : card.payment?.form ? "form" : null, host: card.payment ? new URL(card.payment.url ?? card.payment.form.action).host : null, shape: card.shape }));
+        if (card.errors.length > 0) {
+          return res.status(502).json({ error: `Tingstad tog inte emot ordern: ${card.errors.join(" · ")}`, ...preview });
+        }
+        return res.status(200).json({ ok: true, ...preview, payment: card.payment, shape: card.shape });
       }
       const outcome = await placeOrder(session, prepared);
       console.log("[tingstad-list] order", JSON.stringify({ location: locationName, placed: outcome.placed, orderNumber: outcome.orderNumber, trail: outcome.trail }));

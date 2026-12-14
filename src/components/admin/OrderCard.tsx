@@ -52,6 +52,13 @@ interface TingstadPreview {
   problems?: string[]
   placed?: boolean | null
   orderNumber?: string | null
+  payment?: TingstadPaymentPage | null
+}
+
+// Tingstads betalleverantörs sida för en kortorder: en länk, eller ett formulär att posta.
+interface TingstadPaymentPage {
+  url?: string
+  form?: { action: string; fields: [string, string][] }
 }
 
 const formatSek = (amount: number) =>
@@ -520,6 +527,18 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     else localStorage.removeItem(`tingstad_unsure_${order.id}`)
   }
 
+  // Kortorder som väntar på betalning hos Tingstads betalleverantör
+  const [tingstadPayment, setTingstadPaymentState] = useState<(TingstadPaymentPage & { total: number }) | null>(() => {
+    try { return JSON.parse(localStorage.getItem(`tingstad_payment_${order.id}`) ?? 'null') as (TingstadPaymentPage & { total: number }) | null }
+    catch { return null }
+  })
+  const setTingstadPayment = (payment: (TingstadPaymentPage & { total: number }) | null) => {
+    setTingstadPaymentState(payment)
+    if (payment) localStorage.setItem(`tingstad_payment_${order.id}`, JSON.stringify(payment))
+    else localStorage.removeItem(`tingstad_payment_${order.id}`)
+  }
+  const [tingstadPayKind, setTingstadPayKind] = useState<'invoice' | 'card'>('invoice')
+
   const tingstadProducts = () => tingstadItems
     .filter(i => !isExcluded(i.id))
     .map(i => ({
@@ -554,14 +573,16 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     }
   }
 
-  const handleOrderTingstad = async (skipQtyCheck = false) => {
+  const handleOrderTingstad = async (payment: 'invoice' | 'card', skipQtyCheck = false) => {
+    const byCard = payment === 'card'
+    setTingstadPayKind(payment)
     if (!skipQtyCheck && tingstadVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === tingstadVendorName)), tingstadVendorName)) return
     const products = tingstadProducts()
     if (products.length === 0) { toast.error('Inga Tingstad-artiklar i ordern'); return }
     setOrderingTingstad(true)
     setTingstadAddressChoices(null)
     try {
-      const { res, body: preview } = await callTingstad({ action: 'preview', products })
+      const { res, body: preview } = await callTingstad({ action: 'preview', payment, products })
       if (!res.ok || !preview?.ok) throw new Error(preview?.error ?? `HTTP ${res.status}`)
 
       // Butikens leveransadress gick inte att räkna ut: låt användaren välja en gång.
@@ -578,8 +599,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       }
 
       const ok = await confirmDialog({
-        title: 'Beställ hos Tingstad på faktura?',
-        message: `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern läggs direkt när du bekräftar.`,
+        title: byCard ? 'Beställ hos Tingstad med kort?' : 'Beställ hos Tingstad på faktura?',
+        message: byCard
+          ? `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern skickas när du bekräftar, sedan betalar du på Tingstads betalsida.`
+          : `${added.length} ${added.length === 1 ? 'vara' : 'varor'} till ${order.location?.name ?? 'butiken'}. Ordern läggs direkt när du bekräftar.`,
         details: [
           { label: 'Leveransadress', value: preview.address?.label ?? 'Kontots adress', hint: preview.address?.detail, tone: 'blue' },
           ...(preview.summary?.lines ?? [])
@@ -589,18 +612,30 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           ...added.filter(a => a.usedAlt).map(a => ({ label: a.name, value: 'Alternativ artikel', hint: a.artnr, tone: 'amber' as const })),
           ...failed.map(f => ({ label: f.name, value: 'Kommer inte med', hint: f.reason, tone: 'red' as const })),
         ],
-        confirmLabel: 'Slutför beställning',
+        confirmLabel: byCard ? 'Gå till betalning' : 'Slutför beställning',
         cancelLabel: 'Avbryt',
       })
       if (!ok) return
 
       const { res: orderRes, body: placed } = await callTingstad({
         action: 'order',
+        payment,
         products,
         expected_total: total,
         expected_count: added.length,
       })
       if (!orderRes.ok || !placed?.ok) throw new Error(placed?.error ?? `HTTP ${orderRes.status}`)
+      if (byCard) {
+        if (placed.payment?.url || placed.payment?.form) {
+          setTingstadPayment({ ...placed.payment, total })
+          toast.success('Ordern är skickad — öppna betalsidan och betala', { duration: 8000 })
+        } else {
+          // Ordern gick iväg men Tingstad gav ingen betalsida: kan ligga obetald hos dem.
+          setTingstadUnsure(true)
+          toast.error('Tingstad gav ingen betalsida — kontrollera hos Tingstad innan du försöker igen', { duration: 12000 })
+        }
+        return
+      }
       if (placed.placed === true) {
         setTingstadUnsure(false)
         setTingstadList(null)
@@ -837,17 +872,64 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             </div>
           </div>
         )}
-        {!tingstadUnsure && !tingstadList && (
+        {!tingstadUnsure && tingstadPayment && (
+          <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
+            <div>
+              <div className="font-medium">Ordern väntar på betalning: {formatSek(tingstadPayment.total)}</div>
+              <div className="opacity-80">Betala med kort på Tingstads betalsida. Ordern gäller först när betalningen gått igenom.</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {tingstadPayment.url ? (
+                <a href={tingstadPayment.url} target="_blank" rel="noreferrer"
+                  className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
+                  <ShoppingBag size={12} /> Öppna betalsidan
+                </a>
+              ) : tingstadPayment.form ? (
+                <form method="post" action={tingstadPayment.form.action} target="_blank">
+                  {tingstadPayment.form.fields.map(([name, value], i) => (
+                    <input key={`${name}-${i}`} type="hidden" name={name} value={value} />
+                  ))}
+                  <button type="submit"
+                    className="flex items-center gap-1 px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 font-medium transition-colors">
+                    <ShoppingBag size={12} /> Öppna betalsidan
+                  </button>
+                </form>
+              ) : null}
+              <button
+                onClick={() => { setTingstadPayment(null); if (tingstadVendorName) markVendorDone(tingstadVendorName, true, allVendorNames) }}
+                className="flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 font-medium transition-colors">
+                <CheckCircle size={12} /> Betalt
+              </button>
+              <button
+                onClick={() => setTingstadPayment(null)}
+                className="flex items-center gap-1 px-3 py-2 rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 font-medium transition-colors">
+                <X size={12} /> Avbryt
+              </button>
+            </div>
+          </div>
+        )}
+        {!tingstadUnsure && !tingstadPayment && !tingstadList && (
           <div className="space-y-1.5">
-            <button
-              onClick={() => handleOrderTingstad()}
-              disabled={orderingTingstad || sendingTingstad}
-              className="flex w-full items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900"
-            >
-              {orderingTingstad
-                ? <><Loader2 size={12} className="animate-spin" /> Förbereder hos Tingstad…</>
-                : <><ShoppingBag size={12} /> Beställ hos Tingstad (faktura)</>}
-            </button>
+            <div className="flex gap-1.5">
+              <button
+                onClick={() => handleOrderTingstad('invoice')}
+                disabled={orderingTingstad || sendingTingstad}
+                className="flex flex-1 items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900"
+              >
+                {orderingTingstad && tingstadPayKind === 'invoice'
+                  ? <><Loader2 size={12} className="animate-spin" /> Förbereder…</>
+                  : <><ShoppingBag size={12} /> Tingstad · faktura</>}
+              </button>
+              <button
+                onClick={() => handleOrderTingstad('card')}
+                disabled={orderingTingstad || sendingTingstad}
+                className="flex flex-1 items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-medium disabled:opacity-50 transition-colors bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900"
+              >
+                {orderingTingstad && tingstadPayKind === 'card'
+                  ? <><Loader2 size={12} className="animate-spin" /> Förbereder…</>
+                  : <><ShoppingBag size={12} /> Tingstad · kort</>}
+              </button>
+            </div>
             {tingstadAddressChoices && (
               <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-1.5">
                 <div className="flex items-start gap-1.5">
@@ -858,7 +940,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                   {tingstadAddressChoices.map(a => (
                     <button
                       key={a.id}
-                      onClick={() => { localStorage.setItem(tingstadAddressKey, a.id); handleOrderTingstad(true) }}
+                      onClick={() => { localStorage.setItem(tingstadAddressKey, a.id); handleOrderTingstad(tingstadPayKind, true) }}
                       disabled={orderingTingstad}
                       className="text-left px-3 py-2 rounded-lg bg-orange-100 dark:bg-orange-900 hover:bg-orange-200 dark:hover:bg-orange-800 disabled:opacity-50 transition-colors">
                       <span className="font-medium">{a.label}</span>
@@ -875,11 +957,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             >
               {sendingTingstad
                 ? <><Loader2 size={12} className="animate-spin" /> Skapar inköpslista…</>
-                : <>Betala med kort i stället (inköpslista)</>}
+                : <>Skapa bara inköpslista (slutför själv hos Tingstad)</>}
             </button>
           </div>
         )}
-        {tingstadList && (
+        {!tingstadPayment && tingstadList && (
           <div className="bg-orange-50 dark:bg-orange-950 border border-orange-200 dark:border-orange-900 rounded-xl px-3 py-2 text-xs text-orange-700 dark:text-orange-300 space-y-2">
             <div>
               <div className="font-medium">Klart hos Tingstad: {tingstadList.name}</div>

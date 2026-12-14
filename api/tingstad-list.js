@@ -43,9 +43,12 @@ export default async function handler(req, res) {
 
     const listName = `wOrder ${locationName} ${stockholmStamp()}`.replace(/\s+/g, " ").trim();
     const result = await createPurchaseList(session, listName, products);
+    const details = result.failed.filter((f) => f.detail).map((f) => `${f.artnr}: ${f.detail}`);
+    if (details.length) console.warn("[tingstad-list] failed items:", details.join(" | "));
     if (result.listId == null) {
+      const why = result.failed.find((f) => f.detail)?.detail;
       return res.status(502).json({
-        error: "Ingen artikel kunde läggas i en Tingstad-lista",
+        error: `Ingen artikel kunde läggas i en Tingstad-lista${why ? ` (${why})` : ""}`,
         failed: result.failed,
       });
     }

@@ -63,10 +63,14 @@ export function createSession() {
     }
   };
 
+  // "POST /se-sv/fixed/x 302 → GET / 200" for the latest request — shown when it fails.
+  let trail = "";
+
   // Follows redirects by hand so cookies set on a 302 are kept.
   async function request(path, { method = "GET", headers = {}, body } = {}) {
     let url = new URL(path, BASE).toString();
     let res;
+    const hops = [];
     for (let hop = 0; hop < 6; hop++) {
       const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
       res = await fetch(url, {
@@ -76,11 +80,15 @@ export function createSession() {
         headers: {
           "User-Agent": USER_AGENT,
           "X-Requested-With": "XMLHttpRequest",
+          // Same headers a browser sends from the site itself
+          Origin: BASE,
+          Referer: `${BASE}${PREFIX}`,
           ...(cookie ? { Cookie: cookie } : {}),
           ...headers,
         },
       });
       store(res);
+      hops.push(`${method} ${new URL(url).pathname} ${res.status}`);
       const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       if (!location) break;
       url = new URL(location, url).toString();
@@ -88,13 +96,17 @@ export function createSession() {
       body = undefined;
       headers = {};
     }
+    trail = hops.join(" → ");
     return res;
   }
 
   async function postJson(path, payload) {
     const res = await request(PREFIX + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json; charset=utf-8", Accept: "application/json" },
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        Accept: "application/json, text/javascript, */*; q=0.01",
+      },
       body: JSON.stringify(payload),
     });
     const text = await res.text();
@@ -104,7 +116,16 @@ export function createSession() {
     } catch {
       /* error pages are HTML */
     }
-    return { status: res.status, ok: res.ok && json?.status === "ok", json };
+    const ok = res.ok && json?.status === "ok";
+    // Why it failed, without secrets: the request trail plus Tingstad's own message.
+    let detail = null;
+    if (!ok) {
+      const message = json
+        ? JSON.stringify(json).slice(0, 160)
+        : (/<h5[^>]*>([^<]+)</.exec(text)?.[1] ?? /<title>([^<]+)</.exec(text)?.[1] ?? "").trim();
+      detail = [trail, message].filter(Boolean).join(" — ");
+    }
+    return { status: res.status, ok, json, detail };
   }
 
   async function isLoggedIn() {
@@ -144,7 +165,9 @@ export async function createPurchaseList(session, listName, items) {
   const added = [];
   const failed = [];
 
+  let lastDetail = null;
   const addOne = async (artnr, quantity) => {
+    lastDetail = null;
     if (listId == null) {
       const r = await session.postJson("/fixed/customerproductlists/createlistandaddproduct", {
         name: listName,
@@ -156,6 +179,7 @@ export async function createPurchaseList(session, listName, items) {
         finalName = r.json.data.listName || listName;
         return true;
       }
+      lastDetail = r.detail;
       return false;
     }
     const r = await session.postJson("/fixed/customerproductlists/addtolist", {
@@ -164,6 +188,7 @@ export async function createPurchaseList(session, listName, items) {
       quantity,
       ticketId: "",
     });
+    lastDetail = r.detail;
     return r.ok;
   };
 
@@ -188,7 +213,12 @@ export async function createPurchaseList(session, listName, items) {
     if (usedArtnr) {
       added.push({ name: item.name, artnr: usedArtnr, quantity, usedAlt: usedArtnr !== candidates[0] });
     } else {
-      failed.push({ name: item.name, artnr: candidates.join(" / "), reason: "artikeln kunde inte läggas till" });
+      failed.push({
+        name: item.name,
+        artnr: candidates.join(" / "),
+        reason: "artikeln kunde inte läggas till",
+        detail: lastDetail,
+      });
     }
   }
 

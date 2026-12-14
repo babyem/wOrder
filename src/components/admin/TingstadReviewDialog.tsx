@@ -10,7 +10,16 @@ export interface TingstadReviewItem {
   status: 'ok' | 'alt' | 'missing'
   /** Tingstads egen text: varför varan saknas, eller en varning om lager */
   note?: string | null
+  /** Platsen i listan som skickades till Tingstad; behövs för att ändra antalet */
+  index?: number
+  /** Antalet Tingstad erbjuder i stället (helkartong) när det beställda avvisades */
+  suggestedQuantity?: number | null
+  /** Antalet i wOrder-ordern, när det ändrats här i rutan */
+  originalQuantity?: number
 }
+
+/** Svaret från rutan: beställ, avbryt, eller räkna om med ett annat antal på en vara. */
+export type TingstadReviewAnswer = boolean | { index: number; quantity: number }
 
 export interface TingstadReview {
   payment: 'invoice' | 'card'
@@ -42,7 +51,7 @@ const VISIBLE_ROWS = 3
 // Sista kontrollen innan en Tingstad-order läggs: adress, summa inkl. moms och varorna.
 export default function TingstadReviewDialog({ review, onAnswer }: {
   review: TingstadReview | null
-  onAnswer: (ok: boolean) => void
+  onAnswer: (answer: TingstadReviewAnswer) => void
 }) {
   const [showAll, setShowAll] = useState(false)
   useEffect(() => { setShowAll(false) }, [review])
@@ -139,6 +148,17 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
                       </div>
                     )}
                     {item.status !== 'missing' && item.note && <div className="text-xs text-amber-700 dark:text-amber-300">{item.note}</div>}
+                    {item.originalQuantity != null && item.originalQuantity !== item.quantity && (
+                      <div className="text-xs text-slate-500 dark:text-zinc-400">Ändrat från {item.originalQuantity} st</div>
+                    )}
+                    {item.status === 'missing' && item.suggestedQuantity != null && item.index != null && (
+                      <button
+                        onClick={() => onAnswer({ index: item.index!, quantity: item.suggestedQuantity! })}
+                        className="mt-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors"
+                      >
+                        Beställ {item.suggestedQuantity} st i stället
+                      </button>
+                    )}
                   </div>
                   <span className={`shrink-0 px-1.5 py-0.5 rounded-md text-xs font-semibold ${PILL[item.status].className}`}>{PILL[item.status].label}</span>
                 </div>
@@ -164,7 +184,8 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
               </button>
               <button
                 onClick={() => onAnswer(true)}
-                className="flex-1 py-3 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors"
+                disabled={ordered === 0}
+                className="flex-1 py-3 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 transition-colors"
               >
                 {missing > 0 ? `${verb} ${ordered} av ${items.length}` : verb}
               </button>

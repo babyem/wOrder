@@ -16,7 +16,7 @@ import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
-import TingstadReviewDialog, { type TingstadReview } from './TingstadReviewDialog'
+import TingstadReviewDialog, { type TingstadReview, type TingstadReviewAnswer } from './TingstadReviewDialog'
 
 interface Props {
   order: OrderWithDetails
@@ -45,8 +45,8 @@ interface TingstadPreview {
   ok?: boolean
   error?: string
   account?: string
-  added?: { name: string; artnr: string; quantity: number; usedAlt: boolean; warning?: string | null }[]
-  failed?: { name: string; artnr: string | null; reason: string }[]
+  added?: { index?: number; name: string; artnr: string; quantity: number; usedAlt: boolean; warning?: string | null }[]
+  failed?: { index?: number; name: string; artnr: string | null; quantity?: number; reason: string; suggestedQuantity?: number | null }[]
   address?: TingstadAddress | null
   addresses?: TingstadAddress[]
   summary?: { lines: { label: string; amount: number }[]; total: number | null }
@@ -527,8 +527,8 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   // vi visar summan och lägger ordern först när användaren bekräftat.
   const [orderingTingstad, setOrderingTingstad] = useState(false)
   // Bekräftelserutan före en Tingstad-order; `answer` löser ut väntan i handleOrderTingstad.
-  const [tingstadReview, setTingstadReview] = useState<{ review: TingstadReview; answer: (ok: boolean) => void } | null>(null)
-  const reviewTingstadOrder = (review: TingstadReview) => new Promise<boolean>(resolve => {
+  const [tingstadReview, setTingstadReview] = useState<{ review: TingstadReview; answer: (ok: TingstadReviewAnswer) => void } | null>(null)
+  const reviewTingstadOrder = (review: TingstadReview) => new Promise<TingstadReviewAnswer>(resolve => {
     setTingstadReview({ review, answer: ok => { setTingstadReview(null); resolve(ok) } })
   })
   const [tingstadAddressChoices, setTingstadAddressChoices] = useState<TingstadAddress[] | null>(null)
@@ -632,38 +632,51 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     const byCard = payment === 'card'
     setTingstadPayKind(payment)
     if (!skipQtyCheck && tingstadVendorName && !await confirmQtyFlags(flagsFor(stableItems.filter(i => effectiveVendor(i) === tingstadVendorName)), tingstadVendorName)) return
-    const products = tingstadProducts()
-    if (products.length === 0) { toast.error('Inga Tingstad-artiklar i ordern'); return }
+    const ordered = tingstadProducts()
+    if (ordered.length === 0) { toast.error('Inga Tingstad-artiklar i ordern'); return }
     setOrderingTingstad(true)
     setTingstadAddressChoices(null)
     try {
-      const { res, body: preview } = await callTingstad({ action: 'preview', payment, products })
-      if (!res.ok || !preview?.ok) throw new Error(preview?.error ?? `HTTP ${res.status}`)
+      // Antal som ändrats i rutan (helkartong), per plats i listan. Gäller bara Tingstad-ordern.
+      const changed = new Map<number, number>()
+      let products = ordered
+      let added: NonNullable<TingstadPreview['added']> = []
+      let total = 0
+      for (;;) {
+        products = ordered.map((p, i) => (changed.has(i) ? { ...p, quantity: changed.get(i)! } : p))
+        const { res, body: preview } = await callTingstad({ action: 'preview', payment, products })
+        if (!res.ok || !preview?.ok) throw new Error(preview?.error ?? `HTTP ${res.status}`)
 
-      // Butikens leveransadress gick inte att räkna ut: låt användaren välja en gång.
-      if (!preview.address && (preview.addresses?.length ?? 0) > 0) {
-        setTingstadAddressChoices(preview.addresses!)
-        return
-      }
-      const added = preview.added ?? []
-      const failed = preview.failed ?? []
-      const total = preview.summary?.total
-      const blocking = (preview.problems ?? []).filter(p => p !== 'Leveransadress måste väljas')
-      if (blocking.length > 0 || total == null) {
-        throw new Error(blocking.join(' · ') || 'Kunde inte läsa ordersumman hos Tingstad')
-      }
+        // Butikens leveransadress gick inte att räkna ut: låt användaren välja en gång.
+        if (!preview.address && (preview.addresses?.length ?? 0) > 0) {
+          setTingstadAddressChoices(preview.addresses!)
+          return
+        }
+        added = preview.added ?? []
+        const failed = preview.failed ?? []
+        const blocking = (preview.problems ?? []).filter(p => p !== 'Leveransadress måste väljas')
+        // Kom ingen vara med men Tingstad föreslår ett annat antal ska rutan ändå visas.
+        const canAdjust = failed.some(f => f.suggestedQuantity != null)
+        if ((blocking.length > 0 || preview.summary?.total == null) && !(added.length === 0 && canAdjust)) {
+          throw new Error(blocking.join(' · ') || 'Kunde inte läsa ordersumman hos Tingstad')
+        }
+        total = preview.summary?.total ?? 0
+        const original = (index?: number) => (index != null && changed.has(index) ? ordered[index]?.quantity : undefined)
 
-      const ok = await reviewTingstadOrder({
-        payment,
-        addressLabel: preview.address?.label ?? order.location?.name ?? 'Kontots leveransadress',
-        addressDetail: preview.address?.detail,
-        total,
-        items: [
-          ...added.map(a => ({ name: a.name, quantity: a.quantity, artnr: a.artnr, status: a.usedAlt ? 'alt' as const : 'ok' as const, note: a.warning })),
-          ...failed.map(f => ({ name: f.name, artnr: f.artnr, status: 'missing' as const, note: f.reason })),
-        ],
-      })
-      if (!ok) return
+        const answer = await reviewTingstadOrder({
+          payment,
+          addressLabel: preview.address?.label ?? order.location?.name ?? 'Kontots leveransadress',
+          addressDetail: preview.address?.detail,
+          total,
+          items: [
+            ...added.map(a => ({ name: a.name, quantity: a.quantity, artnr: a.artnr, status: a.usedAlt ? 'alt' as const : 'ok' as const, note: a.warning, index: a.index, originalQuantity: original(a.index) })),
+            ...failed.map(f => ({ name: f.name, quantity: f.quantity, artnr: f.artnr, status: 'missing' as const, note: f.reason, index: f.index, suggestedQuantity: f.suggestedQuantity })),
+          ],
+        })
+        if (answer === false) return
+        if (answer === true) break
+        changed.set(answer.index, answer.quantity)
+      }
 
       const { res: orderRes, body: placed } = await callTingstad({
         action: 'order',

@@ -174,6 +174,13 @@ export function dialogText(html) {
   return text.slice(0, 200) || null;
 }
 
+// The quantity a Tingstad dialog offers to order instead (a full carton), or null.
+export function dialogQuantity(html) {
+  const tag = /<input\b[^>]*\bname=["']amount["'][^>]*>/i.exec(String(html || ""))?.[0];
+  const n = tag ? Number(attr(tag, "value")) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9åäö]+/g, " ").trim();
 
 // Which delivery address belongs to a store: an explicit id wins, then the text
@@ -396,12 +403,15 @@ export function createSession() {
       // open says why (sold in full cartons only, for instance).
       if (typeof error.actionUri === "string" && /^\/[^/]/.test(error.actionUri)) {
         const dialog = await request(error.actionUri);
-        if (dialog.ok) reason = dialogText(await dialog.text()) || reason;
+        if (dialog.ok) {
+          const html = await dialog.text();
+          return { ok: false, reason: dialogText(html) || reason, suggestedQuantity: dialogQuantity(html) };
+        }
       }
     } catch {
       /* HTML error page */
     }
-    return { ok: false, reason };
+    return { ok: false, reason, suggestedQuantity: null };
   }
 
   // The checkout form's fields, or null when the cart is empty.
@@ -482,6 +492,7 @@ export async function prepareOrder(session, { items, addressId, hint, locationNa
     let used = null;
     let reason = null;
     let warning = null;
+    let suggestedQuantity = null;
     for (const artnr of candidates) {
       const r = await session.addToCart(artnr, quantity);
       if (r.ok) {
@@ -490,9 +501,12 @@ export async function prepareOrder(session, { items, addressId, hint, locationNa
         break;
       }
       reason = r.reason;
+      suggestedQuantity ??= r.suggestedQuantity ?? null;
     }
-    if (used) added.push({ name: item.name, artnr: used, quantity, usedAlt: used !== candidates[0], warning });
-    else failed.push({ name: item.name, artnr: candidates.join(" / "), reason: reason || "kunde inte läggas i varukorgen" });
+    // `index` is the item's place in `items`, so the caller can change its quantity.
+    const index = items.indexOf(item);
+    if (used) added.push({ index, name: item.name, artnr: used, quantity, usedAlt: used !== candidates[0], warning });
+    else failed.push({ index, name: item.name, artnr: candidates.join(" / "), quantity, reason: reason || "kunde inte läggas i varukorgen", suggestedQuantity });
   }
 
   const problems = [];

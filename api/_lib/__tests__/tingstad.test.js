@@ -344,7 +344,7 @@ describe("prepareOrder", () => {
   it("reports items that cannot be ordered and Tingstad's validation errors", async () => {
     mockShop({ known: ["7981"] });
     const prepared = await prepareOrder(createSession(), { ...order, email: "" });
-    expect(prepared.failed).toEqual([{ name: "Gaffel", artnr: "5982", reason: "Produkten kunde inte hittas." }]);
+    expect(prepared.failed).toEqual([{ index: 1, name: "Gaffel", artnr: "5982", quantity: 1, reason: "Produkten kunde inte hittas.", suggestedQuantity: null }]);
     expect(prepared.problems).toEqual(["OrderEmailCc: Du måste fylla i det här fältet."]);
   });
 
@@ -519,7 +519,7 @@ describe("order summary and warnings", () => {
     fetch.mockImplementation(async (url, opts = {}) => {
       const { pathname } = new URL(url);
       if (pathname.endsWith("/cartdialogue/forceQuantity")) {
-        return response(200, "<h5>Information</h5><div>För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter. Vill du beställa 3 enheter?</div><button>Nej</button><button>Ja</button>");
+        return response(200, '<h5>Information</h5><div>För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter. Vill du beställa 3 enheter?</div><button>Nej</button><form><input type="hidden" name="productNumber" value="5982" /><input type="hidden" name="amount" value="3" /><button>Ja</button></form>');
       }
       if (pathname.endsWith("/cart/AddToCart") && new URLSearchParams(opts.body).get("productNumber") === "5982") {
         return response(500, { errorMessage: "Det gick inte att spara ändringarna.", actionUri: "/se-sv/fixed/cartdialogue/forceQuantity?sku=5982&quantity=1" });
@@ -527,7 +527,7 @@ describe("order summary and warnings", () => {
       return real(url, opts);
     });
     const prepared = await prepareOrder(createSession(), order);
-    expect(prepared.failed).toEqual([{ name: "Gaffel", artnr: "5982", reason: "För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter." }]);
+    expect(prepared.failed).toEqual([{ index: 1, name: "Gaffel", artnr: "5982", quantity: 1, reason: "För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter.", suggestedQuantity: 3 }]);
   });
 
   it("keeps the main article and passes the warning on", async () => {

@@ -434,6 +434,15 @@ describe("card payment", () => {
     expect(findPaymentPage({ text: "window.location.href='/se-sv/kassa/tack'" })).toEqual({ next: "/se-sv/kassa/tack" });
   });
 
+  it("ignores the doctype and reads a single-quoted provider form", () => {
+    const page = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+      <html xmlns="http://www.w3.org/1999/xhtml"><head><title></title></head>
+      <body onload="document.forms[0].submit()"><form method='post' action='https://secure.pay.com/start'>
+      <input type='hidden' name='token' value='abc' /></form></body></html>`;
+    expect(findPaymentPage({ text: page })).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "abc"]] } });
+    expect(findPaymentPage({ text: page.replace(/<form[\s\S]*<\/form>/, "") })).toBeNull();
+  });
+
   it("finds an auto-posting form to the provider", () => {
     const page = findPaymentPage({ text: '<form method="post" action="https://secure.pay.com/start"><input type="hidden" name="token" value="a&amp;b"></form>' });
     expect(page).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "a&b"]] } });

@@ -74,8 +74,8 @@ export function parseAddresses(html) {
 }
 
 const attr = (tag, name) => {
-  const m = new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, "i").exec(tag);
-  return m ? decodeEntities(m[1]) : null;
+  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(tag);
+  return m ? decodeEntities(m[1] ?? m[2]) : null;
 };
 
 // The checkout form's fields in page order: [[name, value]], radios left out.
@@ -591,10 +591,11 @@ function linksIn({ json, text }) {
     } else if (v && typeof v === "object") Object.values(v).forEach(walk);
   };
   walk(json);
-  const body = String(text || "");
+  // The doctype and namespaces name w3.org; those are not places to go.
+  const body = String(text || "").replace(/<!DOCTYPE[^>]*>/gi, "").replace(/\sxmlns(:\w+)?\s*=\s*("[^"]*"|'[^']*')/gi, "");
   for (const m of body.matchAll(/["'`](https?:\/\/[^"'`\s<>]+|\/[a-z0-9][^"'`\s<>]*)["'`]/gi)) links.push(decodeEntities(m[1]));
   for (const m of body.matchAll(/url=(https?:\/\/[^"'\s<>]+|\/[^"'\s<>]+)/gi)) links.push(decodeEntities(m[1]));
-  return links;
+  return links.filter((l) => !/^https?:\/\/(www\.)?w3\.org\//i.test(l));
 }
 
 // Where Tingstad's answer to a card checkout sends the customer:
@@ -622,7 +623,12 @@ export function findPaymentPage({ external, json, text }) {
 
 // What an answer looked like, without its values: paths keep their shape, ids and
 // query strings are masked.
-const mask = (text) => String(text || "").slice(0, 300).replace(/\?[^"'`\s<>]*/g, "?…").replace(/[0-9a-f-]{8,}/gi, "#");
+const mask = (text, max = 300) => String(text || "")
+  .replace(/\svalue\s*=\s*("[^"]*"|'[^']*')/gi, ' value="…"')
+  .replace(/\?[^"'`\s<>]*/g, "?…")
+  .replace(/[0-9a-f-]{8,}/gi, "#")
+  .replace(/\s+/g, " ")
+  .slice(0, max);
 
 // Submits a prepared card order. Tingstad answers with the way to its payment provider's
 // page; the customer pays there in their own browser. Returns { payment, shape } —
@@ -643,7 +649,7 @@ export async function startCardPayment(session, prepared) {
   // A page on tingstad.com: open it in this session, it should hand over to the provider.
   for (let hop = 0; payment?.next && hop < 3; hop++) {
     result = await session.followToPayment(payment.next);
-    shape.followed.push({ trail: result.trail, length: result.text.length, title: /<title>([^<]*)</i.exec(result.text)?.[1]?.trim() ?? null });
+    shape.followed.push({ trail: result.trail, length: result.text.length, page: mask(result.text, 2500) });
     payment = findPaymentPage(result);
   }
   if (payment?.next) payment = null;

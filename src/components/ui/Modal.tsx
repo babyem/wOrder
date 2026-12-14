@@ -38,11 +38,12 @@ export default function Modal({ open, onClose, title, children, maxWidth = 'max-
             exit={{ opacity: 0, y: 40, scale: 0.96 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-zinc-800">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-zinc-800">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-zinc-100">{title}</h2>
               <button
                 onClick={onClose}
-                className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-zinc-300"
+                aria-label="Stäng"
+                className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-100"
               >
                 <X size={18} />
               </button>

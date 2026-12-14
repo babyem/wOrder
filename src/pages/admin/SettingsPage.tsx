@@ -1,6 +1,9 @@
-import { useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
-import { Plus, Trash2, MapPin, Users, Pencil, Tag, Layers, Ruler, ChevronRight, Link2, GripVertical, Mail, Phone, X, Check, Split, MessageSquare, AlertTriangle, Workflow, Bell } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import {
+  Plus, Trash2, Pencil, ChevronRight, Link2, GripVertical, Mail, MailCheck, Phone, X, Check, Split, Bell,
+  Store, Search, Hash, Clock, Smartphone,
+} from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent,
 } from '@dnd-kit/core'
@@ -18,7 +21,7 @@ import {
   useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
   useVendorLastSends,
 } from '../../hooks/useOrderFlow'
-import { toE164, SMS_FALLBACK_AVAILABLE, autoSendRoute, AUTO_HOLD_TEXT } from '../../lib/orderFlow'
+import { toE164, SMS_FALLBACK_AVAILABLE, autoSendRoute, AUTO_HOLD_TEXT, type AutoRoute } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
 import {
@@ -36,7 +39,49 @@ import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
 import type { EmployeeWithLocations } from '../../types'
 
-// ── Reusable tag-list section ────────────────────────────────────────────────
+// ── Shared styles ────────────────────────────────────────────────────────────
+// Hög kontrast: brödtext slate-600, hjälptext slate-500, ikoner slate-500, kanter slate-200/300.
+// Inget på sidan är ljusare än slate-500 mot vitt.
+
+const cardCls = 'bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-zinc-700 shadow-sm'
+const rowsCls = 'divide-y divide-slate-200 dark:divide-zinc-800'
+const titleCls = 'text-sm font-semibold text-slate-900 dark:text-zinc-100'
+const bodyCls = 'text-sm text-slate-600 dark:text-zinc-300'
+const hintCls = 'text-xs text-slate-500 dark:text-zinc-400'
+const sectionLabelCls = 'text-xs font-semibold text-slate-600 dark:text-zinc-300 px-1 mb-2'
+const iconBtnBase = 'w-10 h-10 shrink-0 inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 transition-colors disabled:opacity-40'
+const iconBtnCls = `${iconBtnBase} hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950`
+const iconBtnDangerCls = `${iconBtnBase} hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950`
+const primaryBtnCls = 'h-10 px-4 shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-40 transition-colors'
+const secondaryBtnCls = 'h-10 px-4 shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-sm font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors'
+const inputCls = 'w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-base sm:text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-500 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500'
+const fieldLabelCls = 'block text-xs font-semibold text-slate-600 dark:text-zinc-300 mb-1.5'
+const pillBase = 'inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-full border text-xs transition-colors'
+const pillCls = `${pillBase} bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200`
+const pillOnCls = `${pillBase} bg-indigo-50 dark:bg-indigo-950 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-semibold`
+const pillOkCls = `${pillBase} bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold`
+const pillWarnCls = `${pillBase} bg-amber-50 dark:bg-amber-950 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-semibold`
+const pillAddCls = `${pillBase} bg-white dark:bg-zinc-900 border-dashed border-slate-400 dark:border-zinc-500 text-slate-700 dark:text-zinc-300 hover:text-indigo-700 dark:hover:text-indigo-300 hover:border-indigo-400 dark:hover:border-indigo-500`
+const segWrapCls = 'flex gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800'
+const segBtnCls = (on: boolean) =>
+  `flex-1 min-h-10 py-2 px-1.5 rounded-lg text-[13px] sm:text-sm font-semibold leading-tight transition-colors ${on
+    ? 'bg-white dark:bg-zinc-950 text-indigo-700 dark:text-indigo-300 shadow-sm ring-1 ring-indigo-200 dark:ring-indigo-800'
+    : 'text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-white/60 dark:hover:bg-zinc-700/60'}`
+
+function Section({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
+  return (
+    <section className={className}>
+      <h2 className={sectionLabelCls}>{title}</h2>
+      {children}
+    </section>
+  )
+}
+
+function EmptyRow({ children }: { children: ReactNode }) {
+  return <p className={`${bodyCls} text-center px-4 py-6`}>{children}</p>
+}
+
+// ── Kategorier och enheter (taggar) ──────────────────────────────────────────
 
 function MetaTag({ item, onDelete, onRename }: {
   item: { id: string; name: string }
@@ -58,7 +103,7 @@ function MetaTag({ item, onDelete, onRename }: {
 
   if (editing) {
     return (
-      <span className="flex items-center pl-2 pr-1 py-1 bg-indigo-50 dark:bg-indigo-950 border border-indigo-200 dark:border-indigo-900 rounded-xl">
+      <span className="flex items-center min-h-[36px] pl-3 pr-1 bg-indigo-50 dark:bg-indigo-950 border border-indigo-300 dark:border-indigo-800 rounded-full">
         <input
           value={val}
           onChange={e => setVal(e.target.value)}
@@ -67,7 +112,7 @@ function MetaTag({ item, onDelete, onRename }: {
             if (e.key === 'Enter') { e.preventDefault(); save() }
             if (e.key === 'Escape') { setVal(item.name); setEditing(false) }
           }}
-          className="text-sm bg-transparent outline-none text-indigo-700 dark:text-indigo-300 w-24"
+          className="text-base sm:text-sm bg-transparent outline-none text-indigo-800 dark:text-indigo-200 w-28"
           autoFocus
         />
       </span>
@@ -77,22 +122,22 @@ function MetaTag({ item, onDelete, onRename }: {
   return (
     <span
       onDoubleClick={() => { setVal(item.name); setEditing(true) }}
-      title="Double-click to rename"
-      className="flex items-center gap-1.5 pl-3 pr-2 py-1.5 bg-slate-100 dark:bg-zinc-800 rounded-xl text-sm text-slate-700 dark:text-zinc-200 cursor-default select-none"
+      title="Dubbelklicka för att byta namn"
+      className="flex items-center gap-1 min-h-[36px] pl-3 pr-1 bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-full text-sm text-slate-800 dark:text-zinc-100 cursor-default select-none"
     >
       {item.name}
       <button
         onClick={onDelete}
-        className="w-4 h-4 rounded-full hover:bg-slate-300 dark:hover:bg-zinc-700 flex items-center justify-center transition-colors text-slate-400 dark:text-zinc-500 hover:text-red-500 dark:hover:text-red-400"
+        aria-label={`Ta bort ${item.name}`}
+        className="w-7 h-7 rounded-full flex items-center justify-center transition-colors text-slate-500 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 dark:hover:text-red-400"
       >
-        <Trash2 size={11} />
+        <X size={14} />
       </button>
     </span>
   )
 }
 
 interface MetaSectionProps {
-  icon: React.ReactNode
   title: string
   items: { id: string; name: string }[] | undefined
   loading: boolean
@@ -102,7 +147,7 @@ interface MetaSectionProps {
   placeholder: string
 }
 
-function MetaSection({ icon, title, items, loading, onAdd, onDelete, onRename, placeholder }: MetaSectionProps) {
+function MetaSection({ title, items, loading, onAdd, onDelete, onRename, placeholder }: MetaSectionProps) {
   const [input, setInput] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -114,47 +159,47 @@ function MetaSection({ icon, title, items, loading, onAdd, onDelete, onRename, p
     finally { setSaving(false) }
   }
 
+  const askDelete = async (item: { id: string; name: string }) => {
+    if (!await confirmDialog({ title: `Ta bort "${item.name}"?`, confirmLabel: 'Ta bort', danger: true })) return
+    onDelete(item.id)
+  }
+
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-        <span className="text-slate-400 dark:text-zinc-500">{icon}</span>
-        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">{title}</h2>
-      </div>
-      <div className="p-4 border-b border-slate-50 dark:border-zinc-800">
+    <Section title={title}>
+      <div className={`${cardCls} p-4 space-y-4`}>
         <div className="flex gap-2">
           <input value={input} onChange={e => setInput(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && handleAdd()}
             placeholder={placeholder}
-            className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            aria-label={`Ny i ${title.toLowerCase()}`}
+            className={inputCls}
           />
-          <button onClick={handleAdd} disabled={saving || !input.trim()}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors flex items-center gap-1.5">
-            {saving ? <Spinner size={14} className="border-white border-t-white/30" /> : <Plus size={15} />}
-            Add
+          <button onClick={handleAdd} disabled={saving || !input.trim()} className={primaryBtnCls}>
+            {saving ? <Spinner size={14} className="border-white border-t-white/30" /> : <Plus size={16} />}
+            Lägg till
           </button>
         </div>
-      </div>
-      <div className="p-4">
         {loading ? <div className="flex justify-center py-4"><Spinner /></div>
-          : !items?.length ? <p className="text-slate-400 dark:text-zinc-500 text-sm text-center py-2">None yet.</p>
+          : !items?.length ? <p className={`${bodyCls} text-center py-2`}>Inga än.</p>
           : (
             <div className="flex flex-wrap gap-2">
               {items.map(item => (
                 <MetaTag
                   key={item.id}
                   item={item}
-                  onDelete={() => onDelete(item.id)}
+                  onDelete={() => { void askDelete(item) }}
                   onRename={name => onRename(item.id, name)}
                 />
               ))}
             </div>
           )}
+        <p className={hintCls}>Dubbelklicka på ett namn för att byta det.</p>
       </div>
-    </div>
+    </Section>
   )
 }
 
-// ── Vendor section (with reorder support) ────────────────────────────────────
+// ── Leverantörer ─────────────────────────────────────────────────────────────
 
 // Inline-formulär för en kontaktväg: adress/nummer + valfritt smeknamn.
 // Enter sparar, Escape avbryter — inget spar-på-blur med två fält.
@@ -175,30 +220,32 @@ function ContactForm({ type, initial, onSave, onCancel }: {
     if (e.key === 'Enter') submit()
     if (e.key === 'Escape') onCancel()
   }
-  const inputCls = 'text-xs px-2 py-0.5 border border-indigo-300 dark:border-indigo-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 bg-white dark:bg-zinc-900'
+  const fieldCls = 'h-9 text-base sm:text-sm px-2.5 border border-indigo-300 dark:border-indigo-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 placeholder:text-slate-500 dark:placeholder:text-zinc-500'
   return (
-    <span className="flex items-center gap-1 flex-wrap">
+    <span className="flex w-full items-center gap-1.5 flex-wrap rounded-xl bg-indigo-50/60 dark:bg-indigo-950/40 p-1.5">
       <input
         value={value}
         onChange={e => setValue(e.target.value)}
         onKeyDown={keys}
         type={type === 'email' ? 'email' : 'tel'}
-        placeholder={type === 'email' ? 'vendor@email.com' : '+46701234567'}
-        className={`${inputCls} ${type === 'email' ? 'w-44' : 'w-36'}`}
+        aria-label={type === 'email' ? 'E-postadress' : 'Telefonnummer'}
+        placeholder={type === 'email' ? 'order@leverantor.se' : '+46701234567'}
+        className={`${fieldCls} flex-1 min-w-[10rem]`}
         autoFocus
       />
       <input
         value={label}
         onChange={e => setLabel(e.target.value)}
         onKeyDown={keys}
+        aria-label="Smeknamn"
         placeholder="Smeknamn (valfritt)"
-        className={`${inputCls} w-36`}
+        className={`${fieldCls} w-40`}
       />
-      <button onClick={submit} title="Spara" className="p-1 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 transition-colors">
-        <Check size={12} />
+      <button onClick={submit} aria-label="Spara" title="Spara" className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors">
+        <Check size={16} />
       </button>
-      <button onClick={onCancel} title="Avbryt" className="p-1 rounded-lg text-slate-400 dark:text-zinc-500 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors">
-        <X size={12} />
+      <button onClick={onCancel} aria-label="Avbryt" title="Avbryt" className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-800 transition-colors">
+        <X size={16} />
       </button>
     </span>
   )
@@ -237,49 +284,51 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
     }
   }
 
-  const fieldCls = 'text-sm px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500'
+  const fieldCls = 'h-10 text-base sm:text-sm px-2.5 rounded-lg border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500'
 
   return (
     <Modal open={open} onClose={onClose} title={`Dela upp — ${vendorName}`}>
       <div className="space-y-4">
-        <p className="text-xs text-slate-500 dark:text-zinc-400">
+        <p className={bodyCls}>
           Valda varor från butikens order listas under en egen rubrik överst i samma meddelande. Hälften avrundas uppåt till rubriken.
         </p>
         {draft.map((rule, idx) => (
-          <div key={idx} className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 space-y-2">
+          <div key={idx} className="rounded-xl border border-slate-300 dark:border-zinc-700 p-3 space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <select value={rule.location} onChange={e => patch(idx, { location: e.target.value })} className={fieldCls}>
+              <select value={rule.location} onChange={e => patch(idx, { location: e.target.value })} aria-label="Butik" className={fieldCls}>
                 <option value="">Butik…</option>
                 {(locations ?? []).map(l => <option key={l.id} value={l.name}>{l.name}</option>)}
               </select>
-              <span className="text-xs text-slate-400 dark:text-zinc-500">→ rubrik</span>
-              <input value={rule.label} onChange={e => patch(idx, { label: e.target.value })} placeholder="t.ex. Letsgrab" className={`${fieldCls} w-32`} />
-              <button onClick={() => setDraft(d => d.filter((_, i) => i !== idx))} title="Ta bort regel"
-                className="ml-auto p-1 rounded-lg text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 transition-colors">
-                <Trash2 size={14} />
+              <span className={bodyCls}>→ rubrik</span>
+              <input value={rule.label} onChange={e => patch(idx, { label: e.target.value })} aria-label="Rubrik" placeholder="t.ex. Letsgrab" className={`${fieldCls} w-32`} />
+              <button onClick={() => setDraft(d => d.filter((_, i) => i !== idx))} title="Ta bort regel" aria-label="Ta bort regel"
+                className={`ml-auto ${iconBtnDangerCls}`}>
+                <Trash2 size={16} />
               </button>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {rule.items.map(it => (
                 <div key={it.product_id} className="flex items-center gap-2 text-sm">
-                  <span className="flex-1 min-w-0 truncate text-slate-700 dark:text-zinc-200">{productLabel(it.product_id)}</span>
-                  <div className="flex rounded-lg border border-slate-200 dark:border-zinc-800 p-0.5 text-xs">
+                  <span className="flex-1 min-w-0 truncate text-slate-800 dark:text-zinc-100">{productLabel(it.product_id)}</span>
+                  <div className="flex rounded-lg border border-slate-300 dark:border-zinc-600 p-0.5 text-xs">
                     {[{ v: 1, l: 'Allt' }, { v: 0.5, l: 'Hälften' }].map(o => (
                       <button key={o.v}
                         onClick={() => patch(idx, { items: rule.items.map(x => x.product_id === it.product_id ? { ...x, share: o.v } : x) })}
-                        className={`px-2 py-0.5 rounded-md transition-colors ${it.share === o.v ? 'bg-indigo-600 text-white' : 'text-slate-500 dark:text-zinc-400'}`}>
+                        aria-pressed={it.share === o.v}
+                        className={`h-8 px-2.5 rounded-md font-semibold transition-colors ${it.share === o.v ? 'bg-indigo-600 text-white' : 'text-slate-700 dark:text-zinc-300'}`}>
                         {o.l}
                       </button>
                     ))}
                   </div>
-                  <button onClick={() => patch(idx, { items: rule.items.filter(x => x.product_id !== it.product_id) })} title="Ta bort"
-                    className="p-1 text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 transition-colors">
-                    <X size={12} />
+                  <button onClick={() => patch(idx, { items: rule.items.filter(x => x.product_id !== it.product_id) })} title="Ta bort" aria-label="Ta bort produkt"
+                    className={`${iconBtnDangerCls} w-9 h-9`}>
+                    <X size={14} />
                   </button>
                 </div>
               ))}
               <select value="" onChange={e => e.target.value && patch(idx, { items: [...rule.items, { product_id: e.target.value, share: 1 }] })}
-                className={`${fieldCls} w-full text-slate-500 dark:text-zinc-400`}>
+                aria-label="Lägg till produkt"
+                className={`${fieldCls} w-full text-slate-700 dark:text-zinc-300`}>
                 <option value="">+ Lägg till produkt…</option>
                 {products.filter(p => !rule.items.some(x => x.product_id === p.id)).map(p => (
                   <option key={p.id} value={p.id}>{p.vendor_name ? `${p.vendor_name} (${p.name})` : p.name}</option>
@@ -289,13 +338,12 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
           </div>
         ))}
         <button onClick={() => setDraft(d => [...d, { location: '', label: '', items: [] }])}
-          className="flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
-          <Plus size={14} /> Ny regel
+          className="flex items-center gap-1 h-9 text-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:underline">
+          <Plus size={16} /> Ny regel
         </button>
         <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="px-4 py-2 rounded-xl text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800">Avbryt</button>
-          <button onClick={save} disabled={updateVendor.isPending}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-medium hover:bg-indigo-700 disabled:opacity-40">
+          <button onClick={onClose} className={secondaryBtnCls}>Avbryt</button>
+          <button onClick={save} disabled={updateVendor.isPending} className={primaryBtnCls}>
             Spara
           </button>
         </div>
@@ -304,8 +352,8 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
   )
 }
 
-function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, onDelete }: {
-  id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]; onDelete: () => void
+function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, onDelete }: {
+  id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]; route: AutoRoute; onDelete: () => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.5 : 1 }
@@ -334,17 +382,18 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, onDelet
     saveContacts(contacts.map(c => c.id === cid ? { ...c, value, label: label || undefined } : c))
     setEditing(null)
   }
-  const removeContact = (cid: string) => saveContacts(contacts.filter(c => c.id !== cid))
-
-  const addBtnCls = 'flex items-center gap-1 text-xs text-slate-300 dark:text-zinc-600 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors'
+  const removeContact = async (c: VendorContact) => {
+    if (!await confirmDialog({ title: `Ta bort ${c.label || c.value}?`, message: `Kontakten tas bort från ${name}.`, confirmLabel: 'Ta bort', danger: true })) return
+    saveContacts(contacts.filter(x => x.id !== c.id))
+  }
 
   return (
-    <div ref={setNodeRef} style={style} className="flex items-start gap-2 px-2 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-zinc-800 group">
-      <button {...attributes} {...listeners}
-        className="text-slate-300 dark:text-zinc-600 hover:text-slate-500 dark:hover:text-zinc-400 cursor-grab active:cursor-grabbing touch-none p-1 shrink-0 mt-0.5">
-        <GripVertical size={15} />
+    <div ref={setNodeRef} style={style} className="flex items-start gap-1 pl-1 pr-2 sm:pr-3 py-3 bg-white dark:bg-zinc-900">
+      <button {...attributes} {...listeners} aria-label={`Dra för att flytta ${name}`}
+        className="w-9 h-10 shrink-0 inline-flex items-center justify-center rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-100 cursor-grab active:cursor-grabbing touch-none">
+        <GripVertical size={18} />
       </button>
-      <div className="flex-1 min-w-0">
+      <div className="flex-1 min-w-0 pt-2">
         {editName ? (
           <input
             value={nameVal}
@@ -354,18 +403,26 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, onDelet
               if (e.key === 'Enter') saveName()
               if (e.key === 'Escape') { setNameVal(name); setEditName(false) }
             }}
-            className="text-sm font-medium px-1 py-0.5 border border-indigo-300 dark:border-indigo-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 w-full"
+            aria-label="Leverantörens namn"
+            className={`${inputCls} h-9 font-semibold`}
             autoFocus
           />
         ) : (
           <span
             onDoubleClick={() => { setNameVal(name); setEditName(true) }}
-            title="Double-click to rename"
-            className="text-sm text-slate-700 dark:text-zinc-200 font-medium cursor-default select-none"
+            title="Dubbelklicka för att byta namn"
+            className={`${titleCls} cursor-default select-none`}
           >{nameVal}</span>
         )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-          {/* Kontaktvägar — klick redigerar, X tar bort */}
+        {/* Utskicksväg: samma bedömning som automatiskt utskick (autoSendRoute) */}
+        <p className={`${hintCls} mt-0.5 truncate`}>
+          {route.kind === 'email'
+            ? <><MailCheck size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />Mailas automatiskt till {route.email}</>
+            : `För hand · ${AUTO_HOLD_TEXT[route.reason]}`}
+        </p>
+
+        {/* Kontaktvägar — klick redigerar, X tar bort */}
+        <div className="flex flex-wrap items-center gap-1.5 mt-2">
           {contacts.map(c => editing === c.id ? (
             <ContactForm
               key={c.id}
@@ -375,75 +432,71 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, onDelet
               onCancel={() => setEditing(null)}
             />
           ) : (
-            <span key={c.id} className="flex items-center gap-0.5">
+            <span key={c.id} className={`${pillCls} pr-0.5 max-w-full`}>
               <button
                 onClick={() => { setAdding(null); setEditing(c.id) }}
-                title={c.label ? `${c.value} — klicka för att redigera` : 'Klicka för att redigera'}
-                className="flex items-center gap-1 text-xs text-slate-400 dark:text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                title={c.label ? `${c.value} — tryck för att ändra` : 'Tryck för att ändra'}
+                className="inline-flex items-center gap-1 min-w-0 min-h-[30px] hover:text-indigo-700 dark:hover:text-indigo-300"
               >
-                {c.type === 'email' ? <Mail size={10} /> : <Phone size={10} />}
-                {c.label ? (
-                  <>
-                    <span className="font-medium text-slate-600 dark:text-zinc-300">{c.label}</span>
-                    <span className="opacity-70">{c.value}</span>
-                  </>
-                ) : c.value}
+                {c.type === 'email' ? <Mail size={13} className="shrink-0" /> : <Phone size={13} className="shrink-0" />}
+                {c.label && <span className="font-semibold">{c.label}</span>}
+                <span className="truncate">{c.value}</span>
               </button>
               <button
-                onClick={() => removeContact(c.id)}
+                onClick={() => { void removeContact(c) }}
+                aria-label={`Ta bort ${c.value}`}
                 title="Ta bort"
-                className="text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 transition-colors ml-0.5"
+                className="w-7 h-7 shrink-0 rounded-full inline-flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors"
               >
-                <X size={9} />
+                <X size={13} />
               </button>
             </span>
           ))}
-          {/* Lägg till ny */}
           {adding ? (
             <ContactForm type={adding} onSave={(v, l) => addContact(adding, v, l)} onCancel={() => setAdding(null)} />
           ) : (
             <>
-              <button onClick={() => { setEditing(null); setAdding('email') }} className={addBtnCls}>
-                <Mail size={10} /><span className="italic">+ email</span>
+              <button onClick={() => { setEditing(null); setAdding('email') }} className={pillAddCls}>
+                <Plus size={13} /><Mail size={13} /> E-post
               </button>
-              <button onClick={() => { setEditing(null); setAdding('phone') }} className={addBtnCls}>
-                <Phone size={10} /><span className="italic">+ tel</span>
+              <button onClick={() => { setEditing(null); setAdding('phone') }} className={pillAddCls}>
+                <Plus size={13} /><Phone size={13} /> Telefon
               </button>
             </>
           )}
-          {/* Hide unit toggle */}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
           <button
             onClick={() => updateVendor.mutate({ id, hide_unit: !hide_unit })}
-            title={hide_unit ? 'Enheter döljs i meddelanden — klicka för att visa' : 'Klicka för att dölja enheter i meddelanden'}
-            className={`flex items-center gap-1 text-xs transition-colors rounded px-1 ${hide_unit ? 'text-indigo-600 dark:text-indigo-400 font-medium' : 'text-slate-300 dark:text-zinc-600 hover:text-slate-500 dark:hover:text-zinc-400'}`}
+            aria-pressed={!!hide_unit}
+            title={hide_unit ? 'Enheter döljs i meddelanden — tryck för att visa' : 'Tryck för att dölja enheter i meddelanden'}
+            className={hide_unit ? pillOnCls : pillCls}
           >
-            <span className="tabular-nums">#</span>
-            {hide_unit ? 'Antal only' : 'Antal only'}
+            <Hash size={13} />
+            Endast antal: {hide_unit ? 'på' : 'av'}
           </button>
-          {/* Delningsregler */}
           <button
             onClick={() => setSplitOpen(true)}
             title="Dela upp en butiks varor under en egen rubrik i meddelandet"
-            className={`flex items-center gap-1 text-xs transition-colors rounded px-1 ${split_rules.length ? 'text-indigo-600 dark:text-indigo-400 font-medium' : 'text-slate-300 dark:text-zinc-600 hover:text-slate-500 dark:hover:text-zinc-400'}`}
+            className={split_rules.length ? pillOnCls : pillCls}
           >
-            <Split size={10} />
-            {split_rules.length ? split_rules.map(r => r.label).join(', ') : 'Dela upp'}
+            <Split size={13} />
+            {split_rules.length ? `Delas: ${split_rules.map(r => r.label).join(', ')}` : 'Dela upp'}
           </button>
           <SplitRulesModal open={splitOpen} onClose={() => setSplitOpen(false)} vendorId={id} vendorName={name} rules={split_rules} />
         </div>
       </div>
-      <button
-        onClick={onDelete}
-        className="p-1 rounded-lg text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors opacity-0 group-hover:opacity-100 shrink-0 mt-0.5"
-      >
-        <Trash2 size={13} />
+      <button onClick={onDelete} aria-label={`Ta bort ${name}`} title="Ta bort leverantör" className={`${iconBtnDangerCls} mt-0.5`}>
+        <Trash2 size={17} />
       </button>
     </div>
   )
 }
 
-function VendorSection() {
+function VendorsTab() {
   const { data: vendors, isLoading } = useVendors()
+  const { data: lastSends } = useVendorLastSends()
   const createVendor = useCreateVendor()
   const deleteVendor = useDeleteVendor()
   const reorderVendors = useReorderVendors()
@@ -451,13 +504,20 @@ function VendorSection() {
   const [saving, setSaving] = useState(false)
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
+  const lastByVendor = new Map((lastSends ?? []).map(l => [l.vendor_name, l]))
 
   const handleAdd = async () => {
     const name = input.trim()
     if (!name) return
     setSaving(true)
-    try { await createVendor.mutateAsync(name); toast.success('Vendor added'); setInput('') }
+    try { await createVendor.mutateAsync(name); toast.success('Leverantören är tillagd'); setInput('') }
     finally { setSaving(false) }
+  }
+
+  const handleDelete = async (id: string, name: string) => {
+    if (!await confirmDialog({ title: `Ta bort ${name}?`, confirmLabel: 'Ta bort', danger: true })) return
+    try { await deleteVendor.mutateAsync(id) }
+    catch { toast.error('Kunde inte ta bort — leverantören används kanske') }
   }
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -469,37 +529,31 @@ function VendorSection() {
   }
 
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-        <span className="text-slate-400 dark:text-zinc-500"><Tag size={18} /></span>
-        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Vendors</h2>
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && handleAdd()}
+          placeholder="Ny leverantör, t.ex. Menigo"
+          aria-label="Ny leverantör"
+          className={inputCls}
+        />
+        <button onClick={handleAdd} disabled={saving || !input.trim()} className={primaryBtnCls}>
+          {saving ? <Spinner size={14} className="border-white border-t-white/30" /> : <Plus size={16} />}
+          Lägg till
+        </button>
       </div>
-      <div className="p-4 border-b border-slate-50 dark:border-zinc-800">
-        <div className="flex gap-2">
-          <input
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && handleAdd()}
-            placeholder="e.g. Beverages Co."
-            className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
-          <button
-            onClick={handleAdd}
-            disabled={saving || !input.trim()}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors flex items-center gap-1.5"
-          >
-            {saving ? <Spinner size={14} className="border-white border-t-white/30" /> : <Plus size={15} />}
-            Add
-          </button>
-        </div>
-      </div>
-      <div className="p-4">
-        {isLoading ? <div className="flex justify-center py-4"><Spinner /></div>
-          : !vendors?.length ? <p className="text-slate-400 dark:text-zinc-500 text-sm text-center py-2">None yet.</p>
+      <p className={`${hintCls} px-1`}>
+        Dra i <GripVertical size={12} className="inline -mt-0.5" /> för att ändra ordning. Tryck på en kontakt för att ändra den.
+      </p>
+      <div className={`${cardCls} overflow-hidden`}>
+        {isLoading ? <div className="flex justify-center py-8"><Spinner /></div>
+          : !vendors?.length ? <EmptyRow>Inga leverantörer än.</EmptyRow>
           : (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
               <SortableContext items={vendors.map(v => v.id)} strategy={verticalListSortingStrategy}>
-                <div className="space-y-0.5">
+                <div className={rowsCls}>
                   {vendors.map(v => (
                     <SortableVendorRow
                       key={v.id}
@@ -508,10 +562,8 @@ function VendorSection() {
                       contacts={vendorContacts(v)}
                       hide_unit={v.hide_unit}
                       split_rules={v.split_rules ?? []}
-                      onDelete={async () => {
-                        try { await deleteVendor.mutateAsync(v.id) }
-                        catch { toast.error('Delete failed — vendor may be in use') }
-                      }}
+                      route={autoSendRoute(v, lastByVendor.get(v.name))}
+                      onDelete={() => { void handleDelete(v.id, v.name) }}
                     />
                   ))}
                 </div>
@@ -523,65 +575,250 @@ function VendorSection() {
   )
 }
 
-// ── Page ─────────────────────────────────────────────────────────────────────
+// ── Butiker ──────────────────────────────────────────────────────────────────
 
-// Per enhet: hur SMS-knappen skickar (smsMode.ts). Genvägen måste vara installerad
-// på enheten, Mac-hjälparen måste köras på datorn (scripts/mac-sms-helper).
-const SMS_MODES: { mode: SmsMode; label: string; help: ReactNode }[] = [
-  { mode: 'messages', label: 'Meddelanden', help: <>Öppnar Meddelanden med texten ifylld och frågar &quot;Skickat?&quot;. Fungerar överallt.</> },
-  { mode: 'shortcut', label: 'Genväg', help: <>Kör genvägen <span className="font-medium text-slate-700 dark:text-zinc-200">{SMS_SHORTCUT_NAME}</span>, som skickar SMS:et och bekräftar till wOrder. Genvägar blinkar förbi. För iPhone.</> },
-  { mode: 'mac', label: 'Mac-hjälpare', help: <>Skickar helt i bakgrunden via Meddelanden på den här Macen. Kräver att Mac-hjälparen är installerad.</> },
-]
+function LocationsTab() {
+  const { data: locations, isLoading } = useAdminLocations()
+  const createLocation = useCreateLocation()
+  const deleteLocation = useDeleteLocation()
+  const [modalOpen, setModalOpen] = useState(false)
+  const [locName, setLocName] = useState('')
 
-function SmsModeSection() {
-  const [mode, setMode] = useState(getSmsMode)
-  const [helper, setHelper] = useState<'idle' | 'checking' | 'ok' | 'missing'>('idle')
-
-  const check = async () => {
-    setHelper('checking')
-    setHelper(await macHelperHealth() ? 'ok' : 'missing')
+  const handleCreate = async () => {
+    if (!locName.trim()) return
+    try { await createLocation.mutateAsync(locName.trim()); toast.success('Butiken är tillagd'); setLocName(''); setModalOpen(false) }
+    catch { toast.error('Kunde inte lägga till butiken') }
   }
 
-  const choose = (m: SmsMode) => {
-    setSmsMode(m)
-    setMode(m)
-    if (m === 'mac') void check()
+  const handleDelete = async (id: string, name: string) => {
+    if (!await confirmDialog({ title: `Ta bort "${name}"?`, confirmLabel: 'Ta bort', danger: true })) return
+    try { await deleteLocation.mutateAsync(id); toast.success('Borttagen') }
+    catch { toast.error('Kunde inte ta bort butiken') }
+  }
+
+  const copyLink = (name: string) => {
+    navigator.clipboard.writeText(`${window.location.origin}/order/${toSlug(name)}`)
+    toast.success('Beställningslänken är kopierad')
   }
 
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-        <span className="text-slate-400 dark:text-zinc-500"><MessageSquare size={18} /></span>
-        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">SMS-utskick</h2>
-        <span className="text-xs text-slate-400 dark:text-zinc-500">den här enheten</span>
+    <div className="space-y-3">
+      <div className="flex items-center gap-3">
+        <p className={`${bodyCls} flex-1`}>Tryck på en butik för produkter och beställningssida.</p>
+        <button onClick={() => setModalOpen(true)} className={primaryBtnCls}><Plus size={16} /> Ny butik</button>
       </div>
-      <div className="px-5 py-4 space-y-3">
-        <div role="radiogroup" aria-label="SMS-utskick" className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
-          {SMS_MODES.map(o => (
-            <button key={o.mode} role="radio" aria-checked={mode === o.mode} onClick={() => choose(o.mode)}
-              className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors ${mode === o.mode
-                ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
-                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'}`}>
-              {o.label}
-            </button>
-          ))}
+      <div className={`${cardCls} overflow-hidden`}>
+        <div className={rowsCls}>
+          {isLoading ? <div className="flex justify-center py-8"><Spinner /></div>
+            : locations?.map(loc => (
+              <div key={loc.id} className="flex items-center gap-1 pl-4 pr-2 min-h-[56px] hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors">
+                <Link to={`/admin/locations/${loc.id}`} className="group flex items-center gap-3 flex-1 min-w-0 py-3">
+                  <Store size={18} className="shrink-0 text-slate-500 dark:text-zinc-400" />
+                  <span className={`${titleCls} truncate group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors`}>{loc.name}</span>
+                </Link>
+                <button onClick={() => copyLink(loc.name)} title="Kopiera beställningslänk" aria-label={`Kopiera beställningslänk för ${loc.name}`} className={iconBtnCls}>
+                  <Link2 size={17} />
+                </button>
+                <button onClick={() => { void handleDelete(loc.id, loc.name) }} title="Ta bort" aria-label={`Ta bort ${loc.name}`} className={iconBtnDangerCls}>
+                  <Trash2 size={17} />
+                </button>
+                <Link to={`/admin/locations/${loc.id}`} tabIndex={-1} aria-hidden className={iconBtnCls}>
+                  <ChevronRight size={18} />
+                </Link>
+              </div>
+            ))}
+          {!isLoading && !locations?.length && <EmptyRow>Inga butiker än.</EmptyRow>}
         </div>
-        <p className="text-sm text-slate-500 dark:text-zinc-400">{SMS_MODES.find(o => o.mode === mode)?.help}</p>
-        {mode === 'mac' && (
-          <div className="flex items-center gap-2 text-xs">
-            <button onClick={() => { void check() }} disabled={helper === 'checking'}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium hover:bg-slate-200 dark:hover:bg-zinc-700 disabled:opacity-50 transition-colors">
-              Testa anslutning
-            </button>
-            {helper === 'checking' && <Spinner size={14} />}
-            {helper === 'ok' && <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400"><Check size={13} /> Mac-hjälparen svarar</span>}
-            {helper === 'missing' && <span className="text-red-500 dark:text-red-400">Ingen Mac-hjälpare hittades på den här datorn</span>}
-          </div>
-        )}
       </div>
+
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Ny butik">
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="new-location" className={fieldLabelCls}>Namn</label>
+            <input id="new-location" value={locName} onChange={e => setLocName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreate()}
+              className={`${inputCls} h-11`} placeholder="t.ex. Woso Hyllie" autoFocus />
+          </div>
+          <button onClick={handleCreate} disabled={createLocation.isPending} className={`${primaryBtnCls} w-full h-12`}>
+            {createLocation.isPending && <Spinner size={18} className="border-white border-t-white/30" />} Lägg till butik
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }
+
+// ── Personal ─────────────────────────────────────────────────────────────────
+
+function EmployeesTab() {
+  const { data: locations } = useAdminLocations()
+  const { data: employees, isLoading } = useAdminEmployees()
+  const createEmployee = useCreateEmployee()
+  const updateEmployee = useUpdateEmployee()
+  const deleteEmployee = useDeleteEmployee()
+  const savePhone = useSaveEmployeePhone()
+  const { data: phones } = useEmployeeContacts()
+  const { data: pushCounts } = useStaffPushCounts()
+
+  const [query, setQuery] = useState('')
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editingEmp, setEditingEmp] = useState<EmployeeWithLocations | null>(null)
+  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true, phone: '' })
+
+  const openAdd = () => {
+    setEditingEmp(null)
+    setEmpForm({ name: '', location_ids: [], active: true, phone: '' })
+    setModalOpen(true)
+  }
+
+  const openEdit = (emp: EmployeeWithLocations) => {
+    setEditingEmp(emp)
+    setEmpForm({
+      name: emp.name,
+      location_ids: emp.employee_locations.map(el => el.location_id),
+      active: emp.active,
+      phone: phones?.get(emp.id) ?? '',
+    })
+    setModalOpen(true)
+  }
+
+  const handleSave = async () => {
+    if (!empForm.name.trim()) { toast.error('Namn saknas'); return }
+    if (empForm.location_ids.length === 0) { toast.error('Välj minst en butik'); return }
+    if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() && !toE164(empForm.phone)) { toast.error('Telefonnumret ser inte rätt ut, t.ex. 070-123 45 67'); return }
+    try {
+      let id: string
+      if (editingEmp) {
+        await updateEmployee.mutateAsync({ id: editingEmp.id, name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
+        id = editingEmp.id
+        toast.success('Sparat')
+      } else {
+        const created = await createEmployee.mutateAsync({ name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
+        id = created.id
+        toast.success('Personen är tillagd')
+      }
+      // Telefon för SMS-påminnelser ligger i employee_contacts (syns inte för beställningssidan)
+      if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() !== (phones?.get(id) ?? '')) {
+        await savePhone.mutateAsync({ employeeId: id, phone: empForm.phone }).catch(() => toast.error('Telefonnumret kunde inte sparas'))
+      }
+      setModalOpen(false)
+    } catch { toast.error('Kunde inte spara') }
+  }
+
+  const handleDelete = async (emp: EmployeeWithLocations) => {
+    if (!await confirmDialog({ title: `Ta bort ${emp.name}?`, confirmLabel: 'Ta bort', danger: true })) return
+    try { await deleteEmployee.mutateAsync(emp.id); toast.success('Borttagen') }
+    catch { toast.error('Kunde inte ta bort') }
+  }
+
+  const locNames = (emp: EmployeeWithLocations) => emp.employee_locations.map(el => el.location?.name).filter(Boolean) as string[]
+  const q = query.trim().toLowerCase()
+  const visible = (employees ?? []).filter(e => !q || `${e.name} ${locNames(e).join(' ')}`.toLowerCase().includes(q))
+  const active = (employees ?? []).filter(e => e.active)
+  const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
+
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-zinc-400 pointer-events-none" />
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Sök namn eller butik" aria-label="Sök personal"
+            className={`${inputCls} pl-9`} />
+        </div>
+        <button onClick={openAdd} className={primaryBtnCls}><Plus size={16} /> Ny person</button>
+      </div>
+      <p className={`${hintCls} px-1`}>
+        <Bell size={12} className="inline -mt-0.5 mr-1" />
+        Påminnelser påslagna i mobilen: {withPush.length} av {active.length}
+      </p>
+      <div className={`${cardCls} overflow-hidden`}>
+        <div className={rowsCls}>
+          {isLoading ? <div className="flex justify-center py-8"><Spinner /></div>
+            : visible.map(emp => {
+              const names = locNames(emp)
+              const hasPush = (pushCounts?.get(emp.id) ?? 0) > 0
+              const phone = SMS_FALLBACK_AVAILABLE ? phones?.get(emp.id) : undefined
+              return (
+                <div key={emp.id} className="flex items-center gap-3 pl-4 pr-2 py-2.5 min-h-[60px]">
+                  <div aria-hidden className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold ${emp.active ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'}`}>
+                    {emp.name.slice(0, 2)}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className={`${titleCls} flex items-center gap-2 flex-wrap`}>
+                      {emp.name}
+                      {!emp.active && <span className={`${pillCls} min-h-0 py-0.5`}>Inaktiv</span>}
+                    </p>
+                    <p className={`${bodyCls} truncate`} title={names.join(', ')}>
+                      {names.length > 3 ? `${names.length} butiker` : names.join(', ') || '—'}
+                    </p>
+                    {(hasPush || phone) && (
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {hasPush && <span title="Påminnelser påslagna i mobilen" className={`${pillOnCls} min-h-0 py-0.5`}><Bell size={12} /> Push</span>}
+                        {phone && <span className={`${pillCls} min-h-0 py-0.5`}><Phone size={12} /> {phone}</span>}
+                      </div>
+                    )}
+                  </div>
+                  <button onClick={() => openEdit(emp)} aria-label={`Redigera ${emp.name}`} title="Redigera" className={iconBtnCls}><Pencil size={17} /></button>
+                  <button onClick={() => { void handleDelete(emp) }} aria-label={`Ta bort ${emp.name}`} title="Ta bort" className={iconBtnDangerCls}><Trash2 size={17} /></button>
+                </div>
+              )
+            })}
+          {!isLoading && !employees?.length && <EmptyRow>Ingen personal än.</EmptyRow>}
+          {!isLoading && !!employees?.length && !visible.length && <EmptyRow>Ingen träff på "{query}".</EmptyRow>}
+        </div>
+      </div>
+
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editingEmp ? 'Redigera person' : 'Ny person'}>
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="emp-name" className={fieldLabelCls}>Namn</label>
+            <input id="emp-name" value={empForm.name} onChange={e => setEmpForm(f => ({ ...f, name: e.target.value }))}
+              className={`${inputCls} h-11`} placeholder="Förnamn" autoFocus />
+          </div>
+          {SMS_FALLBACK_AVAILABLE && <div>
+            <label htmlFor="emp-phone" className={fieldLabelCls}>Telefon (för SMS-påminnelser)</label>
+            <input id="emp-phone" type="tel" inputMode="tel" autoComplete="off" value={empForm.phone}
+              onChange={e => setEmpForm(f => ({ ...f, phone: e.target.value }))}
+              className={`${inputCls} h-11`} placeholder="070-123 45 67" />
+          </div>}
+          <div>
+            <p className={fieldLabelCls}>Butiker</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto">
+              {locations?.map(l => {
+                const checked = empForm.location_ids.includes(l.id)
+                return (
+                  <label key={l.id} className={`flex items-center gap-3 px-3 min-h-[44px] rounded-xl cursor-pointer transition-colors border ${checked ? 'bg-indigo-50 dark:bg-indigo-950 border-indigo-300 dark:border-indigo-800' : 'border-slate-300 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={e => setEmpForm(f => ({
+                        ...f,
+                        location_ids: e.target.checked
+                          ? [...f.location_ids, l.id]
+                          : f.location_ids.filter(id => id !== l.id),
+                      }))}
+                      className="w-4 h-4 rounded border-slate-400 dark:border-zinc-600 text-indigo-600 dark:text-indigo-400 focus:ring-indigo-500 accent-indigo-600"
+                    />
+                    <span className={`text-sm font-medium ${checked ? 'text-indigo-800 dark:text-indigo-200' : 'text-slate-800 dark:text-zinc-100'}`}>{l.name}</span>
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <FlowSwitch on={empForm.active} label="Aktiv" onToggle={() => setEmpForm(f => ({ ...f, active: !f.active }))} />
+            <span className={titleCls}>Aktiv</span>
+          </div>
+          <button onClick={handleSave} disabled={createEmployee.isPending || updateEmployee.isPending} className={`${primaryBtnCls} w-full h-12`}>
+            {(createEmployee.isPending || updateEmployee.isPending) && <Spinner size={18} className="border-white border-t-white/30" />}
+            {editingEmp ? 'Spara' : 'Lägg till person'}
+          </button>
+        </div>
+      </Modal>
+    </div>
+  )
+}
+
+// ── Beställningsflöde ────────────────────────────────────────────────────────
 
 // "Dagens flöde" på ordertavlan (migration 042) — gäller alla enheter
 function FlowSwitch({ on, label, disabled, onToggle }: { on: boolean; label: string; disabled?: boolean; onToggle: () => void }) {
@@ -592,15 +829,46 @@ function FlowSwitch({ on, label, disabled, onToggle }: { on: boolean; label: str
       aria-label={`${label}: ${on ? 'på' : 'av'}`}
       onClick={onToggle}
       disabled={disabled}
-      className={`relative mt-0.5 w-11 h-7 rounded-full transition-colors disabled:opacity-50 shrink-0 ${on ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-zinc-700'}`}
+      className={`relative w-12 h-8 rounded-full transition-colors disabled:opacity-50 shrink-0 ${on ? 'bg-indigo-600' : 'bg-slate-400 dark:bg-zinc-600'}`}
     >
-      <span className={`absolute top-[3px] w-[22px] h-[22px] rounded-full bg-white shadow transition-all ${on ? 'left-[19px]' : 'left-[3px]'}`} />
+      <span className={`absolute top-1 w-6 h-6 rounded-full bg-white shadow transition-all ${on ? 'left-5' : 'left-1'}`} />
     </button>
   )
 }
 
-function OrderFlowSection() {
-  const { data } = useFlowSettings()
+// Kort text alltid synlig, hela förklaringen bakom "Mer"
+function MoreText({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <p className={bodyCls}>
+        {summary}{' '}
+        <button onClick={() => setOpen(o => !o)} aria-expanded={open}
+          className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline">
+          {open ? 'Mindre' : 'Mer'}
+        </button>
+      </p>
+      {open && <div className={`${bodyCls} pt-1 space-y-2`}>{children}</div>}
+    </>
+  )
+}
+
+function SwitchRow({ title, on, disabled, onToggle, children }: {
+  title: string; on: boolean; disabled?: boolean; onToggle: () => void; children: ReactNode
+}) {
+  return (
+    <div className="px-4 sm:px-5 py-4 flex items-start gap-4">
+      <div className="flex-1 min-w-0 space-y-1">
+        <p className={titleCls}>{title}</p>
+        {children}
+      </div>
+      <FlowSwitch on={on} label={title} disabled={disabled} onToggle={onToggle} />
+    </div>
+  )
+}
+
+function OrderFlowTab() {
+  const { data, isLoading } = useFlowSettings()
   const update = useUpdateFlowSettings()
   const { data: employees } = useAdminEmployees()
   const { data: pushCounts } = useStaffPushCounts()
@@ -608,7 +876,8 @@ function OrderFlowSection() {
   const { data: vendors } = useVendors()
   const { data: lastSends } = useVendorLastSends()
   const [editingTimes, setEditingTimes] = useState(false)
-  if (!data?.available) return null
+  if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
+  if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
   const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun } = data.settings
   const onError = (err: unknown) => toast.error(err instanceof Error ? err.message : 'Kunde inte spara')
@@ -660,114 +929,177 @@ function OrderFlowSection() {
   const active = (employees ?? []).filter(e => e.active)
   const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
   const withPhone = active.filter(e => phones?.has(e.id))
+
+  const status: { label: string; on: boolean; warn?: boolean }[] = [
+    { label: 'Dagsöversikt', on },
+    { label: 'Påminnelser', on: remindersEnabled },
+    ...(SMS_FALLBACK_AVAILABLE ? [{ label: 'SMS-reserv', on: smsFallback }] : []),
+    { label: 'Auto-utskick', on: autoSend },
+    { label: 'Torrkörning', on: dryRun, warn: true },
+  ]
+  const timeCell = 'font-semibold text-slate-900 dark:text-zinc-100'
+
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-        <span className="text-slate-400 dark:text-zinc-500"><Workflow size={18} /></span>
-        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Beställningsflöde</h2>
-        <span className="text-xs text-slate-400 dark:text-zinc-500">alla enheter</span>
+    <div className="space-y-5">
+      <div className={`${cardCls} px-4 py-3 flex flex-wrap gap-1.5`} aria-label="Läge just nu">
+        {status.map(s => (
+          <span key={s.label} className={s.on ? (s.warn ? pillWarnCls : pillOkCls) : pillCls}>
+            {s.on && <Check size={13} />}
+            {s.label} {s.on ? 'på' : 'av'}
+          </span>
+        ))}
       </div>
-      <div className="px-5 py-4 flex items-start gap-4">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Dagsöversikt på Orders</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Dagens flöde, vem som beställer, leverantörer som saknas, dubbletter och kolumner sorterade efter behov.
-            Av = tavlan ser ut som förut.
-          </p>
-        </div>
-        <FlowSwitch on={on} label="Dagsöversikt" disabled={update.isPending} onToggle={toggle} />
-      </div>
-      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Tider</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400 tabular-nums">
-            Vardag {weekday.remind} · {weekday.check} · {weekday.send}
-            <br />
-            Helg {weekend.remind} · {weekend.check} · {weekend.send}
-          </p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">Påminnelse · kontroll · utskick, svensk tid.</p>
-        </div>
-        <button onClick={() => setEditingTimes(true)}
-          className="h-10 px-4 rounded-xl border border-slate-200 dark:border-zinc-700 text-sm font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors shrink-0">
-          Ändra
-        </button>
-      </div>
-      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Påminnelser till personalen</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Notis i mobilen vid påminnelsetiden till den som beställer i dag, och vid kontrollen till ansvarig och
-            reserv, för leverantörer som väntas men saknas. Personalen slår på notiserna själv på beställningssidan.
-            {!SMS_FALLBACK_AVAILABLE && ' Den som inte har slagit på notiser får ingen påminnelse; det syns i Logg.'}
-          </p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">
-            <Bell size={11} className="inline -mt-0.5 mr-1" />
-            {withPush.length
-              ? `Påslaget i mobilen: ${withPush.map(e => e.name).join(', ')} (${withPush.length} av ${active.length}).`
-              : 'Ingen har slagit på påminnelser i mobilen än.'}
-          </p>
-        </div>
-        <FlowSwitch on={remindersEnabled} label="Påminnelser" disabled={update.isPending} onToggle={toggleReminders} />
-      </div>
-      {SMS_FALLBACK_AVAILABLE && <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">SMS som reserv</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            SMS via 46elks till den som saknar notiser i mobilen, eller inte har öppnat notisen inom 30 minuter och
-            fortfarande inte beställt. Telefonnumret läggs in under Employees.
-          </p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">
-            <Phone size={11} className="inline -mt-0.5 mr-1" />
-            {withPhone.length ? `Telefonnummer finns för ${withPhone.length} av ${active.length}.` : 'Inga telefonnummer inlagda än.'}
-          </p>
-        </div>
-        <FlowSwitch on={smsFallback} label="SMS som reserv" disabled={update.isPending}
-          onToggle={() => update.mutate({ smsFallback: !smsFallback }, { onError })} />
-      </div>}
-      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Automatiskt utskick</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Vid utskickstiden mailas öppna ordrar till leverantören, med samma text och adress som Order-knappen.
-            Dubbletter och ovanliga antal hålls kvar tills du har valt. Efteråt får backoffice en notis.
-          </p>
-          {vendors && (
-            <div className="text-xs text-slate-400 dark:text-zinc-500 space-y-0.5 pt-0.5">
-              <p><Mail size={11} className="inline -mt-0.5 mr-1" />
-                Mailas: {autoVendors.length
-                  ? autoVendors.map(r => r.route.kind === 'email' ? `${r.name} (${r.route.email})` : r.name).join(', ')
-                  : 'ingen leverantör än'}
+
+      <Section title="Brytare · gäller alla enheter">
+        <div className={`${cardCls} ${rowsCls}`}>
+          <SwitchRow title="Dagsöversikt på Orders" on={on} disabled={update.isPending} onToggle={toggle}>
+            <MoreText summary="Vem beställer, vad saknas, dubbletter.">
+              <p>Dagens flöde, vem som beställer, leverantörer som saknas, dubbletter och kolumner sorterade efter behov. Av = tavlan ser ut som förut.</p>
+            </MoreText>
+          </SwitchRow>
+          <SwitchRow title="Påminnelser till personalen" on={remindersEnabled} disabled={update.isPending} onToggle={toggleReminders}>
+            <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{withPush.length
+              ? `Påslaget i mobilen: ${withPush.length} av ${active.length}.`
+              : 'Ingen har slagit på påminnelser i mobilen än.'}</>}>
+              <p>
+                Notis i mobilen vid påminnelsetiden till den som beställer i dag, och vid kontrollen till ansvarig och
+                reserv, för leverantörer som väntas men saknas. Personalen slår på notiserna själv på beställningssidan.
+                {!SMS_FALLBACK_AVAILABLE && ' Den som inte har slagit på notiser får ingen påminnelse; det syns i Logg.'}
               </p>
-              {manualVendors.length > 0 && (
-                <p>För hand: {manualVendors.map(r => `${r.name} (${r.route.kind === 'hold' ? AUTO_HOLD_TEXT[r.route.reason] : ''})`).join(', ')}</p>
-              )}
-            </div>
+              {withPush.length > 0 && <p>Påslaget: {withPush.map(e => e.name).join(', ')}.</p>}
+            </MoreText>
+          </SwitchRow>
+          {SMS_FALLBACK_AVAILABLE && (
+            <SwitchRow title="SMS som reserv" on={smsFallback} disabled={update.isPending}
+              onToggle={() => update.mutate({ smsFallback: !smsFallback }, { onError })}>
+              <MoreText summary={<><Phone size={13} className="inline -mt-0.5 mr-1" />{withPhone.length
+                ? `Telefonnummer finns för ${withPhone.length} av ${active.length}.`
+                : 'Inga telefonnummer inlagda än.'}</>}>
+                <p>
+                  SMS via 46elks till den som saknar notiser i mobilen, eller inte har öppnat notisen inom 30 minuter och
+                  fortfarande inte beställt. Telefonnumret läggs in under Personal.
+                </p>
+              </MoreText>
+            </SwitchRow>
           )}
+          <SwitchRow title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
+            <MoreText summary={vendors ? `Mailas: ${autoVendors.length} · för hand: ${manualVendors.length}.` : 'Mailar öppna ordrar vid utskickstiden.'}>
+              {vendors && (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {autoVendors.length
+                      ? autoVendors.map(r => (
+                        <span key={r.name} className={pillOkCls}><Mail size={13} />{r.route.kind === 'email' ? `${r.name} (${r.route.email})` : r.name}</span>
+                      ))
+                      : <span className={pillCls}>Ingen leverantör mailas än</span>}
+                  </div>
+                  {manualVendors.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {manualVendors.map(r => (
+                        <span key={r.name} className={pillCls}>{r.name} · {r.route.kind === 'hold' ? AUTO_HOLD_TEXT[r.route.reason] : ''}</span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              <p>
+                Vid utskickstiden mailas öppna ordrar till leverantören, med samma text och adress som Order-knappen.
+                Dubbletter och ovanliga antal hålls kvar tills du har valt. Efteråt får backoffice en notis.
+              </p>
+            </MoreText>
+          </SwitchRow>
+          <SwitchRow title="Torrkörning" on={dryRun} disabled={update.isPending} onToggle={toggleDryRun}>
+            <p className={bodyCls}>
+              {dryRun
+                ? 'På: inget skickas. Det som skulle ha mailats visas på korten och i Logg, med mottagare och text.'
+                : 'Av: ordrarna mailas på riktigt vid utskickstiden.'}
+            </p>
+          </SwitchRow>
         </div>
-        <FlowSwitch on={autoSend} label="Automatiskt utskick" disabled={update.isPending} onToggle={toggleAutoSend} />
-      </div>
-      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
-        <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Torrkörning</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            {dryRun
-              ? 'På: inget skickas. Det som skulle ha mailats visas på korten och i Logg, med mottagare och text.'
-              : 'Av: ordrarna mailas på riktigt vid utskickstiden.'}
-          </p>
+      </Section>
+
+      <Section title="Tider · svensk tid">
+        <div className={`${cardCls} px-4 sm:px-5 py-4 space-y-4`}>
+          <div className="grid grid-cols-[4.5rem_repeat(3,minmax(0,1fr))] gap-x-2 gap-y-2 max-w-md text-sm tabular-nums">
+            <span />
+            <span className={hintCls}>Påminnelse</span>
+            <span className={hintCls}>Kontroll</span>
+            <span className={hintCls}>Utskick</span>
+            <span className={bodyCls}>Vardag</span>
+            <span className={timeCell}>{weekday.remind}</span>
+            <span className={timeCell}>{weekday.check}</span>
+            <span className={timeCell}>{weekday.send}</span>
+            <span className={bodyCls}>Helg</span>
+            <span className={timeCell}>{weekend.remind}</span>
+            <span className={timeCell}>{weekend.check}</span>
+            <span className={timeCell}>{weekend.send}</span>
+          </div>
+          <button onClick={() => setEditingTimes(true)} className={secondaryBtnCls}>
+            <Clock size={16} /> Ändra tider
+          </button>
         </div>
-        <FlowSwitch on={dryRun} label="Torrkörning" disabled={update.isPending} onToggle={toggleDryRun} />
-      </div>
-      <div className="border-t border-slate-50 dark:border-zinc-800">
-        <div className="px-5 pt-4 pb-1 space-y-1">
-          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Butiker</p>
-          <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Vem som beställer och när varje leverantör väntas. Utan inställning räknas det ur historiken.
-          </p>
+      </Section>
+
+      <Section title="Butiker · vem beställer och när leverantörer väntas">
+        <p className={`${hintCls} px-1 -mt-1 mb-2`}>Utan inställning räknas det ur historiken.</p>
+        <div className={`${cardCls} overflow-hidden`}>
+          <OrderFlowLocations />
         </div>
-        <OrderFlowLocations />
-      </div>
+      </Section>
+
       <TimesModal open={editingTimes} onClose={() => setEditingTimes(false)} settings={data.settings} />
     </div>
+  )
+}
+
+// ── Min enhet ────────────────────────────────────────────────────────────────
+
+// Per enhet: hur SMS-knappen skickar (smsMode.ts). Genvägen måste vara installerad
+// på enheten, Mac-hjälparen måste köras på datorn (scripts/mac-sms-helper).
+const SMS_MODES: { mode: SmsMode; label: string; help: ReactNode }[] = [
+  { mode: 'messages', label: 'Meddelanden', help: <>Öppnar Meddelanden med texten ifylld och frågar &quot;Skickat?&quot;. Fungerar överallt.</> },
+  { mode: 'shortcut', label: 'Genväg', help: <>Kör genvägen <span className="font-semibold text-slate-900 dark:text-zinc-100">{SMS_SHORTCUT_NAME}</span>, som skickar SMS:et och bekräftar till wOrder. Genvägar blinkar förbi. För iPhone.</> },
+  { mode: 'mac', label: 'Mac-hjälpare', help: <>Skickar helt i bakgrunden via Meddelanden på den här Macen. Kräver att Mac-hjälparen är installerad.</> },
+]
+
+function SmsModeSection() {
+  const [mode, setMode] = useState(getSmsMode)
+  const [helper, setHelper] = useState<'idle' | 'checking' | 'ok' | 'missing'>('idle')
+
+  const check = async () => {
+    setHelper('checking')
+    setHelper(await macHelperHealth() ? 'ok' : 'missing')
+  }
+
+  const choose = (m: SmsMode) => {
+    setSmsMode(m)
+    setMode(m)
+    if (m === 'mac') void check()
+  }
+
+  return (
+    <Section title="SMS-utskick">
+      <div className={`${cardCls} p-4 space-y-3`}>
+        <div role="radiogroup" aria-label="SMS-utskick" className={segWrapCls}>
+          {SMS_MODES.map(o => (
+            <button key={o.mode} role="radio" aria-checked={mode === o.mode} onClick={() => choose(o.mode)} className={segBtnCls(mode === o.mode)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <p className={bodyCls}>{SMS_MODES.find(o => o.mode === mode)?.help}</p>
+        {mode === 'mac' && (
+          <div className="flex flex-wrap items-center gap-3">
+            <button onClick={() => { void check() }} disabled={helper === 'checking'} className={secondaryBtnCls}>
+              Testa anslutning
+            </button>
+            {helper === 'checking' && <Spinner size={16} />}
+            {helper === 'ok' && <span className="flex items-center gap-1 text-sm font-medium text-emerald-700 dark:text-emerald-400"><Check size={15} /> Mac-hjälparen svarar</span>}
+            {helper === 'missing' && <span className="text-sm font-medium text-red-600 dark:text-red-400">Ingen Mac-hjälpare hittades på den här datorn</span>}
+          </div>
+        )}
+      </div>
+    </Section>
   )
 }
 
@@ -779,47 +1111,43 @@ function QtyAlertSection() {
     setValue(v)
   }
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-        <span className="text-slate-400 dark:text-zinc-500"><AlertTriangle size={18} /></span>
-        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Ovanligt antal</h2>
-        <span className="text-xs text-slate-400 dark:text-zinc-500">den här enheten</span>
-      </div>
-      <div className="px-5 py-4 space-y-3">
-        <div role="radiogroup" aria-label="Känslighet för ovanligt antal" className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
+    <Section title="Ovanligt antal">
+      <div className={`${cardCls} p-4 space-y-3`}>
+        <div role="radiogroup" aria-label="Känslighet för ovanligt antal" className={segWrapCls}>
           {QTY_SENSITIVITIES.map(o => (
-            <button key={o.value} role="radio" aria-checked={value === o.value} onClick={() => choose(o.value)}
-              className={`flex-1 py-1.5 [@media(hover:none)]:py-2.5 px-2 rounded-lg text-xs font-medium transition-colors ${value === o.value
-                ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
-                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'}`}>
+            <button key={o.value} role="radio" aria-checked={value === o.value} onClick={() => choose(o.value)} className={segBtnCls(value === o.value)}>
               {o.label}
             </button>
           ))}
         </div>
-        <p className="text-sm text-slate-500 dark:text-zinc-400">{QTY_SENSITIVITIES.find(o => o.value === value)?.help}</p>
-        <p className="text-xs text-slate-400 dark:text-zinc-500">
+        <p className={bodyCls}>{QTY_SENSITIVITIES.find(o => o.value === value)?.help}</p>
+        <p className={hintCls}>
           Jämför varje rad med butikens 8 senaste ordrar av samma vara. Hänsyn tas till hur mycket varan brukar svänga,
           hur länge sedan förra ordern var, om hela ordern är större än vanligt och om andra butiker ökar samma dag.
         </p>
       </div>
+    </Section>
+  )
+}
+
+function DeviceTab() {
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/60">
+        <Smartphone size={18} className="shrink-0 text-indigo-700 dark:text-indigo-300" />
+        <p className="text-sm text-indigo-900 dark:text-indigo-200">Sparas bara på den här mobilen eller datorn.</p>
+      </div>
+      <SmsModeSection />
+      <QtyAlertSection />
     </div>
   )
 }
 
-export default function SettingsPage() {
-  const { data: locations, isLoading: loadingLocs } = useAdminLocations()
-  const { data: employees, isLoading: loadingEmps } = useAdminEmployees()
+// ── Produktval ───────────────────────────────────────────────────────────────
+
+function ProductOptionsTab() {
   const { data: categories, isLoading: loadingCats } = useCategories()
   const { data: units, isLoading: loadingUnits } = useUnits()
-
-  const createLocation = useCreateLocation()
-  const deleteLocation = useDeleteLocation()
-  const createEmployee = useCreateEmployee()
-  const updateEmployee = useUpdateEmployee()
-  const deleteEmployee = useDeleteEmployee()
-  const savePhone = useSaveEmployeePhone()
-  const { data: phones } = useEmployeeContacts()
-  const { data: pushCounts } = useStaffPushCounts()
   const createCategory = useCreateCategory()
   const deleteCategory = useDeleteCategory()
   const renameCategory = useRenameCategory()
@@ -827,231 +1155,103 @@ export default function SettingsPage() {
   const deleteUnit = useDeleteUnit()
   const renameUnit = useRenameUnit()
 
-  const [locModal, setLocModal] = useState(false)
-  const [empModal, setEmpModal] = useState(false)
-  const [editingEmp, setEditingEmp] = useState<EmployeeWithLocations | null>(null)
-  const [locName, setLocName] = useState('')
-  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true, phone: '' })
-
-  const handleCreateLocation = async () => {
-    if (!locName.trim()) return
-    try { await createLocation.mutateAsync(locName.trim()); toast.success('Location created'); setLocName(''); setLocModal(false) }
-    catch { toast.error('Failed to create location') }
-  }
-
-  const openAddEmployee = () => {
-    setEditingEmp(null)
-    setEmpForm({ name: '', location_ids: [], active: true, phone: '' })
-    setEmpModal(true)
-  }
-
-  const openEditEmployee = (emp: EmployeeWithLocations) => {
-    setEditingEmp(emp)
-    setEmpForm({
-      name: emp.name,
-      location_ids: emp.employee_locations.map(el => el.location_id),
-      active: emp.active,
-      phone: phones?.get(emp.id) ?? '',
-    })
-    setEmpModal(true)
-  }
-
-  const handleSaveEmployee = async () => {
-    if (!empForm.name.trim()) { toast.error('Name is required'); return }
-    if (empForm.location_ids.length === 0) { toast.error('Select at least one location'); return }
-    if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() && !toE164(empForm.phone)) { toast.error('Telefonnumret ser inte rätt ut, t.ex. 070-123 45 67'); return }
-    try {
-      let id: string
-      if (editingEmp) {
-        await updateEmployee.mutateAsync({ id: editingEmp.id, name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
-        id = editingEmp.id
-        toast.success('Employee updated')
-      } else {
-        const created = await createEmployee.mutateAsync({ name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
-        id = created.id
-        toast.success('Employee added')
-      }
-      // Telefon för SMS-påminnelser ligger i employee_contacts (syns inte för beställningssidan)
-      if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() !== (phones?.get(id) ?? '')) {
-        await savePhone.mutateAsync({ employeeId: id, phone: empForm.phone }).catch(() => toast.error('Telefonnumret kunde inte sparas'))
-      }
-      setEmpModal(false)
-    } catch { toast.error('Failed to save employee') }
-  }
-
   const handleDeleteMeta = async (fn: (id: string) => Promise<unknown>, id: string) => {
     try { await fn(id) }
-    catch { toast.error('Delete failed — item may be in use') }
+    catch { toast.error('Kunde inte ta bort — används kanske') }
   }
 
   return (
-    <div className="space-y-6 max-w-3xl">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-zinc-100">Settings</h1>
-        <p className="text-slate-400 dark:text-zinc-500 text-sm mt-1">Manage locations, employees, and product options</p>
-      </div>
-
-      {/* Locations */}
-      <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-          <div className="flex items-center gap-2"><MapPin size={18} className="text-slate-400 dark:text-zinc-500" /><h2 className="font-semibold text-slate-900 dark:text-zinc-100">Locations</h2></div>
-          <button onClick={() => setLocModal(true)} className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-medium hover:bg-indigo-700 transition-colors"><Plus size={14} /> Add</button>
-        </div>
-        <div className="divide-y divide-slate-50 dark:divide-zinc-800">
-          {loadingLocs ? <div className="flex justify-center py-8"><Spinner /></div>
-            : locations?.map(loc => (
-              <div key={loc.id} className="flex items-center justify-between px-5 py-3">
-                <Link to={`/admin/locations/${loc.id}`}
-                  className="flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-zinc-200 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors group flex-1 min-w-0">
-                  {loc.name}
-                  <ChevronRight size={14} className="text-slate-300 dark:text-zinc-600 group-hover:text-indigo-400 transition-colors shrink-0" />
-                </Link>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(`${window.location.origin}/order/${toSlug(loc.name)}`)
-                      toast.success('Order link copied!')
-                    }}
-                    title="Copy order page link"
-                    className="p-1.5 rounded-lg text-slate-300 dark:text-zinc-600 hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 transition-colors"
-                  >
-                    <Link2 size={15} />
-                  </button>
-                  <button onClick={async () => { if (!await confirmDialog({ title: `Ta bort "${loc.name}"?`, confirmLabel: 'Ta bort', danger: true })) return; try { await deleteLocation.mutateAsync(loc.id); toast.success('Deleted') } catch { toast.error('Failed') } }}
-                    className="p-1.5 rounded-lg text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors"><Trash2 size={15} /></button>
-                </div>
-              </div>
-            ))}
-          {!loadingLocs && !locations?.length && <div className="px-5 py-6 text-center text-slate-400 dark:text-zinc-500 text-sm">No locations yet.</div>}
-        </div>
-      </div>
-
-      {/* Employees */}
-      <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
-          <div className="flex items-center gap-2"><Users size={18} className="text-slate-400 dark:text-zinc-500" /><h2 className="font-semibold text-slate-900 dark:text-zinc-100">Employees</h2></div>
-          <button onClick={openAddEmployee} className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-medium hover:bg-indigo-700 transition-colors"><Plus size={14} /> Add</button>
-        </div>
-        <div className="divide-y divide-slate-50 dark:divide-zinc-800">
-          {loadingEmps ? <div className="flex justify-center py-8"><Spinner /></div>
-            : employees?.map(emp => (
-              <div key={emp.id} className="flex items-center justify-between px-5 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-700 dark:text-zinc-200">{emp.name}</p>
-                  <p className="text-xs text-slate-400 dark:text-zinc-500">
-                    {emp.employee_locations.map(el => el.location?.name).filter(Boolean).join(', ') || '—'}
-                    {' · '}{emp.active ? 'Active' : 'Inactive'}
-                    {(pushCounts?.get(emp.id) ?? 0) > 0 && (
-                      <span title="Påminnelser påslagna i mobilen" className="inline-flex items-center gap-0.5 ml-1.5 text-indigo-500 dark:text-indigo-400">
-                        <Bell size={11} /> push
-                      </span>
-                    )}
-                    {SMS_FALLBACK_AVAILABLE && phones?.has(emp.id) && (
-                      <span title={phones.get(emp.id)} className="inline-flex items-center gap-0.5 ml-1.5">
-                        <Phone size={11} /> {phones.get(emp.id)}
-                      </span>
-                    )}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button onClick={() => openEditEmployee(emp)} className="p-1.5 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 transition-colors"><Pencil size={15} /></button>
-                  <button onClick={async () => { if (!await confirmDialog({ title: `Ta bort ${emp.name}?`, confirmLabel: 'Ta bort', danger: true })) return; try { await deleteEmployee.mutateAsync(emp.id); toast.success('Removed') } catch { toast.error('Failed') } }}
-                    className="p-1.5 rounded-lg text-slate-300 dark:text-zinc-600 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors"><Trash2 size={15} /></button>
-                </div>
-              </div>
-            ))}
-          {!loadingEmps && !employees?.length && <div className="px-5 py-6 text-center text-slate-400 dark:text-zinc-500 text-sm">No employees yet.</div>}
-        </div>
-      </div>
-
-      {/* Vendors */}
-      <VendorSection />
-
-      {/* SMS-utskick (per enhet) */}
-      <SmsModeSection />
-      <QtyAlertSection />
-      <OrderFlowSection />
-
-      {/* Categories */}
-      <MetaSection icon={<Layers size={18} />} title="Categories" items={categories} loading={loadingCats}
-        placeholder="e.g. Dry Goods"
-        onAdd={async name => { await createCategory.mutateAsync(name); toast.success('Category added') }}
+    <div className="space-y-5">
+      <MetaSection title="Kategorier" items={categories} loading={loadingCats}
+        placeholder="t.ex. Torrvaror"
+        onAdd={async name => { await createCategory.mutateAsync(name); toast.success('Kategorin är tillagd') }}
         onDelete={id => handleDeleteMeta(deleteCategory.mutateAsync, id)}
-        onRename={async (id, name) => { await renameCategory.mutateAsync({ id, name }); toast.success('Renamed') }} />
-
-      {/* Units */}
-      <MetaSection icon={<Ruler size={18} />} title="Units" items={units} loading={loadingUnits}
-        placeholder="e.g. kg"
-        onAdd={async name => { await createUnit.mutateAsync(name); toast.success('Unit added') }}
+        onRename={async (id, name) => { await renameCategory.mutateAsync({ id, name }); toast.success('Namnet är bytt') }} />
+      <MetaSection title="Enheter" items={units} loading={loadingUnits}
+        placeholder="t.ex. liter"
+        onAdd={async name => { await createUnit.mutateAsync(name); toast.success('Enheten är tillagd') }}
         onDelete={id => handleDeleteMeta(deleteUnit.mutateAsync, id)}
-        onRename={async (id, name) => { await renameUnit.mutateAsync({ id, name }); toast.success('Renamed') }} />
+        onRename={async (id, name) => { await renameUnit.mutateAsync({ id, name }); toast.success('Namnet är bytt') }} />
+    </div>
+  )
+}
 
-      {/* Modals */}
-      <Modal open={locModal} onClose={() => setLocModal(false)} title="Add Location">
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">Location Name</label>
-            <input value={locName} onChange={e => setLocName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreateLocation()}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="e.g. Downtown" autoFocus />
-          </div>
-          <button onClick={handleCreateLocation} disabled={createLocation.isPending}
-            className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors">
-            {createLocation.isPending && <Spinner size={18} className="border-white border-t-white/30" />} Add Location
-          </button>
-        </div>
-      </Modal>
+// ── Page ─────────────────────────────────────────────────────────────────────
 
-      <Modal open={empModal} onClose={() => setEmpModal(false)} title={editingEmp ? 'Edit Employee' : 'Add Employee'}>
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">Name</label>
-            <input value={empForm.name} onChange={e => setEmpForm(f => ({ ...f, name: e.target.value }))}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Employee name" autoFocus />
-          </div>
-          {SMS_FALLBACK_AVAILABLE && <div>
-            <label htmlFor="emp-phone" className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">Telefon (för SMS-påminnelser)</label>
-            <input id="emp-phone" type="tel" inputMode="tel" autoComplete="off" value={empForm.phone}
-              onChange={e => setEmpForm(f => ({ ...f, phone: e.target.value }))}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="070-123 45 67" />
-          </div>}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-2">Locations</label>
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {locations?.map(l => {
-                const checked = empForm.location_ids.includes(l.id)
-                return (
-                  <label key={l.id} className={`flex items-center gap-3 px-3 py-2 rounded-xl cursor-pointer transition-colors ${checked ? 'bg-indigo-50 dark:bg-indigo-950 border border-indigo-200 dark:border-indigo-900' : 'border border-slate-100 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={e => setEmpForm(f => ({
-                        ...f,
-                        location_ids: e.target.checked
-                          ? [...f.location_ids, l.id]
-                          : f.location_ids.filter(id => id !== l.id),
-                      }))}
-                      className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-indigo-600 dark:text-indigo-400 focus:ring-indigo-500 accent-indigo-600"
-                    />
-                    <span className={`text-sm font-medium ${checked ? 'text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-zinc-200'}`}>{l.name}</span>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setEmpForm(f => ({ ...f, active: !f.active }))}
-              className={`relative w-10 h-6 rounded-full transition-colors ${empForm.active ? 'bg-indigo-600' : 'bg-slate-200 dark:bg-zinc-800'}`}>
-              <span className={`absolute top-1 w-4 h-4 bg-white dark:bg-zinc-900 rounded-full shadow transition-transform ${empForm.active ? 'translate-x-5' : 'translate-x-1'}`} />
+const TABS = [
+  { key: 'butiker', label: 'Butiker' },
+  { key: 'personal', label: 'Personal' },
+  { key: 'leverantorer', label: 'Leverantörer' },
+  { key: 'flode', label: 'Beställningsflöde' },
+  { key: 'produktval', label: 'Produktval' },
+  { key: 'enhet', label: 'Min enhet' },
+] as const
+type TabKey = typeof TABS[number]['key']
+
+export default function SettingsPage() {
+  const [params, setParams] = useSearchParams()
+  const { data: locations } = useAdminLocations()
+  const { data: employees } = useAdminEmployees()
+  const { data: vendors } = useVendors()
+  const { data: flow } = useFlowSettings()
+  const tabRefs = useRef<Partial<Record<TabKey, HTMLButtonElement | null>>>({})
+
+  // Fliken Beställningsflöde döljs bara när databasen saknar flödet (inte medan den laddar)
+  const tabs = TABS.filter(t => t.key !== 'flode' || flow?.available !== false)
+  const requested = params.get('flik')
+  const active: TabKey = tabs.find(t => t.key === requested)?.key ?? 'butiker'
+  const counts: Partial<Record<TabKey, number | undefined>> = {
+    butiker: locations?.length,
+    personal: employees?.length,
+    leverantorer: vendors?.length,
+  }
+
+  const select = (key: TabKey) => setParams({ flik: key }, { replace: true })
+
+  // På mobilen ligger flikarna i en rad som scrollar i sidled: håll den valda synlig
+  useEffect(() => {
+    tabRefs.current[active]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active])
+
+  return (
+    <div className="space-y-4 max-w-3xl">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-zinc-100">Inställningar</h1>
+        <p className={`${bodyCls} mt-1`}>Butiker, personal, leverantörer och beställningsflöde</p>
+      </div>
+
+      <div role="tablist" aria-label="Inställningar" className="flex gap-1 p-1 rounded-2xl bg-slate-200/70 dark:bg-zinc-800 overflow-x-auto no-scrollbar">
+        {tabs.map(t => {
+          const on = t.key === active
+          const count = counts[t.key]
+          return (
+            <button
+              key={t.key}
+              ref={el => { tabRefs.current[t.key] = el }}
+              role="tab"
+              id={`settings-tab-${t.key}`}
+              aria-selected={on}
+              aria-controls="settings-panel"
+              onClick={() => select(t.key)}
+              className={`shrink-0 h-10 px-3.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors ${on
+                ? 'bg-white dark:bg-zinc-950 text-indigo-700 dark:text-indigo-300 shadow-sm ring-1 ring-indigo-200 dark:ring-indigo-800'
+                : 'text-slate-700 dark:text-zinc-300 hover:bg-white/60 dark:hover:bg-zinc-700/60'}`}
+            >
+              {t.label}
+              {count != null && <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-zinc-400 tabular-nums">{count}</span>}
             </button>
-            <span className="text-sm text-slate-600 dark:text-zinc-300">Active</span>
-          </div>
-          <button onClick={handleSaveEmployee} disabled={createEmployee.isPending || updateEmployee.isPending}
-            className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors">
-            {(createEmployee.isPending || updateEmployee.isPending) && <Spinner size={18} className="border-white border-t-white/30" />}
-            {editingEmp ? 'Save Changes' : 'Add Employee'}
-          </button>
-        </div>
-      </Modal>
+          )
+        })}
+      </div>
+
+      <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${active}`}>
+        {active === 'butiker' && <LocationsTab />}
+        {active === 'personal' && <EmployeesTab />}
+        {active === 'leverantorer' && <VendorsTab />}
+        {active === 'flode' && <OrderFlowTab />}
+        {active === 'produktval' && <ProductOptionsTab />}
+        {active === 'enhet' && <DeviceTab />}
+      </div>
     </div>
   )
 }

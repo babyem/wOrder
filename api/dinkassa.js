@@ -2,10 +2,12 @@
 //   ?action=machines        -> { machines: [{id,name}] }   (kassor, for the mapping UI)
 //   ?action=sales           -> { sales: [{shopId,restaurant,sales,orders,currency}], items }
 //       optional ?date=yesterday, or ?start=YYYY-MM-DD&end=YYYY-MM-DD
+//   POST { from?, to? }     -> triggers the dinkassa GitHub Action (see _lib/dinkassaRun.js)
 // Credentials live server-side (DINKASSA_USERNAME/PASSWORD); see api/_lib/dinkassa.js.
 
 import { listMachines, fetchSalesOverview, bustSession } from "./_lib/dinkassa.js";
 import { requireAuth } from "./_lib/apiAuth.js";
+import { runDinkassaWorkflow } from "./_lib/dinkassaRun.js";
 
 function stockholmDateStr(daysAgo = 0) {
   const today = new Intl.DateTimeFormat("sv-SE", {
@@ -20,6 +22,7 @@ function stockholmDateStr(daysAgo = 0) {
 }
 
 export default async function handler(req, res) {
+  if (req.method === "POST") return runDinkassaWorkflow(req, res);
   if (req.method !== "GET") return res.status(405).end();
   // Försäljningssiffror + kassalista — kräver inloggad admin eller CRON_SECRET.
   if (!(await requireAuth(req, res))) return;

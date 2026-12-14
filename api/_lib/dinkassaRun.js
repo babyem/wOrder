@@ -1,10 +1,11 @@
-// api/dinkassa-run.js — trigger the dinkassa GitHub Action from inside wOrder.
-// Admin JWT required. Dispatches the workflow_dispatch event with an optional date.
+// api/_lib/dinkassaRun.js — trigger the dinkassa GitHub Action from inside wOrder.
+// Served as POST /api/dinkassa (kept out of api/ root: the Vercel Hobby plan allows
+// at most 12 functions per deployment). Admin JWT required. Dispatches the workflow_dispatch event with an optional date.
 //
 // Env: GH_DISPATCH_TOKEN (PAT with Actions: read/write on the repo),
 //      optional GITHUB_REPO (default "babyem/wOrder"), GH_WORKFLOW_FILE (default file).
 
-import { getUserFromJwt } from "./_lib/supabaseAdmin.js";
+import { getUserFromJwt } from "./supabaseAdmin.js";
 
 function getBearer(req) {
   const h = req.headers.authorization || req.headers.Authorization || "";
@@ -12,9 +13,7 @@ function getBearer(req) {
   return m ? m[1] : null;
 }
 
-export default async function handler(req, res) {
-  if (req.method !== "POST") return res.status(405).end();
-
+export async function runDinkassaWorkflow(req, res) {
   const user = await getUserFromJwt(getBearer(req));
   if (!user) return res.status(401).json({ error: "Unauthorized" });
 

@@ -241,7 +241,7 @@ export function useRunDinkassa() {
       const { data: { session } } = await supabase.auth.getSession()
       const token = session?.access_token
       if (!token) throw new Error('Ingen inloggad session')
-      const res = await fetch('/api/dinkassa-run', {
+      const res = await fetch('/api/dinkassa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ from: range.from || undefined, to: range.to || undefined }),

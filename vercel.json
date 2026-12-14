@@ -13,6 +13,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/dinkassa-run",
+      "destination": "/api/dinkassa"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

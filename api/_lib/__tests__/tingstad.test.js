@@ -410,6 +410,30 @@ describe("card payment", () => {
     expect(started.shape.jsonKeys).toEqual(["success"]);
   });
 
+  it("follows Tingstad's script redirect to the provider", async () => {
+    const script = { ...response(200, 'window.location = "/se-sv/kassa/betalning?orderId=12345678";'), headers: { getSetCookie: () => [], get: (h) => (h === "content-type" ? "application/javascript" : null) } };
+    const state = mockShop({ cardAnswer: script });
+    const real = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, opts = {}) => {
+      if (new URL(url).pathname === "/se-sv/kassa/betalning") {
+        expect(opts.headers["X-Requested-With"]).toBeUndefined();
+        return { ...response(302, ""), headers: { getSetCookie: () => [], get: (h) => (h === "location" ? "https://pay.provider.se/start?id=1" : null) } };
+      }
+      return real(url, opts);
+    });
+    const session = createSession();
+    const started = await startCardPayment(session, await prepareOrder(session, card));
+    expect(started.payment).toEqual({ url: "https://pay.provider.se/start?id=1" });
+    expect(started.shape.answer).toBe('window.location = "/se-sv/kassa/betalning?…";');
+    expect(state.placed).toHaveLength(1);
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("pay.provider.se"))).toBe(false);
+  });
+
+  it("reads a script redirect straight to the provider", () => {
+    expect(findPaymentPage({ text: "window.location.replace('https://pay.provider.se/p/abc?t=1&amp;x=2')" })).toEqual({ url: "https://pay.provider.se/p/abc?t=1&x=2" });
+    expect(findPaymentPage({ text: "window.location.href='/se-sv/kassa/tack'" })).toEqual({ next: "/se-sv/kassa/tack" });
+  });
+
   it("finds an auto-posting form to the provider", () => {
     const page = findPaymentPage({ text: '<form method="post" action="https://secure.pay.com/start"><input type="hidden" name="token" value="a&amp;b"></form>' });
     expect(page).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "a&b"]] } });

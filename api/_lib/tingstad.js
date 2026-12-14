@@ -200,7 +200,7 @@ export function createSession() {
   let external = null;
 
   // Follows redirects by hand so cookies set on a 302 are kept.
-  async function request(path, { method = "GET", headers = {}, body } = {}) {
+  async function request(path, { method = "GET", headers = {}, body, navigate = false } = {}) {
     let url = new URL(path, BASE).toString();
     let res;
     const hops = [];
@@ -213,7 +213,8 @@ export function createSession() {
         redirect: "manual",
         headers: {
           "User-Agent": USER_AGENT,
-          "X-Requested-With": "XMLHttpRequest",
+          // A page load, as opposed to one of the site's own script calls
+          ...(navigate ? { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" } : { "X-Requested-With": "XMLHttpRequest" }),
           // Same headers a browser sends from the site itself
           Origin: BASE,
           Referer: `${BASE}${PREFIX}`,
@@ -375,12 +376,12 @@ export function createSession() {
     const errors = Array.isArray(json?.Errors)
       ? json.Errors.flatMap((e) => (e.Messages || []).map((m) => `${String(e.PropertyName || "").split(".").pop()}: ${m}`))
       : [];
-    return { status: res.status, json, errors, trail, text, external };
+    return { status: res.status, json, errors, trail, text, external, contentType: res.headers.get("content-type") || "" };
   }
 
   // Opens a tingstad.com page that is expected to hand over to the payment provider.
   async function followToPayment(path) {
-    const res = await request(path);
+    const res = await request(path, { navigate: true });
     const text = await res.text();
     return { external, text, json: null, trail };
   }
@@ -580,21 +581,28 @@ const offSite = (url) => {
   }
 };
 
+// Links in an answer, in order: JSON string values, then quoted strings, redirects and
+// meta refreshes in script/HTML text. Absolute URLs and site paths only.
+function linksIn({ json, text }) {
+  const links = [];
+  const walk = (v) => {
+    if (typeof v === "string") {
+      if (/^(https?:\/\/|\/[^/\s])\S*$/i.test(v)) links.push(v);
+    } else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  walk(json);
+  const body = String(text || "");
+  for (const m of body.matchAll(/["'`](https?:\/\/[^"'`\s<>]+|\/[a-z0-9][^"'`\s<>]*)["'`]/gi)) links.push(decodeEntities(m[1]));
+  for (const m of body.matchAll(/url=(https?:\/\/[^"'\s<>]+|\/[^"'\s<>]+)/gi)) links.push(decodeEntities(m[1]));
+  return links;
+}
+
 // Where Tingstad's answer to a card checkout sends the customer:
-// { url } for a redirect/JSON link, { form: { action, fields } } for an auto-posting form,
-// or null when the answer holds no payment page.
+// { url } for a link off tingstad.com, { form: { action, fields } } for an auto-posting
+// form, { next } for a page on tingstad.com that has to be opened first, or null.
+// Tingstad answers its checkout call with a script (`window.location = "..."`).
 export function findPaymentPage({ external, json, text }) {
   if (external) return { url: external };
-  if (json && typeof json === "object") {
-    const urls = [];
-    const walk = (v) => {
-      if (isHttpUrl(v)) urls.push(v);
-      else if (v && typeof v === "object") Object.values(v).forEach(walk);
-    };
-    walk(json);
-    const url = urls.find(offSite) ?? urls[0];
-    if (url) return { url };
-  }
   const html = String(text || "");
   for (const m of html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)) {
     const action = attr(m[0].split(">")[0], "action");
@@ -604,32 +612,40 @@ export function findPaymentPage({ external, json, text }) {
       .filter(([name]) => name);
     return { form: { action, fields } };
   }
-  const link = /(?:location(?:\.href)?\s*=\s*|url=)["']?(https?:\/\/[^"'\s<>]+)/i.exec(html)?.[1];
-  return link && offSite(link) ? { url: decodeEntities(link) } : null;
+  const links = linksIn({ json, text });
+  const away = links.find((l) => isHttpUrl(l) && offSite(l));
+  if (away) return { url: away };
+  // Only a short answer is a redirect; a full page is full of ordinary site links.
+  const next = html.length < 2000 ? links.find((l) => !/\.(js|css|png|svg|jpg|ico|woff2?)(\?|$)/i.test(l)) : null;
+  return next ? { next } : null;
 }
 
-// Submits a prepared card order. Tingstad answers with its payment provider's page;
-// the customer pays there in their own browser. Returns { payment, shape } — `shape`
-// describes the answer without its values, for the log.
+// What an answer looked like, without its values: paths keep their shape, ids and
+// query strings are masked.
+const mask = (text) => String(text || "").slice(0, 300).replace(/\?[^"'`\s<>]*/g, "?…").replace(/[0-9a-f-]{8,}/gi, "#");
+
+// Submits a prepared card order. Tingstad answers with the way to its payment provider's
+// page; the customer pays there in their own browser. Returns { payment, shape } —
+// `shape` describes the answers without their values, for the log.
 export async function startCardPayment(session, prepared) {
-  const result = await session.submitCheckout(prepared.fields, { validateOnly: false });
+  let result = await session.submitCheckout(prepared.fields, { validateOnly: false });
   const shape = {
     trail: result.trail,
     status: result.status,
+    contentType: result.contentType,
     jsonKeys: result.json && typeof result.json === "object" ? Object.keys(result.json) : null,
-    htmlLength: result.json ? 0 : (result.text || "").length,
-    title: result.json ? null : /<title>([^<]*)</i.exec(result.text || "")?.[1]?.trim() ?? null,
+    length: (result.text || "").length,
+    answer: result.json ? null : mask(result.text),
+    followed: [],
   };
   if (result.errors.length > 0) return { payment: null, errors: result.errors, shape };
   let payment = findPaymentPage(result);
-  if (!payment && result.json && typeof result.json === "object") {
-    // A link back into tingstad.com: follow it in this session, it should lead off-site.
-    const path = Object.values(result.json).find((v) => typeof v === "string" && /^\/[^/]/.test(v));
-    if (path) {
-      const next = await session.followToPayment(path);
-      shape.followed = next.trail;
-      payment = findPaymentPage(next);
-    }
+  // A page on tingstad.com: open it in this session, it should hand over to the provider.
+  for (let hop = 0; payment?.next && hop < 3; hop++) {
+    result = await session.followToPayment(payment.next);
+    shape.followed.push({ trail: result.trail, length: result.text.length, title: /<title>([^<]*)</i.exec(result.text)?.[1]?.trim() ?? null });
+    payment = findPaymentPage(result);
   }
+  if (payment?.next) payment = null;
   return { payment, errors: [], shape };
 }

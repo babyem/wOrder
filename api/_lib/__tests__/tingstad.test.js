@@ -22,7 +22,7 @@ function response(status, body, cookies = []) {
 }
 
 // Fake tingstad.com: `known` article numbers can be added, everything else answers 500.
-function mockTingstad({ known = [], loginWorks = true } = {}) {
+function mockTingstad({ known = [], loginWorks = true, taken = [] } = {}) {
   const calls = [];
   let loggedIn = false;
   vi.stubGlobal("fetch", vi.fn(async (url, opts = {}) => {
@@ -39,6 +39,12 @@ function mockTingstad({ known = [], loginWorks = true } = {}) {
       return response(200, [{ Key: "user_id", Value: "1" }, { Key: "successful_login", Value: loggedIn }]);
     }
     if (path.endsWith("/createlistandaddproduct")) {
+      if (taken.includes(body.name)) {
+        return response(200, {
+          status: "error",
+          content: '<div class="modal-header"><h5>Fel</h5></div><p>Du har redan en lista med samma namn.</p><button>OK</button><script>$("#main-modal").on("x", function () {});</script>',
+        });
+      }
       return known.includes(body.productNumber)
         ? response(200, { status: "ok", data: { listId: 4711, listName: body.name } })
         : response(500, "<div>Internt fel</div>");
@@ -119,6 +125,25 @@ describe("createPurchaseList", () => {
       { name: "Servett", artnr: "7981", quantity: 3, usedAlt: false },
     ]);
     expect(result.failed.map((f) => f.name)).toEqual(["Finns ej", "Omappad"]);
+  });
+
+  it("picks another name when the account already has a list with that name", async () => {
+    mockTingstad({ known: ["7981"], taken: ["wOrder Emporia", "wOrder Emporia (2)"] });
+    const result = await createPurchaseList(createSession(), "wOrder Emporia", [
+      { name: "Servett", quantity: 1, tingstad_id: "7981", tingstad_alt_id: null },
+    ]);
+    expect(result.listId).toBe(4711);
+    expect(result.listName).toBe("wOrder Emporia (3)");
+  });
+
+  it("reports Tingstad's own error text", async () => {
+    mockTingstad({ known: ["7981"], taken: ["A", "A (2)", "A (3)", "A (4)", "A (5)"] });
+    const result = await createPurchaseList(createSession(), "A", [
+      { name: "Servett", quantity: 1, tingstad_id: "7981", tingstad_alt_id: null },
+    ]);
+    expect(result.listId).toBeNull();
+    expect(result.failed[0].detail).toContain("Fel Du har redan en lista med samma namn.");
+    expect(result.failed[0].detail).not.toContain("main-modal");
   });
 
   it("returns no list when nothing could be added", async () => {

@@ -28,8 +28,8 @@ const MAX_ITEMS = 150;
 const CHECKOUT_URL = "https://www.tingstad.com/se-sv/kassa";
 
 function stockholmStamp() {
-  // "2026-12-14 09:41"
-  return new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  // "2026-12-14 09:41:07" — seconds keep two lists made in the same minute apart
+  return new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 19);
 }
 
 // What the order card needs to show or offer about the delivery address.

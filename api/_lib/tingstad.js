@@ -180,7 +180,13 @@ export function createSession() {
     // Why it failed, without secrets: the request trail plus Tingstad's own message.
     let detail = null;
     if (!ok) {
-      const message = json
+      // Tingstad's JSON errors carry a modal as HTML in `content`; keep only its text.
+      const modal = typeof json?.content === "string"
+        ? plainText(json.content.replace(/<script[\s\S]*?<\/script>/gi, " ")).replace(/\s*OK$/, "")
+        : "";
+      const message = modal
+        ? modal.slice(0, 200)
+        : json
         ? JSON.stringify(json).slice(0, 160)
         : (/<h5[^>]*>([^<]+)</.exec(text)?.[1] ?? /<title>([^<]+)</.exec(text)?.[1] ?? "").trim();
       detail = [trail, message].filter(Boolean).join(" — ");
@@ -253,20 +259,25 @@ export async function chooseDeliveryAddress(session, { addressId, hint, location
 // Each item tries its primary article number, then the alternative. Returns
 // { listId, listName, url, added: [{ name, artnr, quantity, usedAlt }], failed: [{ name, artnr, reason }] }.
 export async function createPurchaseList(session, listName, items) {
+  const baseName = listName;
   let listId = null;
   let finalName = listName;
   const added = [];
   const failed = [];
 
   let lastDetail = null;
+  const create = (name, artnr, quantity) =>
+    session.postJson("/fixed/customerproductlists/createlistandaddproduct", { name, productNumber: artnr, quantity });
+
   const addOne = async (artnr, quantity) => {
     lastDetail = null;
     if (listId == null) {
-      const r = await session.postJson("/fixed/customerproductlists/createlistandaddproduct", {
-        name: listName,
-        productNumber: artnr,
-        quantity,
-      });
+      let r = await create(listName, artnr, quantity);
+      // List names are unique per account ("Du har redan en lista med samma namn").
+      for (let n = 2; n <= 5 && !r.ok && /samma namn/i.test(r.detail ?? ""); n++) {
+        listName = `${baseName} (${n})`;
+        r = await create(listName, artnr, quantity);
+      }
       if (r.ok && r.json?.data?.listId != null) {
         listId = r.json.data.listId;
         finalName = r.json.data.listName || listName;

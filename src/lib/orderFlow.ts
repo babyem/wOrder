@@ -1,0 +1,1238 @@
+// Ren logik bakom "Dagens flöde" på /admin/orders: vilka leverantörer som väntas i dag,
+// dubbletter, vem som beställer, kolumnernas status och tiderna. Ingen React och inga
+// nätverksanrop här — testas i src/lib/__tests__/orderFlow.test.ts.
+
+import type { OrderWithDetails } from '../types'
+import type { LocationItems } from './express'
+import { toSlug } from './slug'
+
+export const TZ = 'Europe/Stockholm'
+
+// ── Datum och tid (Stockholm) ────────────────────────────────────────────────
+
+const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
+const clockFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** 'YYYY-MM-DD' i Stockholm-tid. */
+export const stockholmDay = (d: Date | string): string => dayFormat.format(typeof d === 'string' ? new Date(d) : d)
+
+/** 'HH:MM' i Stockholm-tid. */
+export const stockholmClock = (d: Date | string): string => clockFormat.format(typeof d === 'string' ? new Date(d) : d)
+
+const parseDay = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return Date.UTC(y, m - 1, d)
+}
+
+export const addDays = (day: string, n: number): string =>
+  new Date(parseDay(day) + n * 86_400_000).toISOString().slice(0, 10)
+
+/** 0 = söndag … 6 = lördag */
+export const weekdayOf = (day: string): number => new Date(parseDay(day)).getUTCDay()
+
+export const isWeekend = (day: string): boolean => {
+  const w = weekdayOf(day)
+  return w === 0 || w === 6
+}
+
+export const toMinutes = (t: string): number => {
+  const [h, m] = t.split(':').map(Number)
+  return h * 60 + (m || 0)
+}
+
+/** "3 h 48 min", "45 min", "2 h" */
+export function formatCountdown(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes))
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  const rest = m % 60
+  return rest ? `${h} h ${rest} min` : `${h} h`
+}
+
+export const effectiveVendor = (item: OrderWithDetails['items'][number]): string | null =>
+  item.vendor_override ?? item.product?.vendor ?? null
+
+// ── Förväntade leverantörer ──────────────────────────────────────────────────
+
+export interface ActivityRow {
+  location_id: string
+  vendor: string
+  day: string            // YYYY-MM-DD
+  first_time: string | null // HH:MM
+  kind: 'order' | 'no_order'
+}
+
+export interface ExpectOptions {
+  /** Hur många veckor bakåt som räknas */
+  weeks: number
+  /** Minst så många av veckodagarna måste ha en order */
+  minHits: number
+  /** …och minst den här andelen av veckodagarna sedan paret dök upp första gången */
+  minShare: number
+  /** Ett nytt mönster räcker också: minst `recentMinHits` av de senaste `recentWeeks` veckodagarna */
+  recentWeeks: number
+  recentMinHits: number
+}
+
+export const EXPECT_DEFAULTS: ExpectOptions = { weeks: 12, minHits: 3, minShare: 0.5, recentWeeks: 6, recentMinHits: 3 }
+
+export interface Expectation {
+  locationId: string
+  vendor: string
+  /** Antal av de jämförbara veckodagarna med en order eller ett "ingen beställning" */
+  hits: number
+  /** Antal jämförbara veckodagar (samma veckodag, sedan paret syntes första gången) */
+  observed: number
+  /** Medianen av första ordertiden de dagarna */
+  usualTime: string | null
+  /** Senaste dagen med aktivitet för paret */
+  lastDay: string | null
+  /** 'auto' = räknat ur historiken (vid behov), 'fixed' = fast veckodag enligt inställningen */
+  source: 'auto' | 'fixed'
+}
+
+/** Siffrorna för ett par (butik × leverantör) en viss dag, oavsett om det väntas eller inte */
+export interface PairStat extends Expectation {
+  expected: boolean
+}
+
+const pairKey = (locationId: string, vendor: string) => `${locationId}|${vendor}`
+
+/**
+ * Leverantörer som en butik "brukar" beställa från den här veckodagen. Bara dagar före
+ * `day` räknas. Andelen räknas mot veckodagarna sedan paret syntes första gången i fönstret,
+ * så en ny leverantör kan väntas efter `minHits` veckor i stället för först efter halva fönstret.
+ * Ett nyare mönster (t.ex. 3 av de senaste 6) räcker också, så att en ändrad vana inte späds ut
+ * av äldre veckor.
+ */
+export function expectedVendors(activity: ActivityRow[], day: string, opts: ExpectOptions = EXPECT_DEFAULTS): Expectation[] {
+  return pairStats(activity, day, opts)
+    .filter(p => p.expected)
+    .map(({ expected: _expected, ...e }) => e)
+}
+
+const byUsualTime = (a: Expectation, b: Expectation) =>
+  a.locationId.localeCompare(b.locationId) || (a.usualTime ?? '99').localeCompare(b.usualTime ?? '99') || a.vendor.localeCompare(b.vendor, 'sv')
+
+/** Samma räkning som `expectedVendors`, men för alla par med aktivitet i fönstret. */
+export function pairStats(activity: ActivityRow[], day: string, opts: ExpectOptions = EXPECT_DEFAULTS): PairStat[] {
+  const from = addDays(day, -opts.weeks * 7)
+  const weekday = weekdayOf(day)
+  const byPair = new Map<string, ActivityRow[]>()
+  for (const row of activity) {
+    if (!row.vendor || row.day >= day || row.day < from) continue
+    const key = pairKey(row.location_id, row.vendor)
+    const list = byPair.get(key) ?? []
+    list.push(row)
+    byPair.set(key, list)
+  }
+
+  const result: PairStat[] = []
+  for (const rows of byPair.values()) {
+    const firstDay = rows.reduce((min, r) => (r.day < min ? r.day : min), rows[0].day)
+    const lastDay = rows.reduce((max, r) => (r.day > max ? r.day : max), rows[0].day)
+    const hitDays = new Set(rows.filter(r => weekdayOf(r.day) === weekday).map(r => r.day))
+
+    const count = (weeks: number) => {
+      let observed = 0
+      let hits = 0
+      for (let k = 1; k <= weeks; k++) {
+        const d = addDays(day, -7 * k)
+        if (d < firstDay) break
+        observed++
+        if (hitDays.has(d)) hits++
+      }
+      return { observed, hits }
+    }
+    const long = count(opts.weeks)
+    const recent = count(opts.recentWeeks)
+    const longOk = long.observed > 0 && long.hits >= opts.minHits && long.hits / long.observed >= opts.minShare
+    const recentOk = recent.hits >= opts.recentMinHits
+    // Visa siffrorna för regeln som slog till (helst den längre)
+    const { hits, observed } = longOk || !recentOk ? long : recent
+
+    const times = rows
+      .filter(r => r.kind === 'order' && r.first_time && hitDays.has(r.day))
+      .map(r => r.first_time as string)
+      .sort()
+    result.push({
+      locationId: rows[0].location_id,
+      vendor: rows[0].vendor,
+      hits,
+      observed,
+      usualTime: times.length ? times[Math.floor((times.length - 1) / 2)] : null,
+      lastDay,
+      source: 'auto',
+      expected: longOk || recentOk,
+    })
+  }
+  return result.sort(byUsualTime)
+}
+
+// ── Inställt per butik × leverantör (fas 2) ─────────────────────────────────
+
+export type ExpectMode = 'auto' | 'fixed' | 'off'
+
+export interface ExpectationConfig {
+  locationId: string
+  vendor: string
+  /** auto = vid behov (ur historiken), fixed = fasta veckodagar, off = väntas aldrig */
+  mode: ExpectMode
+  /** 0 = söndag … 6 = lördag */
+  weekdays: number[]
+  responsibleId: string | null
+  reserveId: string | null
+}
+
+/**
+ * Dagens förväntade leverantörer med inställningarna: fasta dagar gäller oavsett historik,
+ * "aldrig" stänger av, och par utan inställning (eller "vid behov") räknas ur historiken.
+ */
+export function resolveExpectations(
+  activity: ActivityRow[], day: string, configs: ExpectationConfig[], opts: ExpectOptions = EXPECT_DEFAULTS,
+): Expectation[] {
+  const stats = pairStats(activity, day, opts)
+  const statByPair = new Map(stats.map(s => [pairKey(s.locationId, s.vendor), s]))
+  const configByPair = new Map(configs.map(c => [pairKey(c.locationId, c.vendor), c]))
+  const weekday = weekdayOf(day)
+  const result: Expectation[] = []
+
+  for (const { expected, ...s } of stats) {
+    const c = configByPair.get(pairKey(s.locationId, s.vendor))
+    if (expected && (!c || c.mode === 'auto')) result.push(s)
+  }
+  for (const c of configs) {
+    if (c.mode !== 'fixed' || !c.weekdays.includes(weekday)) continue
+    const s = statByPair.get(pairKey(c.locationId, c.vendor))
+    result.push({
+      locationId: c.locationId,
+      vendor: c.vendor,
+      hits: s?.hits ?? 0,
+      observed: s?.observed ?? 0,
+      usualTime: s?.usualTime ?? null,
+      lastDay: s?.lastDay ?? null,
+      source: 'fixed',
+    })
+  }
+  return result.sort(byUsualTime)
+}
+
+export interface WeekdayStat {
+  weekday: number
+  hits: number
+  observed: number
+  expected: boolean
+}
+
+/**
+ * Veckodagsprofil per par för "vid behov": för var och en av de kommande sju dagarna räknas
+ * samma regel som på tavlan, med all historik fram till och med `today`. Nyckel 'locationId|vendor'.
+ */
+export function weekdayStats(activity: ActivityRow[], today: string, opts: ExpectOptions = EXPECT_DEFAULTS): Map<string, WeekdayStat[]> {
+  const out = new Map<string, WeekdayStat[]>()
+  for (let k = 1; k <= 7; k++) {
+    const day = addDays(today, k)
+    for (const s of pairStats(activity, day, opts)) {
+      const key = pairKey(s.locationId, s.vendor)
+      const list = out.get(key) ?? []
+      list.push({ weekday: weekdayOf(day), hits: s.hits, observed: s.observed, expected: s.expected })
+      out.set(key, list)
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => MONDAY_FIRST.indexOf(a.weekday) - MONDAY_FIRST.indexOf(b.weekday))
+  return out
+}
+
+/** Veckodagarna i svensk ordning (måndag först) */
+export const MONDAY_FIRST = [1, 2, 3, 4, 5, 6, 0]
+export const WEEKDAY_SHORT = ['sön', 'mån', 'tis', 'ons', 'tor', 'fre', 'lör']
+
+/** "mån, tor" — "mån–fre" för en hel arbetsvecka, "alla dagar" för hela veckan */
+export function formatWeekdays(days: number[]): string {
+  const set = new Set(days)
+  if (set.size === 7) return 'alla dagar'
+  if (set.size === 5 && [1, 2, 3, 4, 5].every(d => set.has(d))) return 'mån–fre'
+  return MONDAY_FIRST.filter(d => set.has(d)).map(d => WEEKDAY_SHORT[d]).join(', ')
+}
+
+// ── Dubbletter ───────────────────────────────────────────────────────────────
+
+export interface DuplicateGroup {
+  /** Nyckeln som sparas vid "Behåll båda" */
+  key: string
+  locationId: string
+  vendor: string
+  day: string
+  /** Äldst först — den första behålls vid "Ta bort" och "Slå ihop" */
+  orderIds: string[]
+  /** Antal rader till leverantören per order */
+  rows: Record<string, number>
+  /** Antal produkter som finns i minst två av ordrarna */
+  shared: number
+  /** Alla ordrar har exakt samma produkter och antal till leverantören */
+  identical: boolean
+}
+
+export const duplicateKey = (vendor: string, orderIds: string[]): string =>
+  `${vendor}|${[...orderIds].sort().join(',')}`
+
+const isOpenOrder = (o: OrderWithDetails) => o.status === 'pending' && !o.deleted_at && !o.no_order_vendor
+
+/** Rader till leverantören som räknas: inte strukna. Produkt → summerat antal. */
+function vendorLines(order: OrderWithDetails, vendor: string): Map<string, number> {
+  const lines = new Map<string, number>()
+  for (const item of order.items) {
+    if (item.notify_excluded || effectiveVendor(item) !== vendor) continue
+    lines.set(item.product_id, (lines.get(item.product_id) ?? 0) + item.quantity)
+  }
+  return lines
+}
+
+const sameLines = (a: Map<string, number>, b: Map<string, number>) =>
+  a.size === b.size && [...a].every(([pid, qty]) => b.get(pid) === qty)
+
+/**
+ * Samma butik + samma leverantör + samma dag, minst två öppna ordrar och minst en gemensam
+ * produkt. Ordrar till olika leverantörer flaggas aldrig. Ordrar som delar produkter
+ * kedjas ihop (A~B och B~C blir en grupp); en order utan gemensam produkt hålls utanför.
+ */
+export function findDuplicates(orders: OrderWithDetails[], dismissed: ReadonlySet<string> = new Set()): DuplicateGroup[] {
+  const buckets = new Map<string, { order: OrderWithDetails; lines: Map<string, number> }[]>()
+  for (const order of orders) {
+    if (!isOpenOrder(order)) continue
+    const done = new Set(order.done_vendors ?? [])
+    const day = stockholmDay(order.created_at)
+    const vendors = new Set(order.items.map(effectiveVendor).filter((v): v is string => !!v && !done.has(v)))
+    for (const vendor of vendors) {
+      const lines = vendorLines(order, vendor)
+      if (lines.size === 0) continue
+      const key = `${order.location_id}|${vendor}|${day}`
+      const list = buckets.get(key) ?? []
+      list.push({ order, lines })
+      buckets.set(key, list)
+    }
+  }
+
+  const groups: DuplicateGroup[] = []
+  for (const [bucketKey, entries] of buckets) {
+    if (entries.length < 2) continue
+    const [locationId, vendor, day] = bucketKey.split('|')
+    entries.sort((a, b) => a.order.created_at.localeCompare(b.order.created_at))
+
+    // Union-find över ordrar som delar minst en produkt
+    const parent = entries.map((_, i) => i)
+    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+    const owners = new Map<string, number[]>()
+    entries.forEach((e, i) => {
+      for (const pid of e.lines.keys()) owners.set(pid, [...(owners.get(pid) ?? []), i])
+    })
+    for (const idx of owners.values()) {
+      for (const i of idx.slice(1)) parent[find(i)] = find(idx[0])
+    }
+
+    const components = new Map<number, number[]>()
+    entries.forEach((_, i) => components.set(find(i), [...(components.get(find(i)) ?? []), i]))
+    for (const members of components.values()) {
+      if (members.length < 2) continue
+      const group = members.map(i => entries[i])
+      const orderIds = group.map(g => g.order.id)
+      const key = duplicateKey(vendor, orderIds)
+      if (dismissed.has(key)) continue
+      const shared = [...owners].filter(([, idx]) => idx.filter(i => members.includes(i)).length >= 2).length
+      groups.push({
+        key,
+        locationId,
+        vendor,
+        day,
+        orderIds,
+        rows: Object.fromEntries(group.map(g => [g.order.id, g.lines.size])),
+        shared,
+        identical: group.every(g => sameLines(g.lines, group[0].lines)),
+      })
+    }
+  }
+  return groups
+}
+
+export interface NewOrderItem {
+  order_id: string
+  product_id: string
+  quantity: number
+  vendor_override: string | null
+  unit_override: string | null
+  notify_excluded: boolean
+}
+
+export interface DuplicatePlan {
+  keepId: string
+  quantityUpdates: { id: string; quantity: number }[]
+  inserts: NewOrderItem[]
+  /** Leverantörens rader i en senare order som också har rader till andra leverantörer */
+  deleteItemIds: string[]
+  /** Senare ordrar som bara har rader till leverantören — mjuk borttagning, går att återställa */
+  softDeleteOrderIds: string[]
+  /** Produkter som bara finns i de senare ordrarna (försvinner vid "Ta bort") */
+  onlyInLater: number
+}
+
+function laterOrders(group: DuplicateGroup, orders: OrderWithDetails[]) {
+  const byId = new Map(orders.map(o => [o.id, o]))
+  const keep = byId.get(group.orderIds[0])
+  if (!keep) throw new Error('Ordern som ska behållas finns inte längre')
+  const later = group.orderIds.slice(1).map(id => {
+    const o = byId.get(id)
+    if (!o) throw new Error('En av ordrarna finns inte längre')
+    return o
+  })
+  return { keep, later }
+}
+
+/** Den senare ordern tas bort helt om den bara gäller leverantören, annars bara dess rader dit. */
+function removalSteps(later: OrderWithDetails[], vendor: string) {
+  const deleteItemIds: string[] = []
+  const softDeleteOrderIds: string[] = []
+  for (const o of later) {
+    if (o.items.every(i => effectiveVendor(i) === vendor)) softDeleteOrderIds.push(o.id)
+    else deleteItemIds.push(...o.items.filter(i => effectiveVendor(i) === vendor).map(i => i.id))
+  }
+  return { deleteItemIds, softDeleteOrderIds }
+}
+
+/** "Ta bort <tid>": behåll den äldsta ordern, ta bort leverantörens del av de senare. */
+export function planDuplicateRemove(group: DuplicateGroup, orders: OrderWithDetails[]): DuplicatePlan {
+  const { keep, later } = laterOrders(group, orders)
+  const kept = vendorLines(keep, group.vendor)
+  const onlyInLater = new Set<string>()
+  for (const o of later) for (const pid of vendorLines(o, group.vendor).keys()) if (!kept.has(pid)) onlyInLater.add(pid)
+  return {
+    keepId: keep.id,
+    quantityUpdates: [],
+    inserts: [],
+    ...removalSteps(later, group.vendor),
+    onlyInLater: onlyInLater.size,
+  }
+}
+
+/**
+ * "Slå ihop": allt hamnar i den äldsta ordern. En produkt som finns i flera ordrar får det
+ * största antalet (en dubblett är samma behov inskrivet två gånger, inte dubbelt behov).
+ * Produkter som bara finns i en senare order flyttas över.
+ */
+export function planDuplicateMerge(group: DuplicateGroup, orders: OrderWithDetails[]): DuplicatePlan {
+  const { keep, later } = laterOrders(group, orders)
+  const keepItems = new Map<string, { id: string; quantity: number }>()
+  for (const item of keep.items) {
+    if (item.notify_excluded || effectiveVendor(item) !== group.vendor || keepItems.has(item.product_id)) continue
+    keepItems.set(item.product_id, { id: item.id, quantity: item.quantity })
+  }
+  const updates = new Map<string, number>()   // item-id → nytt antal
+  const inserts = new Map<string, NewOrderItem>() // produkt → ny rad
+  const onlyInLater = new Set<string>()
+
+  for (const o of later) {
+    for (const item of o.items) {
+      if (item.notify_excluded || effectiveVendor(item) !== group.vendor) continue
+      const existing = keepItems.get(item.product_id)
+      if (existing) {
+        const best = Math.max(updates.get(existing.id) ?? existing.quantity, item.quantity)
+        if (best !== existing.quantity) updates.set(existing.id, best)
+        continue
+      }
+      onlyInLater.add(item.product_id)
+      const pending = inserts.get(item.product_id)
+      if (pending) pending.quantity = Math.max(pending.quantity, item.quantity)
+      else inserts.set(item.product_id, {
+        order_id: keep.id,
+        product_id: item.product_id,
+        quantity: item.quantity,
+        // Behåll leverantören explicit om raden var flyttad i den senare ordern
+        vendor_override: item.vendor_override ?? null,
+        unit_override: item.unit_override ?? null,
+        notify_excluded: false,
+      })
+    }
+  }
+
+  return {
+    keepId: keep.id,
+    quantityUpdates: [...updates].map(([id, quantity]) => ({ id, quantity })),
+    inserts: [...inserts.values()],
+    ...removalSteps(later, group.vendor),
+    onlyInLater: onlyInLater.size,
+  }
+}
+
+// ── Vem som beställer i dag ──────────────────────────────────────────────────
+
+export interface ShiftInfo { name: string; start: string; end: string }
+
+export interface OrdererInput {
+  /** Inställd ansvarig. Annars används den som oftast beställer. */
+  responsible?: string | null
+  /** Inställd reserv. Annars används nästa i `regulars` (bara när ingen ansvarig är inställd). */
+  reserve?: string | null
+  /** De som brukar beställa, flest ordrar först */
+  regulars: string[]
+  /** Schemat för butiken i dag; null = butiken finns inte i schemat */
+  shifts: ShiftInfo[] | null
+}
+
+export interface OrdererPick {
+  name: string | null
+  start: string | null
+  end: string | null
+  /** Någon annan än den ordinarie beställer i dag */
+  reserve: boolean
+  /** Den ordinarie (ansvarig eller den som oftast beställer) */
+  regular: string | null
+  /** Den ordinarie jobbar inte i dag enligt schemat */
+  regularOff: boolean
+  source: 'responsible' | 'regular' | 'reserve' | 'schedule' | 'none'
+}
+
+export const normalizeName = (s: string): string =>
+  s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim().replace(/\s+/g, ' ')
+
+/** Samma person om hela namnet eller förnamnet stämmer ("Bao" = "Bao Nguyen"). */
+export function sameName(a: string, b: string): boolean {
+  const x = normalizeName(a)
+  const y = normalizeName(b)
+  if (!x || !y) return false
+  return x === y || x.split(' ')[0] === y.split(' ')[0]
+}
+
+const shiftMinutes = (s: ShiftInfo) => toMinutes(s.end) - toMinutes(s.start)
+
+/**
+ * Ordinarie (ansvarig, annars den som oftast beställer) om hen jobbar i dag. Annars reserven
+ * (inställd, annars nästa som brukar beställa) som jobbar. Annars den som har längst pass på
+ * butiken i dag.
+ */
+export function pickOrderer({ responsible, reserve, regulars, shifts }: OrdererInput): OrdererPick {
+  const regular = responsible || regulars[0] || null
+  const regularSource = responsible ? 'responsible' : 'regular'
+
+  if (shifts === null) {
+    return { name: regular, start: null, end: null, reserve: false, regular, regularOff: false, source: regular ? regularSource : 'none' }
+  }
+
+  const onShift = (name: string | null | undefined) => (name ? shifts.find(s => sameName(s.name, name)) : undefined)
+  const pick = (shift: ShiftInfo, name: string, source: OrdererPick['source'], isReserve: boolean): OrdererPick => ({
+    name, start: shift.start, end: shift.end, reserve: isReserve, regular, regularOff: isReserve && !!regular, source,
+  })
+
+  const regularShift = onShift(regular)
+  if (regular && regularShift) return pick(regularShift, regular, regularSource, false)
+
+  // Inställd reserv först; utan inställd ansvarig även de andra som brukar beställa
+  const backups = [reserve, ...(responsible ? [] : regulars.slice(1))]
+    .filter((n): n is string => !!n && !(regular && sameName(n, regular)))
+  for (const name of backups) {
+    const s = onShift(name)
+    if (s) return pick(s, name, 'reserve', true)
+  }
+
+  const longest = [...shifts].sort((a, b) =>
+    shiftMinutes(b) - shiftMinutes(a) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name, 'sv'))[0]
+  if (longest) return pick(longest, longest.name, 'schedule', !!regular)
+
+  return { name: null, start: null, end: null, reserve: false, regular, regularOff: !!regular, source: 'none' }
+}
+
+export interface ResponsibleIds { responsibleId: string | null; reserveId: string | null }
+
+/**
+ * Ansvarig och reserv för en butik och leverantör: leverantörens egna inställning vinner,
+ * annars butikens. Samma person blir aldrig både ansvarig och reserv.
+ */
+export function responsibleFor(
+  location: ResponsibleIds | null | undefined,
+  vendor: ResponsibleIds | null | undefined,
+  nameOf: (employeeId: string) => string | null | undefined,
+): { responsible: string | null; reserve: string | null } {
+  const responsibleId = vendor?.responsibleId ?? location?.responsibleId ?? null
+  const reserveId = vendor?.reserveId ?? location?.reserveId ?? null
+  const responsible = responsibleId ? nameOf(responsibleId) ?? null : null
+  const reserve = reserveId && reserveId !== responsibleId ? nameOf(reserveId) ?? null : null
+  return { responsible, reserve }
+}
+
+export type SchemaMode = 'auto' | 'manual' | 'none'
+
+/** Schema-restaurangen för en butik med inställningen: auto = på namn, manual = vald, none = ingen. */
+export function resolveRestaurant<T extends { id: string; name: string }>(
+  locationName: string, restaurants: T[], mode: SchemaMode = 'auto', restaurantId: string | null = null,
+): T | null {
+  if (mode === 'none') return null
+  if (mode === 'manual') return restaurants.find(r => r.id === restaurantId) ?? null
+  return matchRestaurant(locationName, restaurants)
+}
+
+/** Schema-restaurang för en butik: samma namn, annars ett unikt namn som ingår som ord ("Izakai Lund" ↔ "LUND"). */
+export function matchRestaurant<T extends { name: string }>(locationName: string, restaurants: T[]): T | null {
+  const loc = normalizeName(locationName)
+  const exact = restaurants.find(r => normalizeName(r.name) === loc)
+  if (exact) return exact
+  const words = new Set(loc.split(' '))
+  const partial = restaurants.filter(r => {
+    const name = normalizeName(r.name)
+    return name.split(' ').every(w => words.has(w)) || loc.split(' ').every(w => name.split(' ').includes(w))
+  })
+  return partial.length === 1 ? partial[0] : null
+}
+
+// ── Kolumnerna på tavlan ─────────────────────────────────────────────────────
+
+export type VendorState = 'ordered' | 'waiting' | 'no_order'
+
+export interface VendorStatus {
+  vendor: string
+  state: VendorState
+  expectation: Expectation | null
+  /** Dagens ordrar med rader till leverantören */
+  orderIds: string[]
+  /** Dagens "ingen beställning"-besked, om det finns */
+  noOrder: OrderWithDetails | null
+}
+
+export type ColumnBucket = 'attention' | 'open' | 'done' | 'empty'
+
+export interface ColumnState {
+  locationId: string
+  vendors: VendorStatus[]
+  handled: number
+  total: number
+  duplicates: DuplicateGroup[]
+  /** Öppna ordrar som inte ligger i en dubblettruta */
+  open: OrderWithDetails[]
+  waiting: VendorStatus[]
+  /** Klara/stoppade ordrar i det hämtade intervallet */
+  history: OrderWithDetails[]
+  bucket: ColumnBucket
+}
+
+const STATE_RANK: Record<VendorState, number> = { ordered: 0, no_order: 1, waiting: 2 }
+
+export interface BuildColumnsInput {
+  locationIds: string[]
+  orders: OrderWithDetails[]
+  expectations: Expectation[]
+  /** 'locationId|vendor' som dolts i dag ("Dölj i dag") */
+  hiddenGaps: ReadonlySet<string>
+  duplicates: DuplicateGroup[]
+  today: string
+}
+
+export function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today }: BuildColumnsInput): Map<string, ColumnState> {
+  const columns = new Map<string, ColumnState>()
+  const inDuplicate = new Set(duplicates.flatMap(d => d.orderIds))
+
+  for (const locationId of locationIds) {
+    const locOrders = orders.filter(o => o.location_id === locationId && !o.deleted_at)
+    const todays = locOrders.filter(o => stockholmDay(o.created_at) === today)
+    const statuses = new Map<string, VendorStatus>()
+    const status = (vendor: string) => {
+      let s = statuses.get(vendor)
+      if (!s) {
+        s = { vendor, state: 'waiting', expectation: null, orderIds: [], noOrder: null }
+        statuses.set(vendor, s)
+      }
+      return s
+    }
+
+    for (const e of expectations) {
+      if (e.locationId === locationId && !hiddenGaps.has(pairKey(locationId, e.vendor))) status(e.vendor).expectation = e
+    }
+    for (const o of todays) {
+      if (o.no_order_vendor) {
+        const s = status(o.no_order_vendor)
+        s.noOrder = o
+        if (s.state !== 'ordered') s.state = 'no_order'
+        continue
+      }
+      const vendors = new Set(o.items.map(effectiveVendor).filter((v): v is string => !!v))
+      for (const v of vendors) {
+        const s = status(v)
+        // En stoppad order räknas som "ingen beställning" — backoffice har tagit ställning
+        if (o.status === 'stopped') {
+          if (s.state === 'waiting') s.state = 'no_order'
+        } else {
+          s.state = 'ordered'
+          s.orderIds.push(o.id)
+        }
+      }
+    }
+
+    const vendors = [...statuses.values()].sort((a, b) =>
+      STATE_RANK[a.state] - STATE_RANK[b.state]
+      || (a.expectation?.usualTime ?? '99').localeCompare(b.expectation?.usualTime ?? '99')
+      || a.vendor.localeCompare(b.vendor, 'sv'))
+    const waiting = vendors.filter(v => v.state === 'waiting')
+    const colDuplicates = duplicates.filter(d => d.locationId === locationId)
+    const open = locOrders
+      .filter(o => o.status === 'pending' && !inDuplicate.has(o.id))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    const history = locOrders
+      .filter(o => o.status !== 'pending')
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+
+    const bucket: ColumnBucket = colDuplicates.length > 0 || waiting.length > 0 ? 'attention'
+      : open.length > 0 ? 'open'
+      : todays.length > 0 ? 'done'
+      : 'empty'
+
+    columns.set(locationId, {
+      locationId,
+      vendors,
+      handled: vendors.length - waiting.length,
+      total: vendors.length,
+      duplicates: colDuplicates,
+      open,
+      waiting,
+      history,
+      bucket,
+    })
+  }
+  return columns
+}
+
+const BUCKET_RANK: Record<ColumnBucket, number> = { attention: 0, open: 1, done: 2, empty: 3 }
+
+/**
+ * Dubblett eller saknas först, sedan öppna ordrar, sedan klara. Inom varje grupp gäller
+ * den manuella ordningen (dra i kolumnerna). Butiker utan något i dag hamnar i `empty`.
+ */
+export function sortColumns<T extends { id: string }>(locations: T[], columns: Map<string, ColumnState>): { active: T[]; empty: T[] } {
+  const rank = (l: T) => BUCKET_RANK[columns.get(l.id)?.bucket ?? 'empty']
+  const sorted = locations
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
+    .map(x => x.l)
+  return {
+    active: sorted.filter(l => rank(l) < BUCKET_RANK.empty),
+    empty: sorted.filter(l => rank(l) === BUCKET_RANK.empty),
+  }
+}
+
+// ── Tider ────────────────────────────────────────────────────────────────────
+
+export interface FlowTimes { remind: string; check: string; send: string }
+
+export interface FlowSettings {
+  weekday: FlowTimes
+  weekend: FlowTimes
+  boardOverview: boolean
+  remindersEnabled: boolean
+  autoSend: boolean
+  dryRun: boolean
+  /** SMS via 46elks när push saknas eller inte öppnats inom SMS_AFTER_MINUTES */
+  smsFallback: boolean
+}
+
+export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
+  weekday: { remind: '10:00', check: '13:00', send: '20:30' },
+  weekend: { remind: '10:00', check: '11:30', send: '13:00' },
+  boardOverview: true,
+  remindersEnabled: false,
+  autoSend: false,
+  dryRun: true,
+  smsFallback: false,
+}
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+/** Felmeddelande på svenska, eller null om tiderna är giltiga. */
+export function validateTimes(t: FlowTimes): string | null {
+  if (![t.remind, t.check, t.send].every(x => TIME_RE.test(x))) return 'Ange tiderna som TT:MM.'
+  if (!(t.remind < t.check && t.check < t.send)) return 'Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.'
+  return null
+}
+
+export const timesFor = (settings: FlowSettings, day: string): FlowTimes =>
+  isWeekend(day) ? settings.weekend : settings.weekday
+
+export type StepKey = 'remind' | 'check' | 'send'
+
+export interface FlowStep {
+  key: StepKey
+  time: string
+  /** Steget är påslaget (påminnelser resp. automatiskt utskick) */
+  enabled: boolean
+  /** done = har körts i dag, passed = tiden har passerat utan körning, next = nästa steg */
+  state: 'done' | 'passed' | 'next' | 'later'
+  minutesLeft: number | null
+}
+
+export function flowSteps(settings: FlowSettings, now: Date, doneKeys: ReadonlySet<StepKey> = new Set()): FlowStep[] {
+  const times = timesFor(settings, stockholmDay(now))
+  const nowMin = toMinutes(stockholmClock(now))
+  let nextFound = false
+  return (['remind', 'check', 'send'] as const).map(key => {
+    const time = times[key]
+    const enabled = key === 'send' ? settings.autoSend : settings.remindersEnabled
+    const left = toMinutes(time) - nowMin
+    let state: FlowStep['state']
+    if (doneKeys.has(key)) state = 'done'
+    else if (left <= 0) state = 'passed'
+    else if (!nextFound) { state = 'next'; nextFound = true }
+    else state = 'later'
+    return { key, time, enabled, state, minutesLeft: left > 0 ? left : null }
+  })
+}
+
+// ── Leverantörsvyn ───────────────────────────────────────────────────────────
+
+export interface VendorLine {
+  product: string
+  unit: string
+  total: number
+  stores: { name: string; quantity: number }[]
+}
+
+/** Alla butikers rader till en leverantör sammanställda per artikel och enhet, störst först. */
+export function aggregateVendorLines(locations: LocationItems): VendorLine[] {
+  const lines = new Map<string, VendorLine>()
+  for (const [store, items] of locations) {
+    for (const item of items) {
+      const key = `${item.product}|${item.unit}`
+      const line = lines.get(key) ?? { product: item.product, unit: item.unit, total: 0, stores: [] }
+      line.total += item.quantity
+      const existing = line.stores.find(s => s.name === store)
+      if (existing) existing.quantity += item.quantity
+      else line.stores.push({ name: store, quantity: item.quantity })
+      lines.set(key, line)
+    }
+  }
+  return [...lines.values()].sort((a, b) => b.total - a.total || a.product.localeCompare(b.product, 'sv'))
+}
+
+// ── Påminnelser (fas 3) ──────────────────────────────────────────────────────
+// Används både av appen och av servern (api/_lib/orderFlowRoutes.js via den genererade
+// api/_lib/orderFlow.gen.js, se scripts/gen-server-lib.mjs).
+
+/** Ett steg körs från sin tid och så här många minuter framåt, så att ett missat anrop tas igen. */
+export const STEP_GRACE_MINUTES = 30
+/** SMS skickas om pushen inte har öppnats inom så här många minuter. */
+export const SMS_AFTER_MINUTES = 30
+/**
+ * SMS-reserv via 46elks. Av tills vidare (Tony 2026-12-14: 46elks används inte än). Av = inga
+ * SMS från servern alls, och Settings visar varken SMS-reglaget eller telefonfältet.
+ * Påminnelserna går då bara som push; den som saknar push syns i Logg som "Ingen push".
+ */
+export const SMS_FALLBACK_AVAILABLE = false
+
+export type ReminderStep = 'remind' | 'check'
+export type ReminderKind = ReminderStep | 'manual'
+export type ReminderRole = 'orderer' | 'responsible' | 'reserve'
+
+export interface DueReminder {
+  /** Steget som ska köras nu */
+  run: ReminderStep | null
+  /** Tidigare steg som hann passera samtidigt; de markeras som överhoppade */
+  skip: ReminderStep[]
+}
+
+/**
+ * Vilket påminnelsesteg som ska köras nu. Ett steg körs högst en gång per dag (`handled`), från
+ * sin tid och STEP_GRACE_MINUTES framåt. Ändrades tiderna i dag efter att stegets tid passerat
+ * väntar steget till i morgon. Hinner båda stegen bli aktuella körs bara kontrollen, som
+ * påminner samma personer och fler.
+ */
+export function dueReminderStep(
+  settings: FlowSettings, now: Date, handled: ReadonlySet<StepKey>, timesChangedAt: Date | string | null = null,
+): DueReminder {
+  if (!settings.remindersEnabled) return { run: null, skip: [] }
+  const today = stockholmDay(now)
+  const nowMin = toMinutes(stockholmClock(now))
+  const times = timesFor(settings, today)
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1
+
+  const due = (['remind', 'check'] as const).filter(key => {
+    const t = toMinutes(times[key])
+    return !handled.has(key) && t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t
+  })
+  if (!due.length) return { run: null, skip: [] }
+  return { run: due[due.length - 1], skip: due.slice(0, -1) }
+}
+
+export interface ReminderPeople {
+  /** Den som beställer i dag enligt pickOrderer */
+  orderer: string | null
+  /** Inställd ansvarig och reserv (responsibleFor) */
+  responsible: string | null
+  reserve: string | null
+  /** De som brukar beställa, flest ordrar först */
+  regulars: string[]
+}
+
+export interface ReminderRecipient { name: string; role: ReminderRole }
+
+/**
+ * Vem som får en påminnelse. Vid påminnelsetiden (och "Påminn nu") den som beställer i dag.
+ * Vid kontrollen ansvarig och reserv (utan inställning: de två som oftast beställer) och
+ * dessutom dagens beställare, om det är någon annan.
+ */
+export function reminderRecipients(kind: ReminderKind, p: ReminderPeople): ReminderRecipient[] {
+  if (kind !== 'check') {
+    const name = p.orderer || p.responsible || p.regulars[0] || null
+    return name ? [{ name, role: 'orderer' }] : []
+  }
+  const responsible = p.responsible || p.regulars[0] || null
+  const reserve = p.reserve || (p.responsible ? null : p.regulars.find(n => !responsible || !sameName(n, responsible)) ?? null)
+  const list: ReminderRecipient[] = []
+  const add = (name: string | null, role: ReminderRole) => {
+    if (name && !list.some(r => sameName(r.name, name))) list.push({ name, role })
+  }
+  add(responsible, 'responsible')
+  add(reserve, 'reserve')
+  add(p.orderer, 'orderer')
+  return list
+}
+
+export interface ReminderNotice {
+  locationId: string
+  recipient: string
+  /** En rad per leverantör: mottagarens roll kan skilja (egen ansvarig per leverantör) */
+  items: { vendor: string; role: ReminderRole }[]
+}
+
+/**
+ * En notis per mottagare och butik, med alla leverantörer som väntar där. `peopleFor` ger
+ * personerna för ett par (butikens och leverantörens inställningar, schemat).
+ */
+export function planReminderNotices(
+  kind: ReminderKind,
+  waiting: { locationId: string; vendor: string }[],
+  peopleFor: (locationId: string, vendor: string) => ReminderPeople,
+): ReminderNotice[] {
+  const notices: ReminderNotice[] = []
+  for (const { locationId, vendor } of waiting) {
+    for (const r of reminderRecipients(kind, peopleFor(locationId, vendor))) {
+      let n = notices.find(x => x.locationId === locationId && normalizeName(x.recipient) === normalizeName(r.name))
+      if (!n) {
+        n = { locationId, recipient: r.name, items: [] }
+        notices.push(n)
+      }
+      if (!n.items.some(i => i.vendor === vendor)) n.items.push({ vendor, role: r.role })
+    }
+  }
+  for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, 'sv'))
+  return notices
+}
+
+/** "Kho", "Kho och Tingstad", "Kho, Tingstad och FDC" */
+export function joinSwedish(list: string[]): string {
+  if (list.length <= 1) return list[0] ?? ''
+  return `${list.slice(0, -1).join(', ')} och ${list[list.length - 1]}`
+}
+
+const firstNameOf = (name: string) => name.trim().split(/\s+/)[0]
+
+/** Rubrik och text i pushen. SMS:et får samma text med hälsning och länk. */
+export function reminderMessage(kind: ReminderKind, locationName: string, vendors: string[]): { title: string; body: string } {
+  const list = joinSwedish(vendors)
+  if (kind === 'check') {
+    return {
+      title: `Saknas fortfarande · ${locationName}`,
+      body: `Beställningen till ${list} saknas fortfarande i dag. Beställ, eller tryck "Ingen beställning" om ni inte behöver något.`,
+    }
+  }
+  return {
+    title: `Dags att beställa · ${locationName}`,
+    body: `Beställningen till ${list} saknas i dag. Tryck för att öppna förslaget.`,
+  }
+}
+
+export function reminderSms(kind: ReminderKind, locationName: string, vendors: string[], recipient: string | null, url: string): string {
+  const hello = recipient ? `Hej ${firstNameOf(recipient)}! ` : 'Hej! '
+  const list = joinSwedish(vendors)
+  const what = kind === 'check'
+    ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.`
+    : `Beställningen till ${list} för ${locationName} saknas i dag.`
+  return `${hello}${what} Beställ här: ${url}`
+}
+
+export interface ReminderLinkParams {
+  vendors: string[]
+  employeeId: string | null
+  token: string | null
+}
+
+/** Länken i påminnelsen: butikens beställningssida med leverantörerna, personen och notisens token. */
+export function reminderPath(locationName: string, { vendors, employeeId, token }: ReminderLinkParams): string {
+  const q = new URLSearchParams()
+  if (vendors.length) q.set('leverantor', vendors.join(','))
+  if (employeeId) q.set('anstalld', employeeId)
+  if (token) q.set('paminn', token)
+  const qs = q.toString()
+  return `/order/${toSlug(locationName)}${qs ? `?${qs}` : ''}`
+}
+
+export function parseReminderParams(search: string): ReminderLinkParams {
+  const q = new URLSearchParams(search)
+  const vendors = (q.get('leverantor') ?? '').split(',').map(v => v.trim()).filter(Boolean)
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const employeeId = q.get('anstalld')
+  const token = q.get('paminn')
+  return {
+    vendors,
+    employeeId: employeeId && uuid.test(employeeId) ? employeeId : null,
+    token: token && uuid.test(token) ? token : null,
+  }
+}
+
+/** Mobilnummer som +46…; svenska nummer får landskod. null om det inte ser ut som ett nummer. */
+export function toE164(phone: string | null | undefined): string | null {
+  if (!phone) return null
+  const raw = phone.trim().replace(/[\s\-().]/g, '')
+  let digits: string
+  if (raw.startsWith('+')) digits = raw.slice(1)
+  else if (raw.startsWith('00')) digits = raw.slice(2)
+  else if (raw.startsWith('0')) digits = `46${raw.slice(1)}`
+  else if (raw.startsWith('46')) digits = raw
+  else return null
+  if (!/^\d+$/.test(digits)) return null
+  // Svenska nummer: 46 + 7–9 siffror (utan nolla). Andra länder: 8–15 siffror totalt.
+  if (digits.startsWith('46')) {
+    const national = digits.slice(2)
+    if (national.startsWith('0') || national.length < 7 || national.length > 9) return null
+  } else if (digits.length < 8 || digits.length > 15) return null
+  return `+${digits}`
+}
+
+/** Hela namnet först, annars ett förnamn som bara en av personerna har. */
+export function findByName<T extends { name: string }>(name: string | null | undefined, people: T[]): T | null {
+  if (!name) return null
+  const n = normalizeName(name)
+  if (!n) return null
+  const exact = people.filter(p => normalizeName(p.name) === n)
+  if (exact.length) return exact[0]
+  const first = n.split(' ')[0]
+  const byFirst = people.filter(p => normalizeName(p.name).split(' ')[0] === first)
+  return byFirst.length === 1 ? byFirst[0] : null
+}
+
+export interface SentReminderRow {
+  token: string
+  location_id: string
+  vendor: string
+  channel: 'push' | 'sms' | 'none'
+  status: 'sent' | 'failed' | 'no_contact'
+  sent_at: string
+  opened_at: string | null
+  sms_at: string | null
+}
+
+/**
+ * Notiser (token) som ska få SMS nu: skickade som push, inte öppnade, inget SMS än, äldre än
+ * SMS_AFTER_MINUTES, och minst en av leverantörerna väntar fortfarande. Ger de väntande per token.
+ */
+export function smsFallbackDue(
+  rows: SentReminderRow[], now: Date, stillWaiting: (locationId: string, vendor: string) => boolean,
+  afterMinutes = SMS_AFTER_MINUTES,
+): Map<string, string[]> {
+  const byToken = new Map<string, SentReminderRow[]>()
+  for (const r of rows) byToken.set(r.token, [...(byToken.get(r.token) ?? []), r])
+  const cutoff = now.getTime() - afterMinutes * 60_000
+  const due = new Map<string, string[]>()
+  for (const [token, list] of byToken) {
+    const pushed = list.every(r => r.channel === 'push' && r.status === 'sent')
+    const untouched = list.every(r => !r.opened_at && !r.sms_at)
+    const old = list.every(r => new Date(r.sent_at).getTime() <= cutoff)
+    if (!pushed || !untouched || !old) continue
+    const vendors = list.filter(r => stillWaiting(r.location_id, r.vendor)).map(r => r.vendor)
+    if (vendors.length) due.set(token, vendors)
+  }
+  return due
+}
+
+// ── Automatiskt utskick (fas 4) ──────────────────────────────────────────────
+// Vid utskickstiden mailas öppna ordrar till leverantören på samma sätt som Order-knappen gör
+// (orderEmail + edge-funktionen send-email). Bara e-post: SMS-leverantörer, Tingstad och Chefs
+// Culinar skickas för hand. Används av tavlan (vad som kommer att hända) och av servern (gör det).
+
+export { orderEmail } from './orderEmail'
+export type { OrderEmail, EmailItem, EmailVendor } from './orderEmail'
+export { flagOrders, HISTORY_SIZE } from './qtyAnomaly'
+
+/** Ögonblicket då klockan i Stockholm visar `time` ('HH:MM') på `day` ('YYYY-MM-DD'). */
+export function stockholmInstant(day: string, time: string): Date {
+  const [y, m, d] = day.split('-').map(Number)
+  const [h, mi] = time.split(':').map(Number)
+  const wanted = Date.UTC(y, m - 1, d, h, mi)
+  let t = wanted
+  // Två varv räcker även kring sommartidsbytet
+  for (let i = 0; i < 2; i++) {
+    const [ly, lm, ld] = stockholmDay(new Date(t)).split('-').map(Number)
+    const [lh, lmi] = stockholmClock(new Date(t)).split(':').map(Number)
+    t += wanted - Date.UTC(ly, lm - 1, ld, lh, lmi)
+  }
+  return new Date(t)
+}
+
+/** Dagens utskick tar ordrar lagda sedan gårdagens utskickstid. */
+export function autoSendWindowStart(settings: FlowSettings, day: string): Date {
+  const prev = addDays(day, -1)
+  return stockholmInstant(prev, timesFor(settings, prev).send)
+}
+
+/**
+ * Ska utskicket köras nu? Samma regler som påminnelserna: från utskickstiden och
+ * STEP_GRACE_MINUTES framåt, högst en gång per dag, och inte om tiden flyttades i dag efter
+ * att den passerat.
+ */
+export function dueSendStep(
+  settings: FlowSettings, now: Date, handled: ReadonlySet<StepKey>, timesChangedAt: Date | string | null = null,
+): boolean {
+  if (!settings.autoSend || handled.has('send')) return false
+  const today = stockholmDay(now)
+  const nowMin = toMinutes(stockholmClock(now))
+  const t = toMinutes(timesFor(settings, today).send)
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1
+  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t
+}
+
+export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special'
+
+/** Kort förklaring på kortet: "För hand: Kho (skickas via SMS)" */
+export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
+  duplicate: 'dubblett',
+  qty: 'ovanligt antal',
+  sms: 'skickas via SMS',
+  no_email: 'ingen e-post',
+  choose: 'ingen tidigare e-post',
+  special: 'egen beställningsväg',
+}
+
+export interface AutoVendorInfo {
+  name: string
+  contacts?: { type: string; value: string; label?: string | null }[] | null
+  email?: string | null
+  phone?: string | null
+  use_chefsculinar?: boolean | null
+}
+
+export interface LastSend {
+  vendor_name: string
+  channel: 'email' | 'sms' | string
+  contact_value: string
+}
+
+export type AutoRoute =
+  | { kind: 'email'; email: string; label: string | null }
+  | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty'> }
+
+const normEmail = (s: string) => s.trim().toLowerCase()
+
+/**
+ * Får leverantören automatiskt mail, och till vilken adress? Leverantören ska ha fått sin
+ * senaste order via e-post: då samma adress igen. Senast via SMS → för hand. Utan historik bara
+ * om leverantören har exakt en e-postadress och inget telefonnummer. Tingstad och Chefs Culinar
+ * har egna flöden (granskning, betalning) och skickas alltid för hand.
+ */
+export function autoSendRoute(vendor: AutoVendorInfo | null | undefined, last: LastSend | null | undefined): AutoRoute {
+  const name = (vendor?.name ?? last?.vendor_name ?? '').toLowerCase().replace(/[\s-]/g, '')
+  if (name.includes('tingstad') || name.includes('chefsculinar') || vendor?.use_chefsculinar) return { kind: 'hold', reason: 'special' }
+
+  const contacts = Array.isArray(vendor?.contacts) && vendor.contacts.length
+    ? vendor.contacts.filter(c => c && typeof c.value === 'string' && c.value.trim())
+    : [
+        ...(vendor?.email ? [{ type: 'email', value: vendor.email, label: null }] : []),
+        ...(vendor?.phone ? [{ type: 'phone', value: vendor.phone, label: null }] : []),
+      ]
+  const emails = contacts.filter(c => c.type === 'email')
+  const phones = contacts.filter(c => c.type === 'phone')
+  if (!emails.length) return { kind: 'hold', reason: 'no_email' }
+  if (last && last.channel !== 'email') return { kind: 'hold', reason: 'sms' }
+
+  if (last) {
+    const same = emails.find(e => normEmail(e.value) === normEmail(last.contact_value))
+    if (same) return { kind: 'email', email: same.value.trim(), label: same.label?.trim() || null }
+  }
+  if (emails.length === 1 && (phones.length === 0 || last)) {
+    return { kind: 'email', email: emails[0].value.trim(), label: emails[0].label?.trim() || null }
+  }
+  return { kind: 'hold', reason: 'choose' }
+}
+
+export interface AutoSendDecision {
+  orderId: string
+  locationId: string
+  vendor: string
+  action: 'send' | 'hold'
+  reason: AutoHoldReason | null
+  email: string | null
+  contactLabel: string | null
+}
+
+export interface AutoSendInput {
+  orders: OrderWithDetails[]
+  /** Ordrar lagda före det här ögonblicket är inte med (autoSendWindowStart) */
+  since: Date
+  duplicates: DuplicateGroup[]
+  /** `${orderId}|${vendor}` med varningen "Ovanligt antal" */
+  qtyFlagged: ReadonlySet<string>
+  vendors: AutoVendorInfo[]
+  lastSends: LastSend[]
+}
+
+/**
+ * Vad utskicket gör med varje öppen order × leverantör: skicka (adress) eller håll kvar (skäl).
+ * Leverantörer som redan är klara på ordern och rader som är strukna räknas inte. Dubbletter och
+ * "Ovanligt antal" hålls alltid kvar tills någon har valt.
+ */
+export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends }: AutoSendInput): AutoSendDecision[] {
+  const vendorByName = new Map(vendors.map(v => [v.name, v]))
+  const lastByVendor = new Map(lastSends.map(l => [l.vendor_name, l]))
+  const dup = new Set(duplicates.flatMap(g => g.orderIds.map(id => `${id}|${g.vendor}`)))
+  const sinceIso = since.toISOString()
+
+  const out: AutoSendDecision[] = []
+  const open = orders
+    .filter(o => isOpenOrder(o) && new Date(o.created_at).toISOString() >= sinceIso)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+  for (const order of open) {
+    const done = new Set(order.done_vendors ?? [])
+    const names = [...new Set(order.items.map(effectiveVendor).filter((v): v is string => !!v && !done.has(v)))].sort()
+    for (const vendor of names) {
+      if (vendorLines(order, vendor).size === 0) continue
+      const base = { orderId: order.id, locationId: order.location_id, vendor }
+      const key = `${order.id}|${vendor}`
+      if (dup.has(key)) { out.push({ ...base, action: 'hold', reason: 'duplicate', email: null, contactLabel: null }); continue }
+      if (qtyFlagged.has(key)) { out.push({ ...base, action: 'hold', reason: 'qty', email: null, contactLabel: null }); continue }
+      const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor))
+      out.push(route.kind === 'email'
+        ? { ...base, action: 'send', reason: null, email: route.email, contactLabel: route.label }
+        : { ...base, action: 'hold', reason: route.reason, email: null, contactLabel: null })
+    }
+  }
+  return out
+}
+
+export interface AutoSendCounts {
+  sent: number
+  failed: number
+  /** Torrkörning: skulle ha skickats */
+  dry: number
+  /** Hålls kvar för hand (inte dubbletter) */
+  manual: number
+  /** Dubblettgrupper som väntar på val */
+  duplicates: number
+  /** Butik × leverantör som väntas men saknas */
+  missing: number
+}
+
+/** Pushen till backoffice efter utskicket: "3 skickade · 1 dubblett väntar · 2 saknas". */
+export function autoSendSummary(c: AutoSendCounts, dryRun: boolean): { title: string; body: string } {
+  const parts = [
+    dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? 'skickad' : 'skickade'}`,
+    c.failed > 0 && `${c.failed} misslyckades`,
+    `${c.duplicates} ${c.duplicates === 1 ? 'dubblett' : 'dubbletter'} väntar`,
+    `${c.missing} saknas`,
+    c.manual > 0 && `${c.manual} för hand`,
+  ].filter(Boolean)
+  return {
+    title: dryRun ? 'Torrkörning: inget skickades' : c.failed > 0 ? 'Utskick klart, men något misslyckades' : 'Beställningarna är skickade',
+    body: parts.join(' · '),
+  }
+}

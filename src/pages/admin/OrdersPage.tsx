@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban, AlertTriangle } from 'lucide-react'
 import { useOrders, useMergeOrders, useMergeVendorCards, useDeletedOrders, useRestoreOrder } from '../../hooks/useOrders'
 import { useLocations, useReorderLocations } from '../../hooks/useLocations'
+import { useAdminEmployees } from '../../hooks/useAdminData'
 import { useVendors } from '../../hooks/useMetadata'
 import OrderCard from '../../components/admin/OrderCard'
 import VendorGapChip from '../../components/admin/VendorGapCard'
@@ -20,10 +21,27 @@ import { useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import type { OrderWithDetails } from '../../types'
 import { vendorContacts } from '../../lib/vendorContacts'
-import { buildExpressData, expressOrderCount, mergeExpressLocations, type VendorItem } from '../../lib/express'
-import { splitLocations } from '../../lib/vendorSplit'
+import { buildExpressData, expressOrderCount, vendorSendLocations, type VendorItem } from '../../lib/express'
 import { normalizeSearch, orderMatchesSearch } from '../../lib/orderSearch'
 import type { Location } from '../../types/database'
+import {
+  useFlowSettings, useOrderActivity, useLocationOrderers, useHiddenGapsToday, useFlowRunsToday,
+  useDuplicateDismissals, useTodayShifts, useLocationFlowSettings, useExpectationConfigs,
+  useAutoSends, useVendorLastSends,
+} from '../../hooks/useOrderFlow'
+import {
+  resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
+  timesFor, effectiveVendor, DEFAULT_FLOW_SETTINGS, planAutoSend, autoSendWindowStart,
+  type ColumnState, type OrdererPick,
+} from '../../lib/orderFlow'
+import { cardAutoSendMap } from '../../lib/autoSendCard'
+import DailyFlowBar from '../../components/admin/flow/DailyFlowBar'
+import { useNow } from '../../hooks/useNow'
+import ColumnInfo, { HandledCount } from '../../components/admin/flow/ColumnInfo'
+import WaitingCard from '../../components/admin/flow/WaitingCard'
+import DuplicateBox from '../../components/admin/flow/DuplicateBox'
+import NothingToday from '../../components/admin/flow/NothingToday'
+import VendorView, { type StoreRow } from '../../components/admin/flow/VendorView'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors,
   type DragEndEvent,
@@ -43,12 +61,18 @@ function SortableColumn({
   count,
   pendingCount,
   qtyFlags,
+  headerRight,
+  info,
   children,
 }: {
   loc: Location
   count: number
   pendingCount: number
   qtyFlags: QtyFlag[]
+  /** Dagens flöde: "2/3" i stället för antalet kort */
+  headerRight?: React.ReactNode
+  /** Dagens flöde: vem som beställer och status per leverantör */
+  info?: React.ReactNode
   children: React.ReactNode
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: loc.id })
@@ -75,9 +99,10 @@ function SortableColumn({
           {pendingCount > 0 && (
             <span className="min-w-[18px] h-[18px] px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold tabular-nums">{pendingCount}</span>
           )}
-          {count > 0 && <span className="text-xs text-slate-300 dark:text-zinc-600 font-medium">{count}</span>}
+          {headerRight ?? (count > 0 && <span className="text-xs text-slate-300 dark:text-zinc-600 font-medium">{count}</span>)}
         </div>
       </div>
+      {info}
       {children}
     </div>
   )
@@ -90,14 +115,19 @@ const STATUS_VIEWS = [
 ] as const
 
 export default function OrdersPage() {
-  // "Att göra" är standardvyn — tavlan ska vara nästan tom när allt är gjort
+  // "Att göra" är standardvyn — tavlan ska vara nästan tom när allt är gjort. Valet
+  // gäller bara fliken (sessionStorage), så sidan öppnas alltid på "Att göra".
   const [status, setStatusState] = useState(() => {
-    try { return localStorage.getItem('orders-status') ?? 'pending' } catch { return 'pending' }
+    try { return sessionStorage.getItem('orders-status') ?? 'pending' } catch { return 'pending' }
   })
   const setStatus = (v: string) => {
     setStatusState(v)
-    try { localStorage.setItem('orders-status', v) } catch { /* ignore */ }
+    try { sessionStorage.setItem('orders-status', v) } catch { /* ignore */ }
   }
+  // Dagens flöde (migration 042). Utan tabellen eller med inställningen av: gamla tavlan.
+  const { data: flow } = useFlowSettings()
+  const overview = !!flow?.available && flow.settings.boardOverview
+  const todo = overview && status === 'pending'
   const [mobileCol, setMobileCol] = useState(0)
   // Zoom is a desktop tool; on phones it would also break fixed-position dropdowns anchored by rect
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches)
@@ -137,7 +167,8 @@ export default function OrdersPage() {
     d.setHours(0, 0, 0, 0)
     return d.toISOString()
   }, [daysBack])
-  const { data: orders, isLoading, refetch } = useOrders({ status, fromDate })
+  // Med dagens flöde hämtas alla statusar: "Att göra" visar historiken ihopfälld per kolumn
+  const { data: orders, isLoading, refetch } = useOrders({ status: overview ? 'all' : status, fromDate })
   // "Ovanligt antal": varningar mot butikens egen historik (src/lib/qtyAnomaly.ts)
   const [qtySensitivity] = useState(getQtySensitivity)
   const qtyFlags = useQtyFlags(orders, qtySensitivity)
@@ -151,8 +182,12 @@ export default function OrdersPage() {
   // Sökningen styr bara vilka kort som visas — express, val och sammanslagning går på alla ordrar
   const q = normalizeSearch(search)
   const visibleOrders = useMemo(
-    () => (orders ?? []).filter(o => orderMatchesSearch(o, q) && (!reviewing || qtyFlags.byOrder.has(o.id))),
-    [orders, q, reviewing, qtyFlags.byOrder],
+    () => (orders ?? []).filter(o =>
+      orderMatchesSearch(o, q)
+      && (!reviewing || qtyFlags.byOrder.has(o.id))
+      // Hämtat som 'all' för dagens flöde — "Klara" filtreras här
+      && (!overview || status !== 'done' || o.status !== 'pending')),
+    [orders, q, reviewing, qtyFlags.byOrder, overview, status],
   )
   const { data: locations } = useLocations()
   const { data: vendorGaps } = useVendorGaps()
@@ -171,7 +206,7 @@ export default function OrdersPage() {
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
 
-  const sortedLocations = locations ?? []
+  const sortedLocations = useMemo(() => locations ?? [], [locations])
 
   const handleColumnDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
@@ -311,16 +346,13 @@ export default function OrdersPage() {
   const expressVendors = [...expressData.itemsByVendor.entries()]
     .filter(([name]) => vendorContacts(vendorMap[name]).length > 0)
     .map(([name, rawLocMap]) => {
-      const locMap = mergeExpressLocations(name, rawLocMap)
       return {
         name,
         contacts: vendorContacts(vendorMap[name]),
         // Antal ordercard (inte artiklar) som går med i utskicket
         orderCount: expressOrderCount(expressData, name),
-        // Delning (t.ex. Letsgrab ur Woso Triangeln) efter sorteringen, så att blocket hamnar före sin butik
-        locations: splitLocations(vendorMap[name]?.split_rules, [...locMap.entries()]
-          .map(([loc, items]) => ({ loc, items }))
-          .sort((a, b) => (locationRank[a.loc] ?? 999) - (locationRank[b.loc] ?? 999))),
+        // Kho-sammanslagning och delning (t.ex. Letsgrab ur Woso Triangeln), se vendorSendLocations
+        locations: vendorSendLocations(name, rawLocMap, vendorMap[name]?.split_rules, locationRank),
         // Visas bara i modalen som info till backoffice — går inte med i meddelandet
         noOrderLocations: [...(expressData.noOrderByVendor.get(name) ?? [])]
           .sort((a, b) => (locationRank[a] ?? 999) - (locationRank[b] ?? 999)),
@@ -336,7 +368,8 @@ export default function OrdersPage() {
   const batchNotifiableVendors = Array.from(vendorLocItems.entries())
     .map(([name, locMap]) => {
       const meta = vendorMap[name]
-      const locations = splitLocations(meta?.split_rules, Array.from(locMap.entries()).map(([loc, items]) => ({ loc, items })))
+      // Samma regler som Express: Kho-sammanslagning, sortering och delning
+      const locations = vendorSendLocations(name, locMap, meta?.split_rules, locationRank)
       return { name, contacts: vendorContacts(meta), locations }
     })
     .filter(v => v.contacts.length > 0)
@@ -352,6 +385,185 @@ export default function OrdersPage() {
         }).join('\n')}`
       )
       .join('\n\n')
+  }
+
+  // ── Dagens flöde: förväntade leverantörer, dubbletter, vem som beställer ──
+  // Logiken ligger i src/lib/orderFlow.ts (testad i src/lib/__tests__/orderFlow.test.ts)
+  const now = useNow()
+  const today = stockholmDay(now)
+  const { data: activity } = useOrderActivity()
+  const { data: hiddenGaps } = useHiddenGapsToday()
+  const { data: flowRuns } = useFlowRunsToday()
+  const { data: dupDismissed } = useDuplicateDismissals()
+  const { data: orderers } = useLocationOrderers()
+  const { data: locFlow } = useLocationFlowSettings()
+  const { data: expectConfigs } = useExpectationConfigs()
+  const { data: allEmployees } = useAdminEmployees()
+  const shifts = useTodayShifts(sortedLocations, locFlow)
+  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? []), [activity, today, expectConfigs])
+  const duplicates = useMemo(() => (overview ? findDuplicates(orders ?? [], dupDismissed) : []), [overview, orders, dupDismissed])
+  const columns = useMemo(() => buildColumns({
+    locationIds: sortedLocations.map(l => l.id),
+    orders: orders ?? [],
+    expectations,
+    hiddenGaps: hiddenGaps ?? new Set(),
+    duplicates,
+    today,
+  }), [sortedLocations, orders, expectations, hiddenGaps, duplicates, today])
+  const employeeName = useMemo(() => new Map((allEmployees ?? []).map(e => [e.id, e.name])), [allEmployees])
+  const configByPair = useMemo(() => new Map((expectConfigs ?? []).map(c => [`${c.locationId}|${c.vendor}`, c])), [expectConfigs])
+  // Ansvarig/reserv från inställningarna (leverantörens egen vinner), annars historiken; sedan schemat
+  const ordererFor = (locationId: string, vendor?: string): OrdererPick => {
+    const { responsible, reserve } = responsibleFor(
+      locFlow?.get(locationId), vendor ? configByPair.get(`${locationId}|${vendor}`) : null, id => employeeName.get(id))
+    return pickOrderer({ responsible, reserve, regulars: orderers?.get(locationId) ?? [], shifts: shifts.get(locationId) ?? null })
+  }
+  const [showEmptyColumns, setShowEmptyColumns] = useState(false)
+  const [openHistory, setOpenHistory] = useState<Set<string>>(new Set())
+  const { active: activeLocations, empty: emptyLocations } = sortColumns(sortedLocations, columns)
+  // Att göra: sorterat efter behov, butiker utan något i dag i en egen ruta
+  const boardLocations = todo && !q && !reviewing
+    ? (showEmptyColumns ? [...activeLocations, ...emptyLocations] : activeLocations)
+    : sortedLocations
+  const missingCount = [...columns.values()].reduce((n, c) => n + c.waiting.length, 0)
+  const flowTimes = timesFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, today)
+  const autoSendLive = !!flow?.settings.autoSend && !flow.settings.dryRun
+
+  // Automatiskt utskick (fas 4): samma plan som servern kör vid utskickstiden, eller dagens resultat
+  const { data: autoRows } = useAutoSends({ enabled: overview })
+  const { data: lastSends } = useVendorLastSends()
+  const sendRan = !!flowRuns?.has('send')
+  const autoPlan = useMemo(() => {
+    if (!overview || !flow?.settings.autoSend || sendRan) return []
+    return planAutoSend({
+      orders: orders ?? [],
+      since: autoSendWindowStart(flow.settings, today),
+      duplicates,
+      qtyFlagged: new Set(qtyFlags.flags.map(f => `${f.orderId}|${f.vendor}`)),
+      vendors: vendorList ?? [],
+      lastSends: lastSends ?? [],
+    })
+  }, [overview, flow?.settings, sendRan, orders, today, duplicates, qtyFlags.flags, vendorList, lastSends])
+  const cardAuto = useMemo(() => cardAutoSendMap({
+    time: flowTimes.send,
+    dryRun: flow?.settings.dryRun ?? true,
+    ran: sendRan,
+    plan: autoPlan,
+    rows: autoRows ?? [],
+  }), [flowTimes.send, flow?.settings.dryRun, sendRan, autoPlan, autoRows])
+  const pendingOrderCount = (orders ?? []).filter(o => o.status === 'pending').length
+
+  // Leverantörsknapparna: allt med öppna rader eller som väntas i dag
+  const boardVendors = useMemo(() => {
+    const names = new Set<string>(expressData.itemsByVendor.keys())
+    for (const c of columns.values()) for (const v of c.vendors) names.add(v.vendor)
+    return [...names]
+      .map(name => ({ name, count: expressOrderCount(expressData, name), open: expressData.itemsByVendor.has(name) }))
+      .sort((a, b) => Number(b.open) - Number(a.open) || a.name.localeCompare(b.name, 'sv'))
+  }, [expressData, columns])
+  const [vendorView, setVendorView] = useState<string | null>(null)
+
+  const vendorViewData = (() => {
+    if (!vendorView) return null
+    const v = vendorView
+    const rawLocMap = expressData.itemsByVendor.get(v) ?? new Map()
+    // Samma block som Express skickar: leverantörens sammanslagning och delningsregler
+    const locations = vendorSendLocations(v, rawLocMap, vendorMap[v]?.split_rules, locationRank)
+    const contacts = vendorContacts(vendorMap[v])
+    const orderIds = [...(expressData.orderIdsByVendor.get(v) ?? [])]
+    const stores: StoreRow[] = []
+    for (const loc of sortedLocations) {
+      const status = columns.get(loc.id)?.vendors.find(s => s.vendor === v)
+      const openItems = rawLocMap.get(loc.name)
+      const state = openItems?.length || status?.state === 'ordered' ? 'ordered' : status?.state
+      if (!state) continue
+      const pick = ordererFor(loc.id, v)
+      // Ingen på schemat: påminn den ordinarie ändå
+      const orderer = pick.name ?? pick.regular
+      let detail = ''
+      if (state === 'ordered') {
+        const latest = (orders ?? [])
+          .filter(o => o.location_id === loc.id && !o.no_order_vendor && o.items.some(i => effectiveVendor(i) === v))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+        const who = latest ? `${(latest.employee?.name ?? 'Okänd').split(' ')[0]} ${stockholmClock(latest.created_at)}` : ''
+        detail = openItems?.length
+          ? `${openItems.length} ${openItems.length === 1 ? 'rad' : 'rader'}${who ? ` · ${who}` : ''}`
+          : `Skickad${who ? ` · ${who}` : ''}`
+      } else if (state === 'waiting') {
+        detail = status?.expectation?.usualTime ? `Brukar beställa runt ${status.expectation.usualTime}` : 'Ingen order än'
+      } else if (status?.noOrder) {
+        detail = `Kvitterad ${stockholmClock(status.noOrder.created_at)} · ${status.noOrder.employee?.name ?? 'Backoffice'}`
+      }
+      stores.push({ locationId: loc.id, name: loc.name, state, detail, orderer })
+    }
+    return { name: v, locations, storeItems: rawLocMap, contacts, orderIds, stores, body: buildBatchBody({ name: v, contacts, locations }) }
+  })()
+
+  const renderColumnBody = (loc: Location, col: ColumnState) => {
+    const byId = new Map((orders ?? []).map(o => [o.id, o]))
+    const card = (order: OrderWithDetails) => (
+      <OrderCard
+        key={order.id}
+        order={order}
+        selectedVendors={new Set(selectedPairs.filter(p => p.orderId === order.id).map(p => p.vendor))}
+        onToggle={(vendor) => toggleSelect(order.id, vendor)}
+        showLocation={false}
+        highlight={q}
+        qtyFlags={qtyFlags.byItem}
+        autoSend={cardAuto.get(order.id)}
+      />
+    )
+    const rendered = new Set<string>()
+    const historyOpen = openHistory.has(loc.id)
+    // Allt som väntas är inne och det finns rader kvar att skicka
+    const unsent = col.open.some(o => !o.no_order_vendor && o.items.some(i => {
+      const v = effectiveVendor(i)
+      return !i.notify_excluded && !!v && !(o.done_vendors ?? []).includes(v)
+    }))
+    const allIn = col.total > 0 && col.handled === col.total && col.duplicates.length === 0 && unsent
+    const isEmpty = col.duplicates.length === 0 && col.open.length === 0 && col.waiting.length === 0 && col.history.length === 0
+    return (
+      <>
+        {col.duplicates.map(group => {
+          const members = group.orderIds.filter(id => !rendered.has(id)).map(id => byId.get(id)).filter((o): o is OrderWithDetails => !!o)
+          members.forEach(o => rendered.add(o.id))
+          return (
+            <DuplicateBox key={group.key} group={group} orders={orders ?? []}>
+              <AnimatePresence mode="popLayout">{members.map(card)}</AnimatePresence>
+            </DuplicateBox>
+          )
+        })}
+        <AnimatePresence mode="popLayout">{col.open.map(card)}</AnimatePresence>
+        {col.waiting.map(w => (
+          <WaitingCard key={`wait-${w.vendor}`} status={w} locationId={loc.id} locationName={loc.name} orderer={ordererFor(loc.id, w.vendor).name ?? ordererFor(loc.id, w.vendor).regular} />
+        ))}
+        {allIn && (
+          <div className="rounded-xl bg-indigo-50 dark:bg-indigo-950/50 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+            {autoSendLive ? `Allt klart · skickas ${flowTimes.send}` : 'Allt inne · redo att skickas'}
+          </div>
+        )}
+        {isEmpty && (
+          <div className="rounded-2xl border-2 border-dashed border-slate-100 dark:border-zinc-800 h-20 flex items-center justify-center">
+            <span className="text-xs text-slate-300 dark:text-zinc-600">Inget i dag</span>
+          </div>
+        )}
+        {col.history.length > 0 && (
+          <button
+            onClick={() => setOpenHistory(prev => {
+              const next = new Set(prev)
+              if (next.has(loc.id)) next.delete(loc.id)
+              else next.add(loc.id)
+              return next
+            })}
+            aria-expanded={historyOpen}
+            className="h-9 [@media(hover:none)]:h-11 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3 text-left text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-white dark:hover:bg-zinc-900 transition-colors"
+          >
+            {historyOpen ? '▾' : '▸'} Tidigare ({daysBack} dagar) · {col.history.length} {col.history.length === 1 ? 'order' : 'ordrar'}
+          </button>
+        )}
+        {historyOpen && <AnimatePresence mode="popLayout">{col.history.map(card)}</AnimatePresence>}
+      </>
+    )
   }
 
   const handleRestore = async (id: string) => {
@@ -426,6 +638,9 @@ export default function OrdersPage() {
               className={`flex-1 md:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${status === v.value ? 'bg-indigo-600 text-white' : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'}`}
             >
               {v.label}
+              {overview && v.value === 'pending' && pendingOrderCount + missingCount > 0 && (
+                <span className="tabular-nums"> ({pendingOrderCount + missingCount})</span>
+              )}
             </button>
           ))}
         </div>
@@ -469,11 +684,33 @@ export default function OrdersPage() {
         </button>
       </div>
 
+      {/* Dagens flöde: tider, räknare, "Ändra tider" och automatiskt utskick */}
+      {overview && flow && (
+        <DailyFlowBar settings={flow.settings} missing={missingCount} duplicates={duplicates.length} doneSteps={flowRuns} />
+      )}
+
       {/* Express — skicka alla väntande varor per leverantör. Granska — kort med ovanliga antal. */}
-      {(expressVendors.length > 0 || qtyFlags.flags.length > 0) && (
+      {((overview ? boardVendors.length > 0 : expressVendors.length > 0) || qtyFlags.flags.length > 0) && (
         <div className="flex items-center gap-2 flex-wrap">
-          {expressVendors.length > 0 && <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Express</span>}
-          {expressVendors.map(v => (
+          {overview && boardVendors.length > 0 && (
+            <>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Leverantör</span>
+              {boardVendors.map(v => (
+                <button
+                  key={v.name}
+                  onClick={() => setVendorView(v.name)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 [@media(hover:none)]:py-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs font-medium hover:border-indigo-300 dark:hover:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors ${v.open ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}`}
+                >
+                  {v.open && <span>⚡</span>}
+                  {v.name}
+                  <span className="text-slate-400 dark:text-zinc-500 tabular-nums">{v.count}</span>
+                </button>
+              ))}
+              <span className="hidden xl:inline text-xs text-slate-400 dark:text-zinc-500">Tryck för att se allt till en leverantör</span>
+            </>
+          )}
+          {!overview && expressVendors.length > 0 && <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Express</span>}
+          {!overview && expressVendors.map(v => (
             <button
               key={v.name}
               onClick={() => setExpressModalVendor(v.name)}
@@ -508,7 +745,7 @@ export default function OrdersPage() {
         <>
         {/* Mobile: location tabs — one column fills the screen, tap or swipe between them */}
         <div className="md:hidden -mx-4 px-4 flex gap-1.5 overflow-x-auto no-scrollbar">
-          {sortedLocations.map((loc, i) => {
+          {boardLocations.map((loc, i) => {
             const pend = (ordersByLocation[loc.id] ?? []).filter(o => o.status === 'pending').length
             const active = i === mobileCol
             const tabFlag = worstLevel(qtyFlags.byLocation.get(loc.id) ?? [])
@@ -546,14 +783,26 @@ export default function OrdersPage() {
           }}
         >
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleColumnDragEnd}>
-            <SortableContext items={sortedLocations.map(l => l.id)} strategy={horizontalListSortingStrategy}>
+            <SortableContext items={boardLocations.map(l => l.id)} strategy={horizontalListSortingStrategy}>
               <div className="flex gap-4 pb-4 max-md:h-full max-md:pb-0" style={{ minWidth: 'max-content' }}>
-                {sortedLocations.map(loc => {
+                {boardLocations.map(loc => {
                   const colOrders = ordersByLocation[loc.id] ?? []
-                  // Spökkorten säger inget om sökningen eller granskningen — dölj dem då
-                  const colGaps = q || reviewing ? [] : gapsByLocation[loc.id] ?? []
+                  // Spökkorten säger inget om sökningen eller granskningen — dölj dem då.
+                  // Med dagens flöde ersätts de av "Väntar"-korten.
+                  const colGaps = q || reviewing || overview ? [] : gapsByLocation[loc.id] ?? []
+                  const col = overview ? columns.get(loc.id) : undefined
+                  const flowBody = todo && col && !q && !reviewing
                   return (
-                    <SortableColumn key={loc.id} loc={loc} count={colOrders.length} pendingCount={colOrders.filter(o => o.status === 'pending').length} qtyFlags={qtyFlags.byLocation.get(loc.id) ?? []}>
+                    <SortableColumn
+                      key={loc.id}
+                      loc={loc}
+                      count={colOrders.length}
+                      pendingCount={colOrders.filter(o => o.status === 'pending').length}
+                      qtyFlags={qtyFlags.byLocation.get(loc.id) ?? []}
+                      headerRight={col ? <HandledCount column={col} /> : undefined}
+                      info={col && !q && !reviewing ? <ColumnInfo column={col} orderer={ordererFor(loc.id)} /> : undefined}
+                    >
+                      {flowBody ? renderColumnBody(loc, col) : (<>
                       {/* Saknas idag: leverantörer som brukar beställas den här veckodagen */}
                       {colGaps.length > 0 && (
                         <div className="flex flex-wrap gap-1 px-0.5 -mt-1">
@@ -584,9 +833,13 @@ export default function OrdersPage() {
                           })
                         )}
                       </AnimatePresence>
+                      </>)}
                     </SortableColumn>
                   )
                 })}
+                {todo && !q && !reviewing && (
+                  <NothingToday locations={emptyLocations} expanded={showEmptyColumns} onToggle={() => setShowEmptyColumns(v => !v)} />
+                )}
               </div>
             </SortableContext>
           </DndContext>
@@ -838,6 +1091,32 @@ export default function OrdersPage() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Dagens flöde: vy per leverantör — status per butik, sammanställda rader och utskick */}
+      {overview && (
+        <VendorView
+          vendor={vendorViewData?.name ?? null}
+          onClose={() => setVendorView(null)}
+          dayLabel={new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm', weekday: 'long', day: 'numeric', month: 'short' }).format(now)}
+          stores={vendorViewData?.stores ?? []}
+          locations={vendorViewData?.locations ?? []}
+          storeItems={vendorViewData?.storeItems ?? new Map()}
+          contacts={vendorViewData?.contacts ?? []}
+          body={vendorViewData?.body ?? ''}
+          orderIds={vendorViewData?.orderIds ?? []}
+          beforeSend={() => {
+            if (!vendorViewData) return Promise.resolve(false)
+            const ids = new Set(vendorViewData.orderIds)
+            return confirmQtyFlags(qtyFlags.flags.filter(f => f.vendor === vendorViewData.name && ids.has(f.orderId)), vendorViewData.name)
+          }}
+          onSent={async () => {
+            if (!vendorViewData) return
+            await markVendorDoneAcrossOrders(vendorViewData.name, vendorViewData.orderIds)
+            setVendorView(null)
+          }}
+          sendNote={flow?.settings.autoSend ? `Skickas automatiskt ${flowTimes.send}${flow.settings.dryRun ? ' · torrkörning' : ''}` : ''}
+        />
+      )}
 
       {/* Batch notify modal */}
       <AnimatePresence>

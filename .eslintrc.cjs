@@ -7,7 +7,7 @@ module.exports = {
     'plugin:react-hooks/recommended',
   ],
   // supabase/functions är Deno-kod och lintas inte här
-  ignorePatterns: ['dist', 'node_modules', 'tingstad-bot', 'supabase/functions', '*.user.js'],
+  ignorePatterns: ['dist', 'node_modules', 'tingstad-bot', 'supabase/functions', '*.user.js', '*.gen.js'],
   parser: '@typescript-eslint/parser',
   plugins: ['react-refresh'],
   rules: {

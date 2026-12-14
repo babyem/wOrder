@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Vy per leverantör</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+.lv{border-collapse:separate;border-spacing:0;overflow:clip}
+.lv th,.lv td{border-bottom:1px solid #E7E8EC;padding:9px 12px;text-align:left;vertical-align:middle}
+.lv thead th{background:#F6F7F9;font-size:11px;font-weight:700;color:#6B7180;letter-spacing:0.5px}
+.lv tbody tr:last-child th,.lv tbody tr:last-child td{border-bottom:none}
+</style>
+</helmet>
+<div style="width: 1200px; height: 700px; box-sizing: border-box; background: #F6F7F9; font-family: Inter, system-ui, sans-serif; color: #1F2330; font-size: 13px; padding: 20px; display: flex; flex-direction: column; gap: 14px; overflow: hidden">
+
+  <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+    <span style="font-size: 11px; font-weight: 700; color: #6B7180; letter-spacing: 0.6px; margin-right: 4px">LEVERANTÖR</span>
+    <button type="button" style="height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 500 13px Inter, system-ui, sans-serif">⚡ Gården Malmö 2</button>
+    <button type="button" aria-pressed="true" style="height: 32px; padding: 0 12px; border-radius: 999px; border: none; background: #4F46E5; color: #FFFFFF; font: 600 13px Inter, system-ui, sans-serif">⚡ Kho 3</button>
+    <button type="button" style="height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 500 13px Inter, system-ui, sans-serif">⚡ Tingstad 1</button>
+    <button type="button" style="height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #6B7180; font: 500 13px Inter, system-ui, sans-serif">Easy Asia 0</button>
+    <button type="button" style="height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #6B7180; font: 500 13px Inter, system-ui, sans-serif">FDC 0</button>
+  </div>
+
+  <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 12px; padding: 14px 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700">Kho · måndag 14 dec</h1>
+      <div style="color: #5B6170">3 butiker har beställt · 1 väntar · 1 ingen beställning</div>
+    </div>
+    <div style="display: flex; gap: 8px; align-items: center">
+      <span style="background: #EEF0FF; color: #3730A3; border-radius: 8px; padding: 8px 10px; font-weight: 600">Skickas automatiskt 20:30</span>
+      <button type="button" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 13px Inter, system-ui, sans-serif">Kopiera som text</button>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 8px; border: none; background: #4F46E5; color: #FFFFFF; font: 600 13px Inter, system-ui, sans-serif">Skicka nu till Kho</button>
+    </div>
+  </div>
+
+  <div style="display: flex; gap: 14px; align-items: flex-start">
+    <section aria-label="Per butik" style="flex: 1 1 0; min-width: 0; background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 12px; overflow: hidden">
+      <h2 style="margin: 0; padding: 12px 14px; font-size: 14px; font-weight: 700">Per butik</h2>
+      <table class="lv" style="width: 100%; font-size: 13px">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 34%">BUTIK</th>
+            <th scope="col" style="width: 28%">STATUS</th>
+            <th scope="col" style="width: 38%">DETALJ</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row" style="font-weight: 600">Lets Grab</th><td><span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 6px; padding: 3px 7px">Beställd</span></td><td style="color: #5B6170">6 rader · Lien 15:40</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Woso Triangeln</th><td><span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 6px; padding: 3px 7px">Beställd</span></td><td style="color: #5B6170">3 rader · Bao 15:25</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Izakai Emporia</th><td><span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 6px; padding: 3px 7px">Beställd</span></td><td style="color: #5B6170">1 rad · Hai 14:08</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Woso Centralen</th><td><span style="font-size: 11px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 6px; padding: 3px 7px">Väntar</span></td><td><div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><span style="color: #5B6170">Son påmind 13:00</span><button type="button" style="height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 12px Inter, system-ui, sans-serif">Påminn</button></div></td></tr>
+          <tr><th scope="row" style="font-weight: 600">Woso Emporia</th><td><span style="font-size: 11px; font-weight: 600; color: #3F4350; background: #EDEEF1; border-radius: 6px; padding: 3px 7px">Ingen beställning</span></td><td style="color: #5B6170">Kvitterad 10:05 · Phuong</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section aria-label="Sammanställt" style="flex: 1 1 0; min-width: 0; background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 12px; overflow: hidden">
+      <h2 style="margin: 0; padding: 12px 14px; font-size: 14px; font-weight: 700">Sammanställt till Kho</h2>
+      <table class="lv" style="width: 100%; font-size: 13px">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 36%">ARTIKEL</th>
+            <th scope="col" style="width: 20%">TOTALT</th>
+            <th scope="col" style="width: 44%">BUTIKER</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row" style="font-weight: 600">Hanh Tim</th><td><b>3</b> St</td><td style="color: #5B6170">Lets Grab 2 · Woso Triangeln 1</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Gao den</th><td><b>2</b> St</td><td style="color: #5B6170">Woso Triangeln</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Ga Chien Bowl</th><td><b>2</b> Lådor</td><td style="color: #5B6170">Izakai Emporia</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Lax Hung Khoi</th><td><b>1</b> Låda</td><td style="color: #5B6170">Lets Grab</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Fänkål</th><td><b>1</b> St</td><td style="color: #5B6170">Woso Triangeln</td></tr>
+          <tr><th scope="row" style="font-weight: 600">Sot Soja Majo</th><td><b>1</b></td><td style="color: #5B6170">Lets Grab</td></tr>
+          <tr><th scope="row" style="font-weight: 500; color: #5B6170">+ 3 artiklar till</th><td><br></td><td style="color: #5B6170">Lets Grab</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Kvittera ingen beställning</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1E5F4F}a:hover{color:#153F35}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #F4F5F2; font-family: Inter, system-ui, sans-serif; color: #15171A; position: relative; overflow: hidden">
+  <div style="padding: 24px 16px; display: flex; flex-direction: column; gap: 14px" aria-hidden="true">
+    <div style="font-size: 24px; font-weight: 700">Chao Centralen</div>
+    <div style="height: 64px; border-radius: 12px; background: #DCE7F7"></div>
+    <div style="height: 120px; border-radius: 16px; background: #FFFFFF"></div>
+    <div style="height: 200px; border-radius: 16px; background: #FFFFFF"></div>
+  </div>
+  <div style="position: absolute; inset: 0; background: rgba(21,23,26,0.48)"></div>
+
+  <div role="dialog" aria-label="Ingen beställning till Snabbgross" style="position: absolute; left: 0; right: 0; bottom: 0; background: #FFFFFF; border-radius: 24px 24px 0 0; padding: 12px 20px 28px; display: flex; flex-direction: column; gap: 14px">
+    <div style="align-self: center; width: 40px; height: 5px; border-radius: 999px; background: #D5D8D2"></div>
+    <h2 style="margin: 0; font-size: 21px; font-weight: 700; line-height: 1.25">Ingen beställning till Snabbgross i dag?</h2>
+    <div style="font-size: 15px; line-height: 1.45; color: #3F454B">Påminnelserna för Snabbgross stannar för i dag. Tingstad påverkas inte.</div>
+
+    <div style="font-size: 13px; font-weight: 600; color: #5B6168">Varför? (valfritt)</div>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px">
+      <button type="button" style="height: 44px; padding: 0 14px; border-radius: 999px; border: 1.5px solid #1E5F4F; background: #DCEFE7; color: #1E5F4F; font: 600 14px Inter, system-ui, sans-serif">Lagret räcker</button>
+      <button type="button" style="height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 500 14px Inter, system-ui, sans-serif">Köpt på annat sätt</button>
+      <button type="button" style="height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 500 14px Inter, system-ui, sans-serif">Annat</button>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 6px">
+      <button type="button" style="height: 50px; border-radius: 12px; border: none; background: #1E5F4F; color: #FFFFFF; font: 600 16px Inter, system-ui, sans-serif">Bekräfta: ingen beställning</button>
+      <a href="02-dagvy-per-leverantor.html" style="height: 46px; border-radius: 12px; border: 1px solid #CFD3CC; color: #15171A; font: 600 15px Inter, system-ui, sans-serif; display: flex; align-items: center; justify-content: center; text-decoration: none">Avbryt</a>
+    </div>
+    <div style="font-size: 12px; color: #5B6168; text-align: center">Kvittensen syns för Tony i admin med ditt namn och tid.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

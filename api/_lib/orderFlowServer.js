@@ -1,0 +1,342 @@
+// api/_lib/orderFlowServer.js — påminnelserna på servern (fas 3).
+// Hämtar dagens läge (samma data som tavlan på /admin/orders), räknar ut vad som väntar med
+// samma logik som appen (orderFlow.gen.js, byggd ur src/lib/orderFlow.ts) och skickar push
+// eller SMS. Används av api/_lib/orderFlowRoutes.js (schemalagt tick och "Påminn nu").
+
+import { randomUUID } from "node:crypto";
+import webpush from "web-push";
+import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbDelete, sbRpc } from "./supabaseAdmin.js";
+import { sendSms, smsConfigured } from "./elks.js";
+import {
+  DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
+  resolveRestaurant, reminderMessage, reminderSms, reminderPath, toE164, findByName, smsFallbackDue,
+  SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSendStep,
+} from "./orderFlow.gen.js";
+
+const APP_URL = (process.env.PUBLIC_APP_URL || "https://worder.woso.se").replace(/\/$/, "");
+
+// ── Läsa dagens läge ───────────────────────────────────────────────────────────
+
+export function settingsFromRow(r) {
+  if (!r) return { ...DEFAULT_FLOW_SETTINGS, timesChangedAt: null };
+  return {
+    weekday: { remind: r.weekday_remind, check: r.weekday_check, send: r.weekday_send },
+    weekend: { remind: r.weekend_remind, check: r.weekend_check, send: r.weekend_send },
+    boardOverview: r.board_overview,
+    remindersEnabled: r.reminders_enabled,
+    autoSend: r.auto_send,
+    dryRun: r.dry_run,
+    smsFallback: r.sms_fallback ?? false,
+    timesChangedAt: r.times_changed_at ?? null,
+  };
+}
+
+/** SMS går bara om funktionen finns (flaggan), är påslagen i Settings och 46elks är inställt. */
+export function smsEnabled(settings) {
+  return SMS_FALLBACK_AVAILABLE && !!settings.smsFallback && smsConfigured();
+}
+
+/**
+ * Det lilla som behövs för att avgöra om klockan har något att göra: inställningarna och dagens
+ * körda steg (två små frågor). Resten (loadDay) hämtas bara när ett steg faktiskt ska köras.
+ */
+export async function loadFlowState(now = new Date()) {
+  const day = stockholmDay(now);
+  const [settingsRows, runs] = await Promise.all([
+    sbSelect("order_automation_settings", "select=*&id=eq.1"),
+    sbSelect("order_flow_runs", `select=step,status&day=eq.${day}`),
+  ]);
+  const settings = settingsFromRow(settingsRows[0]);
+  const handled = new Set(runs.map(r => r.step));
+  const due = dueReminderStep(settings, now, handled, settings.timesChangedAt);
+  const sendDue = dueSendStep(settings, now, handled, settings.timesChangedAt);
+  return { day, settings, runs, due, sendDue, sms: smsEnabled(settings) };
+}
+
+// Schema-appen (PersonalKollen) läses bara, med anon-nyckeln: dagens pass, restaurangerna och
+// personalens telefonnummer. null = schemat går inte att läsa (då gäller ansvarig/historiken).
+async function loadSchemaDay(day) {
+  const url = process.env.SCHEMA_SUPABASE_URL || process.env.VITE_SCHEMA_SUPABASE_URL;
+  const key = process.env.SCHEMA_SUPABASE_ANON_KEY || process.env.VITE_SCHEMA_SUPABASE_ANON_KEY;
+  if (!url || !key) return null;
+  const get = async path => {
+    const res = await fetch(`${url}/rest/v1/${path}`, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+    if (!res.ok) throw new Error(`Schema ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return res.json();
+  };
+  const [shifts, restaurants, people] = await Promise.all([
+    get(`shifts?select=restaurant_id,start_time,end_time,employees(name)&date=eq.${day}&employee_id=not.is.null`),
+    get("restaurants?select=id,name"),
+    get("employees?select=name,phone").catch(() => []),
+  ]);
+  const byRestaurant = new Map();
+  for (const s of shifts) {
+    const emp = Array.isArray(s.employees) ? s.employees[0] : s.employees;
+    if (!emp?.name) continue;
+    const rows = byRestaurant.get(s.restaurant_id) ?? [];
+    rows.push({ name: emp.name, start: String(s.start_time).slice(0, 5), end: String(s.end_time).slice(0, 5) });
+    byRestaurant.set(s.restaurant_id, rows);
+  }
+  return { restaurants, byRestaurant, people: people.filter(p => p?.name) };
+}
+
+/** Allt som behövs för att räkna ut och skicka dagens påminnelser. */
+export async function loadDay(now = new Date()) {
+  const day = stockholmDay(now);
+  const since = encodeURIComponent(new Date(now.getTime() - 36 * 3600_000).toISOString());
+  const [
+    settingsRows, locations, employees, contacts, subs, activity, configs, locSettings, orderers, orders, gaps, runs,
+  ] = await Promise.all([
+    sbSelect("order_automation_settings", "select=*&id=eq.1"),
+    sbSelect("locations", "select=id,name&order=name"),
+    sbSelect("employees", "select=id,name,active,location_id,employee_locations(location_id)"),
+    sbSelect("employee_contacts", "select=employee_id,phone"),
+    sbSelect("staff_push_subscriptions", "select=id,employee_id,endpoint,p256dh,auth"),
+    sbRpc("order_activity", { p_weeks: 12 }),
+    sbSelect("order_expectations", "select=location_id,vendor,mode,weekdays,responsible_id,reserve_id"),
+    sbSelect("order_location_settings", "select=location_id,responsible_id,reserve_id,schema_mode,schema_restaurant_id"),
+    sbRpc("location_orderers", { p_weeks: 12 }),
+    sbSelect("orders",
+      `select=id,location_id,created_at,status,deleted_at,no_order_vendor,items:order_items(vendor_override,product:products(vendor))&deleted_at=is.null&created_at=gte.${since}`),
+    sbSelect("order_gap_dismissals", `select=location_id,vendor&day=eq.${day}`),
+    sbSelect("order_flow_runs", `select=step,status&day=eq.${day}`),
+  ]);
+
+  let schema = null;
+  let schemaError = null;
+  try { schema = await loadSchemaDay(day); } catch (err) { schemaError = err.message; }
+
+  const locSettingById = new Map(locSettings.map(s => [s.location_id, s]));
+  const shifts = new Map();
+  for (const loc of locations) {
+    const s = locSettingById.get(loc.id);
+    const r = schema ? resolveRestaurant(loc.name, schema.restaurants, s?.schema_mode ?? "auto", s?.schema_restaurant_id ?? null) : null;
+    shifts.set(loc.id, r ? (schema.byRestaurant.get(r.id) ?? []) : null);
+  }
+
+  const regulars = new Map();
+  for (const r of orderers) regulars.set(r.location_id, [...(regulars.get(r.location_id) ?? []), r.employee_name]);
+
+  const expectConfigs = configs.map(c => ({
+    locationId: c.location_id, vendor: c.vendor, mode: c.mode, weekdays: c.weekdays ?? [],
+    responsibleId: c.responsible_id, reserveId: c.reserve_id,
+  }));
+
+  return {
+    now, day,
+    settings: settingsFromRow(settingsRows[0]),
+    smsEnabled: smsEnabled(settingsFromRow(settingsRows[0])),
+    locations,
+    locationById: new Map(locations.map(l => [l.id, l])),
+    employees,
+    phoneByEmployee: new Map(contacts.map(c => [c.employee_id, c.phone])),
+    subs,
+    activity,
+    expectConfigs,
+    locSettingById,
+    regulars,
+    orders,
+    hiddenGaps: new Set(gaps.map(g => `${g.location_id}|${g.vendor}`)),
+    runs,
+    shifts,
+    schemaPeople: schema?.people ?? [],
+    schemaError,
+  };
+}
+
+/** Par (butik × leverantör) som väntas i dag och saknar både order och besked. */
+export function waitingPairs(ctx) {
+  const expectations = resolveExpectations(ctx.activity, ctx.day, ctx.expectConfigs);
+  const columns = buildColumns({
+    locationIds: ctx.locations.map(l => l.id),
+    orders: ctx.orders,
+    expectations,
+    hiddenGaps: ctx.hiddenGaps,
+    duplicates: [],
+    today: ctx.day,
+  });
+  return [...columns.values()].flatMap(c => c.waiting.map(w => ({ locationId: c.locationId, vendor: w.vendor })));
+}
+
+/** Samma personer som tavlan visar: ansvarig/reserv (inställt), schemat och historiken. */
+export function peopleFor(ctx, locationId, vendor) {
+  const nameOf = id => ctx.employees.find(e => e.id === id)?.name ?? null;
+  const loc = ctx.locSettingById.get(locationId);
+  const cfg = ctx.expectConfigs.find(c => c.locationId === locationId && c.vendor === vendor);
+  const { responsible, reserve } = responsibleFor(
+    loc ? { responsibleId: loc.responsible_id, reserveId: loc.reserve_id } : null,
+    cfg ? { responsibleId: cfg.responsibleId, reserveId: cfg.reserveId } : null,
+    nameOf,
+  );
+  const regulars = ctx.regulars.get(locationId) ?? [];
+  const pick = pickOrderer({ responsible, reserve, regulars, shifts: ctx.shifts.get(locationId) ?? null });
+  return { orderer: pick.name, responsible, reserve, regulars };
+}
+
+/** wOrder-personen bakom ett namn (butikens personal först), deras push-enheter och telefon. */
+export function contactFor(ctx, name, locationId) {
+  const active = ctx.employees.filter(e => e.active !== false);
+  const local = active.filter(e => e.location_id === locationId || e.employee_locations?.some(l => l.location_id === locationId));
+  const emp = findByName(name, local) ?? findByName(name, active);
+  const subs = emp ? ctx.subs.filter(s => s.employee_id === emp.id) : [];
+  const phone = toE164(emp ? ctx.phoneByEmployee.get(emp.id) : null) ?? toE164(findByName(name, ctx.schemaPeople)?.phone);
+  return { employeeId: emp?.id ?? null, subs, phone };
+}
+
+// ── Skicka ─────────────────────────────────────────────────────────────────────
+
+let vapidReady = false;
+function setupVapid() {
+  if (vapidReady) return true;
+  const pub = process.env.VAPID_PUBLIC_KEY;
+  const priv = process.env.VAPID_PRIVATE_KEY;
+  if (!pub || !priv) return false;
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@woso.se", pub, priv);
+  vapidReady = true;
+  return true;
+}
+
+/**
+ * Push till alla enheterna i `subs`. Döda prenumerationer (404/410) tas bort ur `table`
+ * (personalens staff_push_subscriptions, eller backoffice push_subscriptions).
+ */
+export async function pushTo(subs, payload, table = "staff_push_subscriptions") {
+  if (!setupVapid()) return { sent: 0, error: "VAPID-nycklar saknas" };
+  let sent = 0;
+  let error = null;
+  for (const sub of subs) {
+    try {
+      await webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+        JSON.stringify(payload),
+        { TTL: 4 * 3600, urgency: "high" },
+      );
+      sent++;
+    } catch (err) {
+      error = `push ${err.statusCode ?? ""} ${err.message ?? ""}`.trim();
+      if (err.statusCode === 404 || err.statusCode === 410) {
+        await sbDelete(table, `id=eq.${sub.id}`).catch(() => {});
+      }
+    }
+  }
+  return { sent, error: sent ? null : error };
+}
+
+/**
+ * Skickar en notis (en mottagare, en butik, en eller flera leverantörer) och loggar den i
+ * order_reminders. Raderna skrivs först: finns de redan (samma steg, dag, butik, leverantör och
+ * person) har någon annan skickat och inget skickas. Push först; utan push direkt SMS.
+ */
+export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
+  const loc = ctx.locationById.get(notice.locationId);
+  const vendors = notice.items.map(i => i.vendor);
+  const contact = contactFor(ctx, notice.recipient, notice.locationId);
+  const summary = {
+    location: loc?.name ?? notice.locationId,
+    recipient: notice.recipient,
+    vendors,
+    push: contact.subs.length > 0,
+    phone: !!contact.phone,
+  };
+  if (dry || !loc) return { ...summary, channel: contact.subs.length ? "push" : contact.phone && ctx.smsEnabled ? "sms" : "none", dry: true };
+
+  const token = randomUUID();
+  const rows = notice.items.map(i => ({
+    day: ctx.day,
+    step: kind,
+    location_id: notice.locationId,
+    vendor: i.vendor,
+    employee_id: contact.employeeId,
+    recipient_name: notice.recipient,
+    role: i.role,
+    channel: "none",
+    status: "no_contact",
+    token,
+  }));
+  try {
+    await sbInsert("order_reminders", rows);
+  } catch (err) {
+    // Unik nyckel: redan påmind i dag för det här steget
+    if (String(err.message).includes("order_reminders_once") || String(err.message).includes("duplicate")) {
+      return { ...summary, channel: "none", status: "already_sent" };
+    }
+    throw err;
+  }
+
+  const path = reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
+  const patch = { channel: "none", status: "no_contact", error: null };
+
+  if (contact.subs.length) {
+    const { title, body } = reminderMessage(kind, loc.name, vendors);
+    const r = await pushTo(contact.subs, { kind: "reminder", title, body, url: path, token, tag: `remind-${loc.id}` });
+    if (r.sent) Object.assign(patch, { channel: "push", status: "sent" });
+    else Object.assign(patch, { status: "failed", error: r.error });
+  }
+
+  if (patch.status !== "sent") {
+    if (!ctx.smsEnabled) {
+      patch.sms_status = "skipped";
+    } else if (!contact.phone) {
+      patch.sms_status = "no_phone";
+    } else {
+      const s = await sendSms(contact.phone, reminderSms(kind, loc.name, vendors, notice.recipient, APP_URL + path));
+      Object.assign(patch, { sms_at: new Date().toISOString(), sms_status: s.ok ? "sent" : "failed", sms_error: s.ok ? null : s.error });
+      if (s.ok) Object.assign(patch, { channel: "sms", status: "sent" });
+      else Object.assign(patch, { channel: "sms", status: "failed", error: s.error });
+    }
+  }
+
+  await sbUpdate("order_reminders", `token=eq.${token}`, patch);
+  return { ...summary, channel: patch.channel, status: patch.status, smsStatus: patch.sms_status ?? null, error: patch.error ?? null };
+}
+
+/**
+ * SMS-reserven: pushar som inte öppnats inom 30 minuter får ett SMS, om leverantören
+ * fortfarande väntar. Raden låses först (sms_at sätts), så att två anrop inte skickar två SMS.
+ */
+export async function smsSweep(ctx, { dry = false } = {}) {
+  if (!ctx.smsEnabled) return [];
+  const rows = await sbSelect("order_reminders",
+    `select=token,location_id,vendor,channel,status,sent_at,opened_at,sms_at,recipient_name,employee_id,step&day=eq.${ctx.day}&channel=eq.push&opened_at=is.null&sms_at=is.null`);
+  if (!rows.length) return [];
+  const waiting = new Set(waitingPairs(ctx).map(p => `${p.locationId}|${p.vendor}`));
+  const due = smsFallbackDue(rows, ctx.now, (l, v) => waiting.has(`${l}|${v}`));
+  const out = [];
+  for (const [token, vendors] of due) {
+    const first = rows.find(r => r.token === token);
+    const loc = ctx.locationById.get(first.location_id);
+    const contact = contactFor(ctx, first.recipient_name, first.location_id);
+    const summary = { location: loc?.name, recipient: first.recipient_name, vendors, phone: !!contact.phone };
+    if (dry) { out.push({ ...summary, dry: true }); continue; }
+
+    const claimed = await sbUpdate("order_reminders", `token=eq.${token}&sms_at=is.null`,
+      { sms_at: new Date().toISOString(), sms_status: "skipped" });
+    if (!claimed.length) continue;
+    if (!contact.phone || !loc) {
+      await sbUpdate("order_reminders", `token=eq.${token}`, { sms_status: "no_phone" });
+      out.push({ ...summary, smsStatus: "no_phone" });
+      continue;
+    }
+    const kind = first.step === "check" ? "check" : "remind";
+    const url = APP_URL + reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
+    const s = await sendSms(contact.phone, reminderSms(kind, loc.name, vendors, first.recipient_name, url));
+    await sbUpdate("order_reminders", `token=eq.${token}`, { sms_status: s.ok ? "sent" : "failed", sms_error: s.ok ? null : s.error });
+    out.push({ ...summary, smsStatus: s.ok ? "sent" : "failed", error: s.ok ? null : s.error });
+  }
+  return out;
+}
+
+// ── Körningar per dag och steg ─────────────────────────────────────────────────
+
+/** true = det här anropet fick steget; false = det är redan kört (eller körs) i dag. */
+export async function claimRun(day, step, status = "running") {
+  const rows = await sbInsertIgnore("order_flow_runs",
+    { day, step, status, ...(status !== "running" && { finished_at: new Date().toISOString() }) }, "day,step");
+  return rows.length > 0;
+}
+
+export function finishRun(day, step, status, summary) {
+  return sbUpdate("order_flow_runs", `day=eq.${day}&step=eq.${step}`, {
+    status, summary, finished_at: new Date().toISOString(),
+  });
+}

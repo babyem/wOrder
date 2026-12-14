@@ -1,0 +1,955 @@
+// GENERERAD FIL — ändra inte här. Källa: src/lib/orderFlow.ts. Bygg om: npm run gen:server
+
+// src/lib/slug.ts
+function toSlug(name) {
+  return name.toLowerCase().replace(/[åä]/g, "a").replace(/ö/g, "o").replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
+}
+
+// src/lib/vendorSplit.js
+var norm = (s) => (s ?? "").trim().toLowerCase();
+function splitQuantity(quantity, share) {
+  if (!(share > 0)) return 0;
+  if (share >= 1) return quantity;
+  return Math.min(quantity, Math.ceil(quantity * share - 1e-9));
+}
+function splitLines(rules, location, lines) {
+  const applicable = (rules ?? []).filter((r) => norm(r.location) === norm(location) && r.label?.trim());
+  if (!applicable.length) return [{ label: location, lines }];
+  let rest = lines.map((l) => ({ ...l }));
+  const blocks = [];
+  for (const rule of applicable) {
+    const shares = new Map((rule.items ?? []).map((i) => [i.product_id, Number(i.share)]));
+    const taken = [];
+    for (const line of rest) {
+      if (!shares.has(line.product_id)) continue;
+      const qty = splitQuantity(line.quantity, shares.get(line.product_id));
+      if (qty <= 0) continue;
+      taken.push({ ...line, quantity: qty });
+      line.quantity -= qty;
+    }
+    if (taken.length) blocks.push({ label: rule.label.trim(), lines: taken });
+    rest = rest.filter((l) => l.quantity > 0);
+  }
+  if (rest.length) blocks.push({ label: location, lines: rest });
+  return blocks;
+}
+function formatSplitText(rules, location, lines, formatLine) {
+  const blocks = splitLines(rules, location, lines);
+  if (blocks.length === 1 && blocks[0].label === location) {
+    return `${location}
+
+${blocks[0].lines.map(formatLine).join("\n")}`;
+  }
+  return blocks.map((b) => `${b.label}
+${b.lines.map(formatLine).join("\n")}`).join("\n\n");
+}
+
+// src/lib/vendorMerge.js
+var VENDOR_LOCATION_MERGE = {
+  kho: {
+    "izakai emporia": "Woso Emporia",
+    "lets grab": "Woso Triangeln"
+  }
+};
+var norm2 = (s) => (s ?? "").trim().toLowerCase();
+function sendLocationName(vendorName, locationName, rulesByVendor = VENDOR_LOCATION_MERGE) {
+  return rulesByVendor[norm2(vendorName)]?.[norm2(locationName)] ?? locationName;
+}
+
+// src/lib/orderEmail.ts
+function orderEmail(locationName, vendorName, items, vendor, overrides = {}) {
+  const vendorOf = overrides.vendorOf ?? ((i) => i.vendor_override ?? i.product?.vendor ?? "—");
+  const unitOf = overrides.unitOf ?? ((i) => i.unit_override ?? i.product?.unit ?? "");
+  const excluded = overrides.excluded ?? ((i) => !!i.notify_excluded);
+  const sendLocation = sendLocationName(vendorName, locationName);
+  const lines = items.filter((i) => vendorOf(i) === vendorName && !excluded(i));
+  const hideUnit = vendor?.hide_unit ?? false;
+  const isTingstad = vendorName.toLowerCase().includes("tingstad");
+  const body = formatSplitText(vendor?.split_rules, sendLocation, lines, (i) => {
+    const unit = hideUnit ? "" : ` ${unitOf(i)}`;
+    const name = i.product?.vendor_name ?? i.product?.name ?? "?";
+    const artnr = i.product?.tingstad_id || i.product?.tingstad_alt_id;
+    const prefix = isTingstad && artnr ? `${artnr} — ` : "";
+    return `${prefix}${name}: ${i.quantity}${unit}`;
+  });
+  return {
+    subject: `Order – ${sendLocation}`,
+    bccSubject: `Order ${vendorName} – ${sendLocation}${sendLocation !== locationName ? ` (${locationName})` : ""}`,
+    body,
+    lines: lines.length
+  };
+}
+
+// src/lib/suggest.ts
+var median = (xs) => {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+};
+
+// src/lib/qtyAnomaly.ts
+var QTY_SENSITIVITIES = [
+  { value: "normal", label: "Normal", z: 2, help: "Säger till vid tydliga avvikelser. Runt 6 varningar på 60 dagar med dagens ordrar." },
+  { value: "calm", label: "Lugn", z: 2.5, help: "Bara stora avvikelser. Runt 2 varningar på 60 dagar." },
+  { value: "quiet", label: "Mycket lugn", z: 3, help: "Nästan bara rena felslag, som en extra nolla. 1–2 varningar på 60 dagar." }
+];
+var MIN_HISTORY = 4;
+var HISTORY_SIZE = 8;
+var RED_Z = 5;
+var RED_OVER_MAX = 1.5;
+var LOW_Z = -3;
+var LOW_MIN_USUAL = 4;
+var MAX_GAP_FACTOR = 2;
+var MAX_ORDER_FACTOR = 2;
+var ORDER_FACTOR_MIN_LINES = 3;
+var ORDER_FACTOR_TRIGGER = 1.3;
+var PEER_UP = 1.5;
+var MAD_TO_SD = 1.4826;
+var DAY = 864e5;
+var clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+var noise = (expected, swing) => Math.max(swing, Math.sqrt(Math.max(expected, 0)), 1);
+function baseline(history) {
+  if (history.length < MIN_HISTORY) return null;
+  const qtys = history.map((h) => h.qty);
+  const usual = median(qtys);
+  const swing = median(qtys.map((q) => Math.abs(q - usual))) * MAD_TO_SD;
+  const times = history.map((h) => new Date(h.at).getTime()).sort((a, b) => b - a);
+  const gaps = [];
+  for (let i = 0; i < times.length - 1; i++) gaps.push((times[i] - times[i + 1]) / DAY);
+  return {
+    n: history.length,
+    usual,
+    min: Math.min(...qtys),
+    max: Math.max(...qtys),
+    swing,
+    usualGap: gaps.length ? median(gaps) : null
+  };
+}
+function orderFactor(lines) {
+  const ratios = lines.filter((l) => l.usual > 0).map((l) => l.qty / l.usual);
+  if (ratios.length < ORDER_FACTOR_MIN_LINES) return 1;
+  const m = median(ratios);
+  return m >= ORDER_FACTOR_TRIGGER ? Math.min(m, MAX_ORDER_FACTOR) : 1;
+}
+function suggestFix(qty, level, base, expected) {
+  const fix = level === "low" ? Math.round(base.usual) : Math.max(1, Math.round(expected));
+  if (level !== "low") {
+    const plausible = (v) => v >= base.usual * 0.5 && v <= base.max * 1.25;
+    const candidates = [];
+    if (qty >= 10 && qty % 10 === 0) candidates.push(qty / 10);
+    const s = String(qty);
+    if (/^(\d)\1+$/.test(s)) candidates.push(Number(s[0]));
+    const typo = candidates.find(plausible);
+    if (typo !== void 0) return typo;
+  }
+  return fix > 0 && fix !== qty ? fix : null;
+}
+function checkQty(input) {
+  const base = baseline(input.history);
+  if (!base) return null;
+  const { qty } = input;
+  const zLimit = QTY_SENSITIVITIES.find((s) => s.value === (input.sensitivity ?? "normal"))?.z ?? 2;
+  const newest = Math.max(...input.history.map((h) => new Date(h.at).getTime()));
+  const daysSince = Number.isFinite(newest) ? (new Date(input.orderedAt).getTime() - newest) / DAY : null;
+  const gapFactor = daysSince !== null && base.usualGap !== null ? clamp(daysSince / Math.max(base.usualGap, 1), 1, MAX_GAP_FACTOR) : 1;
+  const ordF = clamp(input.orderFactor ?? 1, 1, MAX_ORDER_FACTOR);
+  const expected = base.usual * gapFactor * ordF;
+  const z = (qty - expected) / noise(expected, base.swing);
+  const zLow = (qty - base.usual) / noise(base.usual, base.swing);
+  let level = null;
+  if (qty > base.max && z >= RED_Z && qty >= base.max * RED_OVER_MAX) level = "red";
+  else if (qty > base.max && z >= zLimit) level = "amber";
+  else if (base.usual >= LOW_MIN_USUAL && qty < base.min && zLow <= LOW_Z) level = "low";
+  const peersUp = (input.peers ?? []).filter((p) => p.usual !== null && p.usual > 0 && p.qty >= p.usual * PEER_UP).length;
+  let downgraded = false;
+  if (peersUp > 0 && (level === "red" || level === "amber")) {
+    level = level === "red" ? "amber" : null;
+    downgraded = true;
+  }
+  return {
+    level,
+    qty,
+    base,
+    expected,
+    z,
+    daysSince,
+    gapFactor,
+    orderFactor: ordF,
+    peersUp,
+    downgraded,
+    suggested: level ? suggestFix(qty, level, base, expected) : null
+  };
+}
+var NUM = new Intl.NumberFormat("sv-SE", { maximumFractionDigits: 1 });
+function flagOrders(orders, rows, sensitivity = "normal") {
+  const byKey = new Map(rows.map((r) => [`${r.order_id}|${r.product_id}`, r]));
+  const flags = [];
+  for (const order of orders) {
+    if (order.status !== "pending" || order.no_order_vendor) continue;
+    const groups = /* @__PURE__ */ new Map();
+    for (const item of order.items) {
+      if (!item.product_id) continue;
+      groups.set(item.product_id, [...groups.get(item.product_id) ?? [], item]);
+    }
+    const lines = [...groups.entries()].map(([productId, items]) => {
+      const row = byKey.get(`${order.id}|${productId}`);
+      const history = row ? row.hist_qty.map((qty, i) => ({ qty, at: row.hist_at[i] })) : [];
+      return {
+        productId,
+        items,
+        qty: items.reduce((s, i) => s + i.quantity, 0),
+        history,
+        peers: row?.peers ?? [],
+        base: baseline(history)
+      };
+    });
+    for (const line of lines) {
+      const ordF = orderFactor(lines.filter((l) => l !== line && l.base).map((l) => ({ qty: l.qty, usual: l.base.usual })));
+      const check = checkQty({ qty: line.qty, orderedAt: order.created_at, history: line.history, peers: line.peers, orderFactor: ordF, sensitivity });
+      if (!check?.level) continue;
+      const confirmed = line.items.every((i) => i.qty_confirmed != null && i.qty_confirmed === i.quantity);
+      if (confirmed) continue;
+      const first = line.items[0];
+      flags.push({
+        key: `${order.id}|${line.productId}`,
+        orderId: order.id,
+        locationId: order.location_id,
+        productId: line.productId,
+        itemIds: line.items.map((i) => i.id),
+        locationName: order.location?.name ?? "",
+        productName: first.product?.name ?? "?",
+        unit: first.unit_override || first.product?.unit || "",
+        vendor: first.vendor_override ?? first.product?.vendor ?? "",
+        check,
+        history: line.history
+      });
+    }
+  }
+  return flags;
+}
+
+// src/lib/orderFlow.ts
+var TZ = "Europe/Stockholm";
+var dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+var clockFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+var stockholmDay = (d) => dayFormat.format(typeof d === "string" ? new Date(d) : d);
+var stockholmClock = (d) => clockFormat.format(typeof d === "string" ? new Date(d) : d);
+var parseDay = (day) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return Date.UTC(y, m - 1, d);
+};
+var addDays = (day, n) => new Date(parseDay(day) + n * 864e5).toISOString().slice(0, 10);
+var weekdayOf = (day) => new Date(parseDay(day)).getUTCDay();
+var isWeekend = (day) => {
+  const w = weekdayOf(day);
+  return w === 0 || w === 6;
+};
+var toMinutes = (t) => {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + (m || 0);
+};
+function formatCountdown(minutes) {
+  const m = Math.max(0, Math.round(minutes));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h} h ${rest} min` : `${h} h`;
+}
+var effectiveVendor = (item) => item.vendor_override ?? item.product?.vendor ?? null;
+var EXPECT_DEFAULTS = { weeks: 12, minHits: 3, minShare: 0.5, recentWeeks: 6, recentMinHits: 3 };
+var pairKey = (locationId, vendor) => `${locationId}|${vendor}`;
+function expectedVendors(activity, day, opts = EXPECT_DEFAULTS) {
+  return pairStats(activity, day, opts).filter((p) => p.expected).map(({ expected: _expected, ...e }) => e);
+}
+var byUsualTime = (a, b) => a.locationId.localeCompare(b.locationId) || (a.usualTime ?? "99").localeCompare(b.usualTime ?? "99") || a.vendor.localeCompare(b.vendor, "sv");
+function pairStats(activity, day, opts = EXPECT_DEFAULTS) {
+  const from = addDays(day, -opts.weeks * 7);
+  const weekday = weekdayOf(day);
+  const byPair = /* @__PURE__ */ new Map();
+  for (const row of activity) {
+    if (!row.vendor || row.day >= day || row.day < from) continue;
+    const key = pairKey(row.location_id, row.vendor);
+    const list = byPair.get(key) ?? [];
+    list.push(row);
+    byPair.set(key, list);
+  }
+  const result = [];
+  for (const rows of byPair.values()) {
+    const firstDay = rows.reduce((min, r) => r.day < min ? r.day : min, rows[0].day);
+    const lastDay = rows.reduce((max, r) => r.day > max ? r.day : max, rows[0].day);
+    const hitDays = new Set(rows.filter((r) => weekdayOf(r.day) === weekday).map((r) => r.day));
+    const count = (weeks) => {
+      let observed2 = 0;
+      let hits2 = 0;
+      for (let k = 1; k <= weeks; k++) {
+        const d = addDays(day, -7 * k);
+        if (d < firstDay) break;
+        observed2++;
+        if (hitDays.has(d)) hits2++;
+      }
+      return { observed: observed2, hits: hits2 };
+    };
+    const long = count(opts.weeks);
+    const recent = count(opts.recentWeeks);
+    const longOk = long.observed > 0 && long.hits >= opts.minHits && long.hits / long.observed >= opts.minShare;
+    const recentOk = recent.hits >= opts.recentMinHits;
+    const { hits, observed } = longOk || !recentOk ? long : recent;
+    const times = rows.filter((r) => r.kind === "order" && r.first_time && hitDays.has(r.day)).map((r) => r.first_time).sort();
+    result.push({
+      locationId: rows[0].location_id,
+      vendor: rows[0].vendor,
+      hits,
+      observed,
+      usualTime: times.length ? times[Math.floor((times.length - 1) / 2)] : null,
+      lastDay,
+      source: "auto",
+      expected: longOk || recentOk
+    });
+  }
+  return result.sort(byUsualTime);
+}
+function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS) {
+  const stats = pairStats(activity, day, opts);
+  const statByPair = new Map(stats.map((s) => [pairKey(s.locationId, s.vendor), s]));
+  const configByPair = new Map(configs.map((c) => [pairKey(c.locationId, c.vendor), c]));
+  const weekday = weekdayOf(day);
+  const result = [];
+  for (const { expected, ...s } of stats) {
+    const c = configByPair.get(pairKey(s.locationId, s.vendor));
+    if (expected && (!c || c.mode === "auto")) result.push(s);
+  }
+  for (const c of configs) {
+    if (c.mode !== "fixed" || !c.weekdays.includes(weekday)) continue;
+    const s = statByPair.get(pairKey(c.locationId, c.vendor));
+    result.push({
+      locationId: c.locationId,
+      vendor: c.vendor,
+      hits: s?.hits ?? 0,
+      observed: s?.observed ?? 0,
+      usualTime: s?.usualTime ?? null,
+      lastDay: s?.lastDay ?? null,
+      source: "fixed"
+    });
+  }
+  return result.sort(byUsualTime);
+}
+function weekdayStats(activity, today, opts = EXPECT_DEFAULTS) {
+  const out = /* @__PURE__ */ new Map();
+  for (let k = 1; k <= 7; k++) {
+    const day = addDays(today, k);
+    for (const s of pairStats(activity, day, opts)) {
+      const key = pairKey(s.locationId, s.vendor);
+      const list = out.get(key) ?? [];
+      list.push({ weekday: weekdayOf(day), hits: s.hits, observed: s.observed, expected: s.expected });
+      out.set(key, list);
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => MONDAY_FIRST.indexOf(a.weekday) - MONDAY_FIRST.indexOf(b.weekday));
+  return out;
+}
+var MONDAY_FIRST = [1, 2, 3, 4, 5, 6, 0];
+var WEEKDAY_SHORT = ["sön", "mån", "tis", "ons", "tor", "fre", "lör"];
+function formatWeekdays(days) {
+  const set = new Set(days);
+  if (set.size === 7) return "alla dagar";
+  if (set.size === 5 && [1, 2, 3, 4, 5].every((d) => set.has(d))) return "mån–fre";
+  return MONDAY_FIRST.filter((d) => set.has(d)).map((d) => WEEKDAY_SHORT[d]).join(", ");
+}
+var duplicateKey = (vendor, orderIds) => `${vendor}|${[...orderIds].sort().join(",")}`;
+var isOpenOrder = (o) => o.status === "pending" && !o.deleted_at && !o.no_order_vendor;
+function vendorLines(order, vendor) {
+  const lines = /* @__PURE__ */ new Map();
+  for (const item of order.items) {
+    if (item.notify_excluded || effectiveVendor(item) !== vendor) continue;
+    lines.set(item.product_id, (lines.get(item.product_id) ?? 0) + item.quantity);
+  }
+  return lines;
+}
+var sameLines = (a, b) => a.size === b.size && [...a].every(([pid, qty]) => b.get(pid) === qty);
+function findDuplicates(orders, dismissed = /* @__PURE__ */ new Set()) {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const order of orders) {
+    if (!isOpenOrder(order)) continue;
+    const done = new Set(order.done_vendors ?? []);
+    const day = stockholmDay(order.created_at);
+    const vendors = new Set(order.items.map(effectiveVendor).filter((v) => !!v && !done.has(v)));
+    for (const vendor of vendors) {
+      const lines = vendorLines(order, vendor);
+      if (lines.size === 0) continue;
+      const key = `${order.location_id}|${vendor}|${day}`;
+      const list = buckets.get(key) ?? [];
+      list.push({ order, lines });
+      buckets.set(key, list);
+    }
+  }
+  const groups = [];
+  for (const [bucketKey, entries] of buckets) {
+    if (entries.length < 2) continue;
+    const [locationId, vendor, day] = bucketKey.split("|");
+    entries.sort((a, b) => a.order.created_at.localeCompare(b.order.created_at));
+    const parent = entries.map((_, i) => i);
+    const find = (i) => parent[i] === i ? i : parent[i] = find(parent[i]);
+    const owners = /* @__PURE__ */ new Map();
+    entries.forEach((e, i) => {
+      for (const pid of e.lines.keys()) owners.set(pid, [...owners.get(pid) ?? [], i]);
+    });
+    for (const idx of owners.values()) {
+      for (const i of idx.slice(1)) parent[find(i)] = find(idx[0]);
+    }
+    const components = /* @__PURE__ */ new Map();
+    entries.forEach((_, i) => components.set(find(i), [...components.get(find(i)) ?? [], i]));
+    for (const members of components.values()) {
+      if (members.length < 2) continue;
+      const group = members.map((i) => entries[i]);
+      const orderIds = group.map((g) => g.order.id);
+      const key = duplicateKey(vendor, orderIds);
+      if (dismissed.has(key)) continue;
+      const shared = [...owners].filter(([, idx]) => idx.filter((i) => members.includes(i)).length >= 2).length;
+      groups.push({
+        key,
+        locationId,
+        vendor,
+        day,
+        orderIds,
+        rows: Object.fromEntries(group.map((g) => [g.order.id, g.lines.size])),
+        shared,
+        identical: group.every((g) => sameLines(g.lines, group[0].lines))
+      });
+    }
+  }
+  return groups;
+}
+function laterOrders(group, orders) {
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  const keep = byId.get(group.orderIds[0]);
+  if (!keep) throw new Error("Ordern som ska behållas finns inte längre");
+  const later = group.orderIds.slice(1).map((id) => {
+    const o = byId.get(id);
+    if (!o) throw new Error("En av ordrarna finns inte längre");
+    return o;
+  });
+  return { keep, later };
+}
+function removalSteps(later, vendor) {
+  const deleteItemIds = [];
+  const softDeleteOrderIds = [];
+  for (const o of later) {
+    if (o.items.every((i) => effectiveVendor(i) === vendor)) softDeleteOrderIds.push(o.id);
+    else deleteItemIds.push(...o.items.filter((i) => effectiveVendor(i) === vendor).map((i) => i.id));
+  }
+  return { deleteItemIds, softDeleteOrderIds };
+}
+function planDuplicateRemove(group, orders) {
+  const { keep, later } = laterOrders(group, orders);
+  const kept = vendorLines(keep, group.vendor);
+  const onlyInLater = /* @__PURE__ */ new Set();
+  for (const o of later) for (const pid of vendorLines(o, group.vendor).keys()) if (!kept.has(pid)) onlyInLater.add(pid);
+  return {
+    keepId: keep.id,
+    quantityUpdates: [],
+    inserts: [],
+    ...removalSteps(later, group.vendor),
+    onlyInLater: onlyInLater.size
+  };
+}
+function planDuplicateMerge(group, orders) {
+  const { keep, later } = laterOrders(group, orders);
+  const keepItems = /* @__PURE__ */ new Map();
+  for (const item of keep.items) {
+    if (item.notify_excluded || effectiveVendor(item) !== group.vendor || keepItems.has(item.product_id)) continue;
+    keepItems.set(item.product_id, { id: item.id, quantity: item.quantity });
+  }
+  const updates = /* @__PURE__ */ new Map();
+  const inserts = /* @__PURE__ */ new Map();
+  const onlyInLater = /* @__PURE__ */ new Set();
+  for (const o of later) {
+    for (const item of o.items) {
+      if (item.notify_excluded || effectiveVendor(item) !== group.vendor) continue;
+      const existing = keepItems.get(item.product_id);
+      if (existing) {
+        const best = Math.max(updates.get(existing.id) ?? existing.quantity, item.quantity);
+        if (best !== existing.quantity) updates.set(existing.id, best);
+        continue;
+      }
+      onlyInLater.add(item.product_id);
+      const pending = inserts.get(item.product_id);
+      if (pending) pending.quantity = Math.max(pending.quantity, item.quantity);
+      else inserts.set(item.product_id, {
+        order_id: keep.id,
+        product_id: item.product_id,
+        quantity: item.quantity,
+        // Behåll leverantören explicit om raden var flyttad i den senare ordern
+        vendor_override: item.vendor_override ?? null,
+        unit_override: item.unit_override ?? null,
+        notify_excluded: false
+      });
+    }
+  }
+  return {
+    keepId: keep.id,
+    quantityUpdates: [...updates].map(([id, quantity]) => ({ id, quantity })),
+    inserts: [...inserts.values()],
+    ...removalSteps(later, group.vendor),
+    onlyInLater: onlyInLater.size
+  };
+}
+var normalizeName = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+function sameName(a, b) {
+  const x = normalizeName(a);
+  const y = normalizeName(b);
+  if (!x || !y) return false;
+  return x === y || x.split(" ")[0] === y.split(" ")[0];
+}
+var shiftMinutes = (s) => toMinutes(s.end) - toMinutes(s.start);
+function pickOrderer({ responsible, reserve, regulars, shifts }) {
+  const regular = responsible || regulars[0] || null;
+  const regularSource = responsible ? "responsible" : "regular";
+  if (shifts === null) {
+    return { name: regular, start: null, end: null, reserve: false, regular, regularOff: false, source: regular ? regularSource : "none" };
+  }
+  const onShift = (name) => name ? shifts.find((s) => sameName(s.name, name)) : void 0;
+  const pick = (shift, name, source, isReserve) => ({
+    name,
+    start: shift.start,
+    end: shift.end,
+    reserve: isReserve,
+    regular,
+    regularOff: isReserve && !!regular,
+    source
+  });
+  const regularShift = onShift(regular);
+  if (regular && regularShift) return pick(regularShift, regular, regularSource, false);
+  const backups = [reserve, ...responsible ? [] : regulars.slice(1)].filter((n) => !!n && !(regular && sameName(n, regular)));
+  for (const name of backups) {
+    const s = onShift(name);
+    if (s) return pick(s, name, "reserve", true);
+  }
+  const longest = [...shifts].sort((a, b) => shiftMinutes(b) - shiftMinutes(a) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name, "sv"))[0];
+  if (longest) return pick(longest, longest.name, "schedule", !!regular);
+  return { name: null, start: null, end: null, reserve: false, regular, regularOff: !!regular, source: "none" };
+}
+function responsibleFor(location, vendor, nameOf) {
+  const responsibleId = vendor?.responsibleId ?? location?.responsibleId ?? null;
+  const reserveId = vendor?.reserveId ?? location?.reserveId ?? null;
+  const responsible = responsibleId ? nameOf(responsibleId) ?? null : null;
+  const reserve = reserveId && reserveId !== responsibleId ? nameOf(reserveId) ?? null : null;
+  return { responsible, reserve };
+}
+function resolveRestaurant(locationName, restaurants, mode = "auto", restaurantId = null) {
+  if (mode === "none") return null;
+  if (mode === "manual") return restaurants.find((r) => r.id === restaurantId) ?? null;
+  return matchRestaurant(locationName, restaurants);
+}
+function matchRestaurant(locationName, restaurants) {
+  const loc = normalizeName(locationName);
+  const exact = restaurants.find((r) => normalizeName(r.name) === loc);
+  if (exact) return exact;
+  const words = new Set(loc.split(" "));
+  const partial = restaurants.filter((r) => {
+    const name = normalizeName(r.name);
+    return name.split(" ").every((w) => words.has(w)) || loc.split(" ").every((w) => name.split(" ").includes(w));
+  });
+  return partial.length === 1 ? partial[0] : null;
+}
+var STATE_RANK = { ordered: 0, no_order: 1, waiting: 2 };
+function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today }) {
+  const columns = /* @__PURE__ */ new Map();
+  const inDuplicate = new Set(duplicates.flatMap((d) => d.orderIds));
+  for (const locationId of locationIds) {
+    const locOrders = orders.filter((o) => o.location_id === locationId && !o.deleted_at);
+    const todays = locOrders.filter((o) => stockholmDay(o.created_at) === today);
+    const statuses = /* @__PURE__ */ new Map();
+    const status = (vendor) => {
+      let s = statuses.get(vendor);
+      if (!s) {
+        s = { vendor, state: "waiting", expectation: null, orderIds: [], noOrder: null };
+        statuses.set(vendor, s);
+      }
+      return s;
+    };
+    for (const e of expectations) {
+      if (e.locationId === locationId && !hiddenGaps.has(pairKey(locationId, e.vendor))) status(e.vendor).expectation = e;
+    }
+    for (const o of todays) {
+      if (o.no_order_vendor) {
+        const s = status(o.no_order_vendor);
+        s.noOrder = o;
+        if (s.state !== "ordered") s.state = "no_order";
+        continue;
+      }
+      const vendors2 = new Set(o.items.map(effectiveVendor).filter((v) => !!v));
+      for (const v of vendors2) {
+        const s = status(v);
+        if (o.status === "stopped") {
+          if (s.state === "waiting") s.state = "no_order";
+        } else {
+          s.state = "ordered";
+          s.orderIds.push(o.id);
+        }
+      }
+    }
+    const vendors = [...statuses.values()].sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || (a.expectation?.usualTime ?? "99").localeCompare(b.expectation?.usualTime ?? "99") || a.vendor.localeCompare(b.vendor, "sv"));
+    const waiting = vendors.filter((v) => v.state === "waiting");
+    const colDuplicates = duplicates.filter((d) => d.locationId === locationId);
+    const open = locOrders.filter((o) => o.status === "pending" && !inDuplicate.has(o.id)).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const history = locOrders.filter((o) => o.status !== "pending").sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const bucket = colDuplicates.length > 0 || waiting.length > 0 ? "attention" : open.length > 0 ? "open" : todays.length > 0 ? "done" : "empty";
+    columns.set(locationId, {
+      locationId,
+      vendors,
+      handled: vendors.length - waiting.length,
+      total: vendors.length,
+      duplicates: colDuplicates,
+      open,
+      waiting,
+      history,
+      bucket
+    });
+  }
+  return columns;
+}
+var BUCKET_RANK = { attention: 0, open: 1, done: 2, empty: 3 };
+function sortColumns(locations, columns) {
+  const rank = (l) => BUCKET_RANK[columns.get(l.id)?.bucket ?? "empty"];
+  const sorted = locations.map((l, i) => ({ l, i })).sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i).map((x) => x.l);
+  return {
+    active: sorted.filter((l) => rank(l) < BUCKET_RANK.empty),
+    empty: sorted.filter((l) => rank(l) === BUCKET_RANK.empty)
+  };
+}
+var DEFAULT_FLOW_SETTINGS = {
+  weekday: { remind: "10:00", check: "13:00", send: "20:30" },
+  weekend: { remind: "10:00", check: "11:30", send: "13:00" },
+  boardOverview: true,
+  remindersEnabled: false,
+  autoSend: false,
+  dryRun: true,
+  smsFallback: false
+};
+var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+function validateTimes(t) {
+  if (![t.remind, t.check, t.send].every((x) => TIME_RE.test(x))) return "Ange tiderna som TT:MM.";
+  if (!(t.remind < t.check && t.check < t.send)) return "Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.";
+  return null;
+}
+var timesFor = (settings, day) => isWeekend(day) ? settings.weekend : settings.weekday;
+function flowSteps(settings, now, doneKeys = /* @__PURE__ */ new Set()) {
+  const times = timesFor(settings, stockholmDay(now));
+  const nowMin = toMinutes(stockholmClock(now));
+  let nextFound = false;
+  return ["remind", "check", "send"].map((key) => {
+    const time = times[key];
+    const enabled = key === "send" ? settings.autoSend : settings.remindersEnabled;
+    const left = toMinutes(time) - nowMin;
+    let state;
+    if (doneKeys.has(key)) state = "done";
+    else if (left <= 0) state = "passed";
+    else if (!nextFound) {
+      state = "next";
+      nextFound = true;
+    } else state = "later";
+    return { key, time, enabled, state, minutesLeft: left > 0 ? left : null };
+  });
+}
+function aggregateVendorLines(locations) {
+  const lines = /* @__PURE__ */ new Map();
+  for (const [store, items] of locations) {
+    for (const item of items) {
+      const key = `${item.product}|${item.unit}`;
+      const line = lines.get(key) ?? { product: item.product, unit: item.unit, total: 0, stores: [] };
+      line.total += item.quantity;
+      const existing = line.stores.find((s) => s.name === store);
+      if (existing) existing.quantity += item.quantity;
+      else line.stores.push({ name: store, quantity: item.quantity });
+      lines.set(key, line);
+    }
+  }
+  return [...lines.values()].sort((a, b) => b.total - a.total || a.product.localeCompare(b.product, "sv"));
+}
+var STEP_GRACE_MINUTES = 30;
+var SMS_AFTER_MINUTES = 30;
+var SMS_FALLBACK_AVAILABLE = false;
+function dueReminderStep(settings, now, handled, timesChangedAt = null) {
+  if (!settings.remindersEnabled) return { run: null, skip: [] };
+  const today = stockholmDay(now);
+  const nowMin = toMinutes(stockholmClock(now));
+  const times = timesFor(settings, today);
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1;
+  const due = ["remind", "check"].filter((key) => {
+    const t = toMinutes(times[key]);
+    return !handled.has(key) && t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t;
+  });
+  if (!due.length) return { run: null, skip: [] };
+  return { run: due[due.length - 1], skip: due.slice(0, -1) };
+}
+function reminderRecipients(kind, p) {
+  if (kind !== "check") {
+    const name = p.orderer || p.responsible || p.regulars[0] || null;
+    return name ? [{ name, role: "orderer" }] : [];
+  }
+  const responsible = p.responsible || p.regulars[0] || null;
+  const reserve = p.reserve || (p.responsible ? null : p.regulars.find((n) => !responsible || !sameName(n, responsible)) ?? null);
+  const list = [];
+  const add = (name, role) => {
+    if (name && !list.some((r) => sameName(r.name, name))) list.push({ name, role });
+  };
+  add(responsible, "responsible");
+  add(reserve, "reserve");
+  add(p.orderer, "orderer");
+  return list;
+}
+function planReminderNotices(kind, waiting, peopleFor) {
+  const notices = [];
+  for (const { locationId, vendor } of waiting) {
+    for (const r of reminderRecipients(kind, peopleFor(locationId, vendor))) {
+      let n = notices.find((x) => x.locationId === locationId && normalizeName(x.recipient) === normalizeName(r.name));
+      if (!n) {
+        n = { locationId, recipient: r.name, items: [] };
+        notices.push(n);
+      }
+      if (!n.items.some((i) => i.vendor === vendor)) n.items.push({ vendor, role: r.role });
+    }
+  }
+  for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, "sv"));
+  return notices;
+}
+function joinSwedish(list) {
+  if (list.length <= 1) return list[0] ?? "";
+  return `${list.slice(0, -1).join(", ")} och ${list[list.length - 1]}`;
+}
+var firstNameOf = (name) => name.trim().split(/\s+/)[0];
+function reminderMessage(kind, locationName, vendors) {
+  const list = joinSwedish(vendors);
+  if (kind === "check") {
+    return {
+      title: `Saknas fortfarande · ${locationName}`,
+      body: `Beställningen till ${list} saknas fortfarande i dag. Beställ, eller tryck "Ingen beställning" om ni inte behöver något.`
+    };
+  }
+  return {
+    title: `Dags att beställa · ${locationName}`,
+    body: `Beställningen till ${list} saknas i dag. Tryck för att öppna förslaget.`
+  };
+}
+function reminderSms(kind, locationName, vendors, recipient, url) {
+  const hello = recipient ? `Hej ${firstNameOf(recipient)}! ` : "Hej! ";
+  const list = joinSwedish(vendors);
+  const what = kind === "check" ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.` : `Beställningen till ${list} för ${locationName} saknas i dag.`;
+  return `${hello}${what} Beställ här: ${url}`;
+}
+function reminderPath(locationName, { vendors, employeeId, token }) {
+  const q = new URLSearchParams();
+  if (vendors.length) q.set("leverantor", vendors.join(","));
+  if (employeeId) q.set("anstalld", employeeId);
+  if (token) q.set("paminn", token);
+  const qs = q.toString();
+  return `/order/${toSlug(locationName)}${qs ? `?${qs}` : ""}`;
+}
+function parseReminderParams(search) {
+  const q = new URLSearchParams(search);
+  const vendors = (q.get("leverantor") ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const employeeId = q.get("anstalld");
+  const token = q.get("paminn");
+  return {
+    vendors,
+    employeeId: employeeId && uuid.test(employeeId) ? employeeId : null,
+    token: token && uuid.test(token) ? token : null
+  };
+}
+function toE164(phone) {
+  if (!phone) return null;
+  const raw = phone.trim().replace(/[\s\-().]/g, "");
+  let digits;
+  if (raw.startsWith("+")) digits = raw.slice(1);
+  else if (raw.startsWith("00")) digits = raw.slice(2);
+  else if (raw.startsWith("0")) digits = `46${raw.slice(1)}`;
+  else if (raw.startsWith("46")) digits = raw;
+  else return null;
+  if (!/^\d+$/.test(digits)) return null;
+  if (digits.startsWith("46")) {
+    const national = digits.slice(2);
+    if (national.startsWith("0") || national.length < 7 || national.length > 9) return null;
+  } else if (digits.length < 8 || digits.length > 15) return null;
+  return `+${digits}`;
+}
+function findByName(name, people) {
+  if (!name) return null;
+  const n = normalizeName(name);
+  if (!n) return null;
+  const exact = people.filter((p) => normalizeName(p.name) === n);
+  if (exact.length) return exact[0];
+  const first = n.split(" ")[0];
+  const byFirst = people.filter((p) => normalizeName(p.name).split(" ")[0] === first);
+  return byFirst.length === 1 ? byFirst[0] : null;
+}
+function smsFallbackDue(rows, now, stillWaiting, afterMinutes = SMS_AFTER_MINUTES) {
+  const byToken = /* @__PURE__ */ new Map();
+  for (const r of rows) byToken.set(r.token, [...byToken.get(r.token) ?? [], r]);
+  const cutoff = now.getTime() - afterMinutes * 6e4;
+  const due = /* @__PURE__ */ new Map();
+  for (const [token, list] of byToken) {
+    const pushed = list.every((r) => r.channel === "push" && r.status === "sent");
+    const untouched = list.every((r) => !r.opened_at && !r.sms_at);
+    const old = list.every((r) => new Date(r.sent_at).getTime() <= cutoff);
+    if (!pushed || !untouched || !old) continue;
+    const vendors = list.filter((r) => stillWaiting(r.location_id, r.vendor)).map((r) => r.vendor);
+    if (vendors.length) due.set(token, vendors);
+  }
+  return due;
+}
+function stockholmInstant(day, time) {
+  const [y, m, d] = day.split("-").map(Number);
+  const [h, mi] = time.split(":").map(Number);
+  const wanted = Date.UTC(y, m - 1, d, h, mi);
+  let t = wanted;
+  for (let i = 0; i < 2; i++) {
+    const [ly, lm, ld] = stockholmDay(new Date(t)).split("-").map(Number);
+    const [lh, lmi] = stockholmClock(new Date(t)).split(":").map(Number);
+    t += wanted - Date.UTC(ly, lm - 1, ld, lh, lmi);
+  }
+  return new Date(t);
+}
+function autoSendWindowStart(settings, day) {
+  const prev = addDays(day, -1);
+  return stockholmInstant(prev, timesFor(settings, prev).send);
+}
+function dueSendStep(settings, now, handled, timesChangedAt = null) {
+  if (!settings.autoSend || handled.has("send")) return false;
+  const today = stockholmDay(now);
+  const nowMin = toMinutes(stockholmClock(now));
+  const t = toMinutes(timesFor(settings, today).send);
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1;
+  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t;
+}
+var AUTO_HOLD_TEXT = {
+  duplicate: "dubblett",
+  qty: "ovanligt antal",
+  sms: "skickas via SMS",
+  no_email: "ingen e-post",
+  choose: "ingen tidigare e-post",
+  special: "egen beställningsväg"
+};
+var normEmail = (s) => s.trim().toLowerCase();
+function autoSendRoute(vendor, last) {
+  const name = (vendor?.name ?? last?.vendor_name ?? "").toLowerCase().replace(/[\s-]/g, "");
+  if (name.includes("tingstad") || name.includes("chefsculinar") || vendor?.use_chefsculinar) return { kind: "hold", reason: "special" };
+  const contacts = Array.isArray(vendor?.contacts) && vendor.contacts.length ? vendor.contacts.filter((c) => c && typeof c.value === "string" && c.value.trim()) : [
+    ...vendor?.email ? [{ type: "email", value: vendor.email, label: null }] : [],
+    ...vendor?.phone ? [{ type: "phone", value: vendor.phone, label: null }] : []
+  ];
+  const emails = contacts.filter((c) => c.type === "email");
+  const phones = contacts.filter((c) => c.type === "phone");
+  if (!emails.length) return { kind: "hold", reason: "no_email" };
+  if (last && last.channel !== "email") return { kind: "hold", reason: "sms" };
+  if (last) {
+    const same = emails.find((e) => normEmail(e.value) === normEmail(last.contact_value));
+    if (same) return { kind: "email", email: same.value.trim(), label: same.label?.trim() || null };
+  }
+  if (emails.length === 1 && (phones.length === 0 || last)) {
+    return { kind: "email", email: emails[0].value.trim(), label: emails[0].label?.trim() || null };
+  }
+  return { kind: "hold", reason: "choose" };
+}
+function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends }) {
+  const vendorByName = new Map(vendors.map((v) => [v.name, v]));
+  const lastByVendor = new Map(lastSends.map((l) => [l.vendor_name, l]));
+  const dup = new Set(duplicates.flatMap((g) => g.orderIds.map((id) => `${id}|${g.vendor}`)));
+  const sinceIso = since.toISOString();
+  const out = [];
+  const open = orders.filter((o) => isOpenOrder(o) && new Date(o.created_at).toISOString() >= sinceIso).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  for (const order of open) {
+    const done = new Set(order.done_vendors ?? []);
+    const names = [...new Set(order.items.map(effectiveVendor).filter((v) => !!v && !done.has(v)))].sort();
+    for (const vendor of names) {
+      if (vendorLines(order, vendor).size === 0) continue;
+      const base = { orderId: order.id, locationId: order.location_id, vendor };
+      const key = `${order.id}|${vendor}`;
+      if (dup.has(key)) {
+        out.push({ ...base, action: "hold", reason: "duplicate", email: null, contactLabel: null });
+        continue;
+      }
+      if (qtyFlagged.has(key)) {
+        out.push({ ...base, action: "hold", reason: "qty", email: null, contactLabel: null });
+        continue;
+      }
+      const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor));
+      out.push(route.kind === "email" ? { ...base, action: "send", reason: null, email: route.email, contactLabel: route.label } : { ...base, action: "hold", reason: route.reason, email: null, contactLabel: null });
+    }
+  }
+  return out;
+}
+function autoSendSummary(c, dryRun) {
+  const parts = [
+    dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? "skickad" : "skickade"}`,
+    c.failed > 0 && `${c.failed} misslyckades`,
+    `${c.duplicates} ${c.duplicates === 1 ? "dubblett" : "dubbletter"} väntar`,
+    `${c.missing} saknas`,
+    c.manual > 0 && `${c.manual} för hand`
+  ].filter(Boolean);
+  return {
+    title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 ? "Utskick klart, men något misslyckades" : "Beställningarna är skickade",
+    body: parts.join(" · ")
+  };
+}
+export {
+  AUTO_HOLD_TEXT,
+  DEFAULT_FLOW_SETTINGS,
+  EXPECT_DEFAULTS,
+  HISTORY_SIZE,
+  MONDAY_FIRST,
+  SMS_AFTER_MINUTES,
+  SMS_FALLBACK_AVAILABLE,
+  STEP_GRACE_MINUTES,
+  TZ,
+  WEEKDAY_SHORT,
+  addDays,
+  aggregateVendorLines,
+  autoSendRoute,
+  autoSendSummary,
+  autoSendWindowStart,
+  buildColumns,
+  dueReminderStep,
+  dueSendStep,
+  duplicateKey,
+  effectiveVendor,
+  expectedVendors,
+  findByName,
+  findDuplicates,
+  flagOrders,
+  flowSteps,
+  formatCountdown,
+  formatWeekdays,
+  isWeekend,
+  joinSwedish,
+  matchRestaurant,
+  normalizeName,
+  orderEmail,
+  pairStats,
+  parseReminderParams,
+  pickOrderer,
+  planAutoSend,
+  planDuplicateMerge,
+  planDuplicateRemove,
+  planReminderNotices,
+  reminderMessage,
+  reminderPath,
+  reminderRecipients,
+  reminderSms,
+  resolveExpectations,
+  resolveRestaurant,
+  responsibleFor,
+  sameName,
+  smsFallbackDue,
+  sortColumns,
+  stockholmClock,
+  stockholmDay,
+  stockholmInstant,
+  timesFor,
+  toE164,
+  toMinutes,
+  validateTimes,
+  weekdayOf,
+  weekdayStats
+};

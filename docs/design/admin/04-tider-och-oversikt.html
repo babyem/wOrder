@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Dagens beställningar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1E5F4F}a:hover{color:#153F35}
+.t{border-collapse:separate;border-spacing:0;overflow:clip}
+.t th,.t td{border-bottom:1px solid #E2E4DF;padding:14px 16px;text-align:left;vertical-align:middle}
+.t thead th{background:#F7F8F6;font-size:12px;font-weight:600;color:#5B6168;letter-spacing:0.3px}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 1060px; box-sizing: border-box; background: #F4F5F2; font-family: Inter, system-ui, sans-serif; color: #15171A; padding: 32px 24px">
+  <div style="max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px">
+
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <div style="font-size: 13px; font-weight: 600; color: #1E5F4F">worder.woso.se/admin/orders</div>
+        <h1 style="margin: 0; font-size: 30px; font-weight: 700; letter-spacing: -0.4px">Dagens beställningar</h1>
+        <div style="font-size: 15px; color: #5B6168">Måndag 14 december · läget 15:40</div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 12px; padding: 10px 14px">
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <div style="font-size: 14px; font-weight: 600">Skicka automatiskt</div>
+          <div style="font-size: 13px; color: #5B6168">Vardag {{ vSend }} · helg {{ hSend }}</div>
+        </div>
+        <button type="button" aria-label="Skicka automatiskt: på" style="width: 48px; height: 28px; border-radius: 999px; border: none; background: #1E5F4F; position: relative; padding: 0">
+          <span style="position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 999px; background: #FFFFFF"></span>
+        </button>
+      </div>
+    </div>
+
+    <nav aria-label="Beställningar" style="display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #E2E4DF">
+      <span aria-current="page" style="padding: 10px 14px; font-size: 14px; font-weight: 600; color: #15171A; border-bottom: 2px solid #1E5F4F; margin-bottom: -1px">Idag</span>
+      <span style="padding: 10px 14px; font-size: 14px; font-weight: 500; color: #5B6168">Alla ordrar</span>
+      <a href="07-installningar.html" style="padding: 10px 14px; font-size: 14px; font-weight: 500; color: #5B6168; text-decoration: none">Inställningar</a>
+    </nav>
+
+    <section aria-label="Tider" style="background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px">
+      <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <h2 style="margin: 0; font-size: 17px; font-weight: 600">Tider</h2>
+          <div style="font-size: 13px; color: #5B6168">Klicka på en tid för att ändra den. Sparas direkt.</div>
+        </div>
+        <div role="group" aria-label="Visa tider för" style="display: flex; gap: 4px; background: #F4F5F2; border-radius: 10px; padding: 4px">
+          <button type="button" onClick="{{ pickVardag }}" aria-pressed="{{ isVardag }}" style="{{ vardagStyle }}">Vardag (mån–fre)</button>
+          <button type="button" onClick="{{ pickHelg }}" aria-pressed="{{ isHelg }}" style="{{ helgStyle }}">Helg (lör–sön)</button>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 12px">
+        <div style="flex: 1 1 240px; border: 1px solid #E2E4DF; border-radius: 12px; padding: 14px; display: flex; gap: 12px; align-items: flex-start">
+          <sc-if value="{{ remDone }}" hint-placeholder-val="{{ true }}">
+            <div style="width: 32px; height: 32px; flex: none; border-radius: 999px; background: #DCEFE7; color: #1E5F4F; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"></path></svg></div>
+          </sc-if>
+          <sc-if value="{{ remOpen }}" hint-placeholder-val="{{ false }}">
+            <div style="width: 32px; height: 32px; flex: none; border-radius: 999px; background: #E9ECE7; color: #3F454B; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></div>
+          </sc-if>
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <label for="t-rem" style="font-size: 14px; font-weight: 600">Påminnelse till butik</label>
+            <input id="t-rem" type="time" value="{{ rem }}" onChange="{{ onRem }}" style="width: 132px; height: 44px; box-sizing: border-box; padding: 0 10px; border: 1px solid #CFD3CC; border-radius: 8px; background: #FFFFFF; color: #15171A; font: 600 20px Inter, system-ui, sans-serif">
+            <div style="font-size: 13px; color: #5B6168">{{ remStatus }}</div>
+          </div>
+        </div>
+
+        <div style="flex: 1 1 240px; border: 1px solid #E2E4DF; border-radius: 12px; padding: 14px; display: flex; gap: 12px; align-items: flex-start">
+          <sc-if value="{{ konDone }}" hint-placeholder-val="{{ true }}">
+            <div style="width: 32px; height: 32px; flex: none; border-radius: 999px; background: #DCEFE7; color: #1E5F4F; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"></path></svg></div>
+          </sc-if>
+          <sc-if value="{{ konOpen }}" hint-placeholder-val="{{ false }}">
+            <div style="width: 32px; height: 32px; flex: none; border-radius: 999px; background: #E9ECE7; color: #3F454B; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></div>
+          </sc-if>
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <label for="t-kon" style="font-size: 14px; font-weight: 600">Kontroll och påminnelse 2</label>
+            <input id="t-kon" type="time" value="{{ kon }}" onChange="{{ onKon }}" style="width: 132px; height: 44px; box-sizing: border-box; padding: 0 10px; border: 1px solid #CFD3CC; border-radius: 8px; background: #FFFFFF; color: #15171A; font: 600 20px Inter, system-ui, sans-serif">
+            <div style="font-size: 13px; color: #5B6168">{{ konStatus }}</div>
+          </div>
+        </div>
+
+        <div style="flex: 1 1 240px; border: 1.5px dashed #9FB7AE; border-radius: 12px; padding: 14px; display: flex; gap: 12px; align-items: flex-start">
+          <div style="width: 32px; height: 32px; flex: none; border-radius: 999px; background: #E9ECE7; color: #3F454B; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></div>
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <label for="t-send" style="font-size: 14px; font-weight: 600">Skickas till leverantör</label>
+            <input id="t-send" type="time" value="{{ send }}" onChange="{{ onSend }}" style="width: 132px; height: 44px; box-sizing: border-box; padding: 0 10px; border: 1px solid #CFD3CC; border-radius: 8px; background: #FFFFFF; color: #15171A; font: 600 20px Inter, system-ui, sans-serif">
+            <div style="font-size: 13px; color: #5B6168">{{ sendStatus }}</div>
+          </div>
+        </div>
+      </div>
+
+      <sc-if value="{{ orderError }}" hint-placeholder-val="{{ false }}">
+        <div role="alert" style="font-size: 13px; font-weight: 600; color: #B42318">Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.</div>
+      </sc-if>
+      <div style="font-size: 13px; color: #5B6168">En tid som inte har passerat gäller redan i dag. Steg som redan körts i dag körs inte om.</div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 12px">
+      <div style="flex: 1 1 160px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 14px 16px"><div style="font-size: 28px; font-weight: 700; color: #1E5F4F">4</div><div style="font-size: 14px; color: #3F454B">Klara att skicka</div></div>
+      <div style="flex: 1 1 160px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 14px 16px"><div style="font-size: 28px; font-weight: 700; color: #9A3412">1</div><div style="font-size: 14px; color: #3F454B">Saknas</div></div>
+      <div style="flex: 1 1 160px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 14px 16px"><div style="font-size: 28px; font-weight: 700; color: #854D0E">1</div><div style="font-size: 14px; color: #3F454B">Möjlig dubblett</div></div>
+      <div style="flex: 1 1 160px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 14px 16px"><div style="font-size: 28px; font-weight: 700; color: #3F454B">1</div><div style="font-size: 14px; color: #3F454B">Ingen beställning</div></div>
+    </div>
+
+    <div style="background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; overflow-x: auto">
+      <table class="t" style="width: 100%; min-width: 860px; font-size: 14px">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 17%">RESTAURANG</th>
+            <th scope="col" style="width: 15%">LEVERANTÖR</th>
+            <th scope="col" style="width: 24%">ANSVARIG I DAG</th>
+            <th scope="col" style="width: 18%">STATUS</th>
+            <th scope="col" style="width: 13%">SENAST</th>
+            <th scope="col" style="width: 13%">ÅTGÄRD</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" style="font-weight: 600">Chao Centralen</th>
+            <td>Tingstad</td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Minh (reserv)</span><span style="font-size: 12px; color: #5B6168">Anna ledig enligt schemat</span></div></td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #1E5F4F; background: #DCEFE7; border-radius: 6px; padding: 4px 8px">Beställd</span></td>
+            <td style="color: #5B6168">10:41</td>
+            <td><br></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">Chao Centralen</th>
+            <td>Snabbgross</td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Minh (reserv)</span><span style="font-size: 12px; color: #5B6168">Anna också påmind 13:00</span></div></td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 6px; padding: 4px 8px">Saknas</span></td>
+            <td style="color: #5B6168">Påminnelse 13:00</td>
+            <td><button type="button" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 600 13px Inter, system-ui, sans-serif">Påminn nu</button></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">Woso</th>
+            <td>Tingstad</td>
+            <td>Linh</td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #854D0E; background: #FEF0C3; border-radius: 6px; padding: 4px 8px">Möjlig dubblett</span></td>
+            <td style="color: #5B6168">#212 och #214</td>
+            <td><a href="05-dubblett-modal.html" style="height: 36px; padding: 0 12px; border-radius: 8px; border: none; background: #1E5F4F; color: #FFFFFF; font: 600 13px Inter, system-ui, sans-serif; display: inline-flex; align-items: center; text-decoration: none">Granska</a></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">Woso</th>
+            <td>Snabbgross</td>
+            <td>Linh</td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #3F454B; background: #E9ECE7; border-radius: 6px; padding: 4px 8px">Ingen beställning</span></td>
+            <td style="color: #5B6168">Kvitterad 10:12</td>
+            <td><br></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">T7</th>
+            <td>Tingstad</td>
+            <td>Sara</td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #1E5F4F; background: #DCEFE7; border-radius: 6px; padding: 4px 8px">Beställd</span></td>
+            <td style="color: #5B6168">09:58</td>
+            <td><br></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">T7</th>
+            <td>Snabbgross</td>
+            <td>Sara</td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #1E5F4F; background: #DCEFE7; border-radius: 6px; padding: 4px 8px">Beställd</span></td>
+            <td style="color: #5B6168">12:20</td>
+            <td><br></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">T7</th>
+            <td>Fiskgrossisten</td>
+            <td>Sara</td>
+            <td><span style="font-size: 12px; font-weight: 600; color: #1E5F4F; background: #DCEFE7; border-radius: 6px; padding: 4px 8px">Beställd</span></td>
+            <td style="color: #5B6168">12:24</td>
+            <td><br></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1060}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      mode: 'vardag',
+      v: { rem: '10:00', kon: '13:00', send: '20:30' },
+      h: { rem: '10:00', kon: '11:30', send: '13:00' }
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const isV = s.mode === 'vardag';
+    const key = isV ? 'v' : 'h';
+    const t = s[key];
+    const set = (field) => (e) => {
+      const value = e && e.target ? e.target.value : '';
+      this.setState({ [key]: Object.assign({}, this.state[key], { [field]: value }) });
+    };
+    const on = 'height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 600 14px Inter, system-ui, sans-serif';
+    const off = 'height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #5B6168; font: 500 14px Inter, system-ui, sans-serif';
+    const orderError = !(t.rem && t.kon && t.send && t.rem < t.kon && t.kon < t.send);
+    return {
+      isVardag: isV,
+      isHelg: !isV,
+      vardagStyle: isV ? on : off,
+      helgStyle: isV ? off : on,
+      pickVardag: () => this.setState({ mode: 'vardag' }),
+      pickHelg: () => this.setState({ mode: 'helg' }),
+      rem: t.rem,
+      kon: t.kon,
+      send: t.send,
+      onRem: set('rem'),
+      onKon: set('kon'),
+      onSend: set('send'),
+      remDone: isV,
+      remOpen: !isV,
+      konDone: isV,
+      konOpen: !isV,
+      remStatus: isV ? 'Klar i dag · 3 butiker påminda' : 'Nästa gång lördag',
+      konStatus: isV ? 'Klar i dag · 1 butik påmind igen' : 'Nästa gång lördag',
+      sendStatus: isV ? 'I kväll · dubbletter hålls kvar' : 'Nästa gång lördag',
+      orderError: orderError,
+      vSend: s.v.send,
+      hSend: s.h.send
+    };
+  }
+}
+</script>
+</body>
+</html>

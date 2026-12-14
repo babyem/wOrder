@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Staff Orders, kombinerat förslag</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 640px; box-sizing: border-box; background: #F6F7F9; font-family: Inter, system-ui, sans-serif; color: #1F2330; font-size: 12px; display: flex; flex-wrap: wrap">
+
+  <aside style="flex: 1 1 190px; max-width: 200px; box-sizing: border-box; background: #FFFFFF; border-right: 1px solid #E7E8EC; padding: 16px 12px; display: flex; flex-direction: column; gap: 10px">
+    <div style="display: flex; align-items: center; gap: 8px"><span style="width: 26px; height: 26px; border-radius: 7px; background: #4F46E5"></span><b style="font-size: 13px">Staff Orders</b></div>
+    <div style="height: 34px; border-radius: 8px; background: #4F46E5; color: #FFFFFF; font-weight: 600; display: flex; align-items: center; padding: 0 10px">Staff Order</div>
+    <nav aria-label="Meny" style="display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: #3F4350">
+      <span style="padding: 7px 8px">Dashboard</span>
+      <span aria-current="page" style="padding: 7px 8px; background: #EEF0FF; border-radius: 7px; color: #3730A3; font-weight: 600">Orders</span>
+      <span style="padding: 7px 8px">Products</span>
+      <span style="padding: 7px 8px">Rapporter</span>
+      <span style="padding: 7px 8px">Fortnox</span>
+      <span style="padding: 7px 8px">Settings</span>
+    </nav>
+    <div style="border: 1px solid #E7E8EC; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; color: #3F4350">
+      <b style="font-size: 11px; color: #6B7180; letter-spacing: 0.5px">BESTÄLLER I DAG</b>
+      <span>Bao · Woso Triangeln</span>
+      <span>Hai · Izakai Emporia</span>
+      <span>Manh · Chao <span style="color: #9A3412">(reserv)</span></span>
+      <span>Son · Woso Centralen</span>
+      <span>Lien · Lets Grab</span>
+      <span style="color: #6B7180; font-size: 11px">Från schemat i "Personal i dag"</span>
+    </div>
+  </aside>
+
+  <main style="flex: 999 1 900px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+      <div style="flex: 1 1 260px; height: 34px; border: 1px solid #E7E8EC; border-radius: 9px; background: #FFFFFF; display: flex; align-items: center; padding: 0 12px; color: #6B7180">Sök produkt, personal eller butik…</div>
+      <div role="group" aria-label="Filter" style="display: flex; gap: 2px; background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 3px">
+        <button type="button" aria-pressed="true" style="height: 28px; padding: 0 10px; border-radius: 6px; border: none; background: #4F46E5; color: #FFFFFF; font: 600 12px Inter, system-ui, sans-serif">Att göra (6)</button>
+        <button type="button" aria-pressed="false" style="height: 28px; padding: 0 10px; border-radius: 6px; border: none; background: transparent; color: #3F4350; font: 500 12px Inter, system-ui, sans-serif">Klara</button>
+        <button type="button" aria-pressed="false" style="height: 28px; padding: 0 10px; border-radius: 6px; border: none; background: transparent; color: #3F4350; font: 500 12px Inter, system-ui, sans-serif">Alla</button>
+      </div>
+    </div>
+
+    <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 12px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+      <b style="font-size: 13px; margin-right: 4px">Dagens flöde</b>
+      <span style="background: #E3F5EA; color: #1D7A4B; border-radius: 8px; padding: 5px 9px; font-weight: 600">✓ 10:00 Påminnelse</span>
+      <span style="color: #9AA0AC">→</span>
+      <span style="background: #E3F5EA; color: #1D7A4B; border-radius: 8px; padding: 5px 9px; font-weight: 600">✓ 13:00 Kontroll</span>
+      <span style="color: #9AA0AC">→</span>
+      <span style="background: #EEF0FF; color: #3730A3; border-radius: 8px; padding: 5px 9px; font-weight: 600">20:30 Skickas automatiskt · om 3 h 48 min</span>
+      <div style="flex: 1"></div>
+      <span style="color: #9A3412; font-weight: 600">3 saknas · 1 dubblett</span>
+      <button type="button" style="height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 12px Inter, system-ui, sans-serif">Ändra tider</button>
+      <button type="button" aria-label="Automatiskt utskick: på" style="width: 40px; height: 24px; border-radius: 999px; border: none; background: #4F46E5; position: relative; padding: 0"><span style="position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 999px; background: #FFFFFF"></span></button>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+      <span style="font-size: 11px; font-weight: 700; color: #6B7180; letter-spacing: 0.5px; margin-right: 4px">LEVERANTÖR</span>
+      <span style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; display: inline-flex; align-items: center">⚡ Gården Malmö 2</span>
+      <a href="F7-leverantorsvy.html" style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; display: inline-flex; align-items: center; text-decoration: none">⚡ Kho 3</a>
+      <span style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #E7E8EC; background: #FFFFFF; display: inline-flex; align-items: center">⚡ Tingstad 1</span>
+      <span style="color: #6B7180; margin-left: 4px">Klicka för att se allt till en leverantör</span>
+    </div>
+
+    <div style="display: flex; gap: 10px; align-items: flex-start; overflow-x: auto; padding-bottom: 4px">
+
+      <section aria-label="Woso Triangeln" style="width: 200px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">WOSO TRIANGELN <span style="color: #9A3412; letter-spacing: 0">2/3</span></div>
+          <span>Beställer: <b>Bao</b> 10–20</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 3px">
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Kho</span>
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Gården</span>
+            <span style="font-size: 11px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 5px; padding: 2px 6px">○ Tingstad</span>
+          </div>
+        </div>
+        <div style="background: #FEF3C7; border: 1.5px solid #E3B341; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px">
+          <b style="color: #854D0E">Möjlig dubblett · Kho</b>
+          <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 8px; padding: 6px 8px; display: flex; justify-content: space-between"><b>15:25 Bao</b><span style="color: #6B7180">3 rader</span></div>
+          <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 8px; padding: 6px 8px; display: flex; justify-content: space-between"><b>15:31 Bao</b><span style="color: #6B7180">3 lika</span></div>
+          <div style="display: flex; gap: 4px">
+            <button type="button" style="flex: 1; height: 30px; border-radius: 7px; border: none; background: #4F46E5; color: #FFFFFF; font: 600 11px Inter, system-ui, sans-serif">Ta bort 15:31</button>
+            <button type="button" style="flex: 1; height: 30px; border-radius: 7px; border: 1px solid #E3B341; background: #FFFFFF; color: #1F2330; font: 600 11px Inter, system-ui, sans-serif">Behåll båda</button>
+          </div>
+        </div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 4px">
+          <b style="color: #9A3412">Väntar: Tingstad</b>
+          <span style="color: #5B6170">Påmind 10:00 och 13:00</span>
+          <div style="display: flex; gap: 4px"><button type="button" style="flex: 1; height: 28px; border-radius: 7px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 11px Inter, system-ui, sans-serif">Påminn</button><button type="button" style="flex: 1; height: 28px; border-radius: 7px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 11px Inter, system-ui, sans-serif">Ingen order</button></div>
+        </div>
+        <button type="button" style="height: 30px; border-radius: 8px; border: 1px dashed #C9CCD4; background: transparent; color: #3F4350; font: 500 11px Inter, system-ui, sans-serif; text-align: left; padding: 0 10px">▸ Tidigare · 7 ordrar</button>
+      </section>
+
+      <section aria-label="Izakai Emporia" style="width: 200px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">IZAKAI EMPORIA <span style="color: #9A3412; letter-spacing: 0">1/2</span></div>
+          <span>Beställer: <b>Hai</b> 10–20</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 3px">
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Kho</span>
+            <span style="font-size: 11px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 5px; padding: 2px 6px">○ Gården</span>
+          </div>
+        </div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 10px; overflow: hidden">
+          <div style="padding: 8px; display: flex; flex-direction: column; gap: 3px"><b>14:08 Hai</b><span style="font-size: 10px; font-weight: 700; color: #6B7180">KHO</span><div style="display: flex; justify-content: space-between"><span>Ga Chien Bowl</span><span><b>2</b> Lådor</span></div></div>
+          <div style="background: #EEF0FF; color: #3730A3; font-weight: 600; padding: 6px 8px; display: flex; justify-content: space-between"><span>Skickas 20:30</span><span style="text-decoration: underline">Skicka nu</span></div>
+        </div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 4px">
+          <b style="color: #9A3412">Väntar: Gården Malmö</b>
+          <span style="color: #5B6170">Påmind 13:00 · Hai</span>
+        </div>
+        <button type="button" style="height: 30px; border-radius: 8px; border: 1px dashed #C9CCD4; background: transparent; color: #3F4350; font: 500 11px Inter, system-ui, sans-serif; text-align: left; padding: 0 10px">▸ Tidigare · 9 ordrar</button>
+      </section>
+
+      <section aria-label="Chao" style="width: 200px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">CHAO <span style="color: #9A3412; letter-spacing: 0">0/1</span></div>
+          <span>Beställer: <b>Manh</b> (reserv)</span>
+          <span style="color: #5B6170">Vuong ledig i dag</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 3px"><span style="font-size: 11px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 5px; padding: 2px 6px">○ Gården</span></div>
+        </div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 4px">
+          <b style="color: #9A3412">Väntar: Gården Malmö</b>
+          <span style="color: #5B6170">Brukar beställas måndagar</span>
+          <span style="color: #5B6170">Påmind 10:00 och 13:00</span>
+        </div>
+        <button type="button" style="height: 30px; border-radius: 8px; border: 1px dashed #C9CCD4; background: transparent; color: #3F4350; font: 500 11px Inter, system-ui, sans-serif; text-align: left; padding: 0 10px">▸ Tidigare · 2 ordrar</button>
+      </section>
+
+      <section aria-label="Woso Centralen" style="width: 200px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">WOSO CENTRALEN <span style="color: #9A3412; letter-spacing: 0">1/2</span></div>
+          <span>Beställer: <b>Son</b> 10–20</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 3px">
+            <span style="font-size: 11px; font-weight: 600; color: #3F4350; background: #EDEEF1; border-radius: 5px; padding: 2px 6px">– Easy Asia</span>
+            <span style="font-size: 11px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 5px; padding: 2px 6px">○ Kho</span>
+          </div>
+        </div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 4px">
+          <b style="color: #9A3412">Väntar: Kho</b>
+          <span style="color: #5B6170">Fast dag: mån och tor</span>
+        </div>
+        <div style="background: #F1F2F4; border: 1px solid #E7E8EC; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 2px">
+          <b style="color: #3F4350">Ingen beställning · Easy Asia</b>
+          <span style="color: #6B7180">Kvitterad 10:12 · Tuan</span>
+        </div>
+        <button type="button" style="height: 30px; border-radius: 8px; border: 1px dashed #C9CCD4; background: transparent; color: #3F4350; font: 500 11px Inter, system-ui, sans-serif; text-align: left; padding: 0 10px">▸ Tidigare · 3 ordrar</button>
+      </section>
+
+      <section aria-label="Lets Grab" style="width: 200px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 10px; padding: 9px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">LETS GRAB <span style="color: #1D7A4B; letter-spacing: 0">3/3</span></div>
+          <span>Beställer: <b>Lien</b> 10–20</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 3px">
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Tingstad</span>
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Kho</span>
+            <span style="font-size: 11px; font-weight: 600; color: #1D7A4B; background: #E3F5EA; border-radius: 5px; padding: 2px 6px">✓ Gården</span>
+          </div>
+        </div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 7px 8px; display: flex; justify-content: space-between"><span><b>15:41 Lien</b> · Tingstad</span><span style="color: #6B7180">7</span></div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 7px 8px; display: flex; justify-content: space-between"><span><b>15:40 Lien</b> · Kho</span><span style="color: #6B7180">6</span></div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 7px 8px; display: flex; justify-content: space-between"><span><b>15:36 Lien</b> · Gården</span><span style="color: #6B7180">1</span></div>
+        <div style="background: #EEF0FF; color: #3730A3; font-weight: 600; border-radius: 9px; padding: 7px 8px">Allt klart · skickas 20:30</div>
+      </section>
+
+      <section aria-label="Inget i dag" style="width: 140px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180; padding: 9px 0 3px">INGET I DAG</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Gustav</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Woso Emporia</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Izakai Lund</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Lager</div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

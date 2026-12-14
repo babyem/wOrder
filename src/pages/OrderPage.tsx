@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { useParams, Link, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ChefHat, Bell, MapPin, X, ChevronDown, LayoutDashboard } from 'lucide-react'
 import LocationSelector from '../components/employee/LocationSelector'
@@ -10,8 +10,12 @@ import OrderModal from '../components/employee/OrderModal'
 import LocationOrders from '../components/employee/LocationOrders'
 import NoOrderButton from '../components/employee/NoOrderButton'
 import SuggestedOrder from '../components/employee/SuggestedOrder'
+import ReminderOptIn from '../components/employee/ReminderOptIn'
 import { useLocationAlarms } from '../hooks/useLocationAlarms'
 import { useAdminLocations } from '../hooks/useAdminData'
+import { useEmployees } from '../hooks/useEmployees'
+import { supabase } from '../lib/supabase'
+import { joinSwedish, parseReminderParams } from '../lib/orderFlow'
 import { toSlug } from '../lib/slug'
 import type { LocationAlarm } from '../hooks/useLocationAlarms'
 
@@ -207,6 +211,14 @@ export default function OrderPage() {
   const [employeeId, setEmployeeId] = useState('')
   const [cartOpen, setCartOpen] = useState(false)
   const [showLocationPicker, setShowLocationPicker] = useState(false)
+  // Leverantörer vars förslag lades i korgen från en påminnelse (null = inte klart än)
+  const [prefilled, setPrefilled] = useState<string[] | null>(null)
+
+  // Länk från en påminnelse: ?leverantor=Kho&anstalld=<id>&paminn=<token>
+  const { search } = useLocation()
+  const reminder = useMemo(() => parseReminderParams(search), [search])
+  const { data: locEmployees } = useEmployees(locationId || undefined)
+  const employeeName = locEmployees?.find(e => e.id === employeeId)?.name ?? ''
 
   // Set locationId once locations load (needed for slug-based pages)
   useEffect(() => {
@@ -220,6 +232,26 @@ export default function OrderPage() {
   useEffect(() => {
     if (employeeId) localStorage.setItem(LS_EMPLOYEE, employeeId)
   }, [employeeId])
+
+  // Påminnelsen gällde en viss person: välj hen direkt
+  useEffect(() => {
+    const id = reminder.employeeId
+    if (id && locationId) setEmployeeId(prev => prev || id)
+  }, [reminder.employeeId, locationId])
+
+  // Notisen är öppnad: stoppar SMS-reserven (service workern gör samma sak vid tryck)
+  useEffect(() => {
+    if (reminder.token) supabase.rpc('mark_reminder_opened', { p_token: reminder.token }).then(() => {}, () => {})
+  }, [reminder.token])
+
+  // Läggs sidan på hemskärmen ska appen starta på personalsidan, inte i backoffice
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
+    if (!link) return
+    const before = link.getAttribute('href')
+    link.setAttribute('href', '/manifest-staff.json')
+    return () => { if (before) link.setAttribute('href', before) }
+  }, [])
 
   const handleLocationChange = (id: string) => {
     setLocationId(id)
@@ -312,9 +344,30 @@ export default function OrderPage() {
               exit={{ opacity: 0, y: 16 }}
               className="space-y-4"
             >
+              {reminder.vendors.length > 0 && (
+                <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 px-4 py-3 flex items-start gap-3">
+                  <Bell size={18} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                      Beställningen till {joinSwedish(reminder.vendors)} saknas i dag
+                    </p>
+                    <p className="text-xs text-amber-800 dark:text-amber-200 mt-0.5">
+                      {prefilled?.length
+                        ? `Förslaget för ${joinSwedish(prefilled)} ligger i korgen. Kolla antalen och skicka.`
+                        : 'Lägg till det ni behöver och skicka.'}
+                    </p>
+                  </div>
+                </div>
+              )}
               {/* Bara Kho: personalen kan meddela backoffice att de inte beställer idag */}
               <NoOrderButton key={locationId} locationId={locationId} employeeId={employeeId} locationName={locationName ?? ''} />
-              <SuggestedOrder locationId={locationId} />
+              <SuggestedOrder
+                locationId={locationId}
+                prefillVendors={reminder.vendors}
+                prefillKey={reminder.token ?? search}
+                onPrefilled={setPrefilled}
+              />
+              <ReminderOptIn employeeId={employeeId} employeeName={employeeName} />
               <ProductGrid locationId={locationId} />
             </motion.div>
           ) : (

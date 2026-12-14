@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Trash2, MapPin, Users, Pencil, Tag, Layers, Ruler, ChevronRight, Link2, GripVertical, Mail, Phone, X, Check, Split, MessageSquare, AlertTriangle } from 'lucide-react'
+import { Plus, Trash2, MapPin, Users, Pencil, Tag, Layers, Ruler, ChevronRight, Link2, GripVertical, Mail, Phone, X, Check, Split, MessageSquare, AlertTriangle, Workflow, Bell } from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent,
 } from '@dnd-kit/core'
@@ -14,6 +14,13 @@ import { getSmsMode, setSmsMode, macHelperHealth, type SmsMode } from '../../lib
 import { getQtySensitivity, setQtySensitivity } from '../../lib/qtySensitivity'
 import { QTY_SENSITIVITIES, type QtySensitivity } from '../../lib/qtyAnomaly'
 import { useProducts } from '../../hooks/useProducts'
+import {
+  useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
+  useVendorLastSends,
+} from '../../hooks/useOrderFlow'
+import { toE164, SMS_FALLBACK_AVAILABLE, autoSendRoute, AUTO_HOLD_TEXT } from '../../lib/orderFlow'
+import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
+import TimesModal from '../../components/admin/flow/TimesModal'
 import {
   useAdminLocations, useAdminEmployees,
   useCreateLocation, useCreateEmployee, useUpdateEmployee, useDeleteEmployee, useDeleteLocation,
@@ -576,6 +583,194 @@ function SmsModeSection() {
   )
 }
 
+// "Dagens flöde" på ordertavlan (migration 042) — gäller alla enheter
+function FlowSwitch({ on, label, disabled, onToggle }: { on: boolean; label: string; disabled?: boolean; onToggle: () => void }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={on}
+      aria-label={`${label}: ${on ? 'på' : 'av'}`}
+      onClick={onToggle}
+      disabled={disabled}
+      className={`relative mt-0.5 w-11 h-7 rounded-full transition-colors disabled:opacity-50 shrink-0 ${on ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-zinc-700'}`}
+    >
+      <span className={`absolute top-[3px] w-[22px] h-[22px] rounded-full bg-white shadow transition-all ${on ? 'left-[19px]' : 'left-[3px]'}`} />
+    </button>
+  )
+}
+
+function OrderFlowSection() {
+  const { data } = useFlowSettings()
+  const update = useUpdateFlowSettings()
+  const { data: employees } = useAdminEmployees()
+  const { data: pushCounts } = useStaffPushCounts()
+  const { data: phones } = useEmployeeContacts()
+  const { data: vendors } = useVendors()
+  const { data: lastSends } = useVendorLastSends()
+  const [editingTimes, setEditingTimes] = useState(false)
+  if (!data?.available) return null
+  const on = data.settings.boardOverview
+  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun } = data.settings
+  const onError = (err: unknown) => toast.error(err instanceof Error ? err.message : 'Kunde inte spara')
+  const toggle = () => update.mutate({ boardOverview: !on }, { onError })
+
+  const toggleReminders = async () => {
+    if (!remindersEnabled) {
+      const ok = await confirmDialog({
+        title: 'Slå på påminnelser?',
+        message: `Den som beställer får en notis ${weekday.remind} (helg ${weekend.remind}) för leverantörer som saknas. ${weekday.check} (helg ${weekend.check}) påminns ansvarig och reserv om det som fortfarande saknas.`,
+        confirmLabel: 'Slå på',
+      })
+      if (!ok) return
+    }
+    update.mutate({ remindersEnabled: !remindersEnabled }, { onError })
+  }
+
+  const toggleAutoSend = async () => {
+    if (!autoSend && !dryRun) {
+      const ok = await confirmDialog({
+        title: 'Slå på automatiskt utskick?',
+        message: `Öppna ordrar utan flagga mailas till leverantörerna ${weekday.send} (helg ${weekend.send}).`,
+        confirmLabel: 'Slå på',
+      })
+      if (!ok) return
+    }
+    update.mutate({ autoSend: !autoSend }, { onError })
+  }
+
+  const toggleDryRun = async () => {
+    if (dryRun) {
+      const ok = await confirmDialog({
+        title: 'Stäng av torrkörningen?',
+        message: `Från nästa utskick mailas ordrarna på riktigt till leverantörerna${autoSend ? `, ${weekday.send} (helg ${weekend.send})` : ' när automatiskt utskick är på'}. Kolla gärna Logg först: där står vad torrkörningen skulle ha skickat.`,
+        confirmLabel: 'Skicka på riktigt',
+        danger: true,
+      })
+      if (!ok) return
+    }
+    update.mutate({ dryRun: !dryRun }, { onError })
+  }
+
+  // Vilka leverantörer som kan mailas automatiskt: samma bedömning som utskicket gör
+  const lastByVendor = new Map((lastSends ?? []).map(l => [l.vendor_name, l]))
+  const routes = (vendors ?? []).map(v => ({ name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
+  const autoVendors = routes.filter(r => r.route.kind === 'email')
+  const manualVendors = routes.filter(r => r.route.kind === 'hold')
+
+  const active = (employees ?? []).filter(e => e.active)
+  const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
+  const withPhone = active.filter(e => phones?.has(e.id))
+  return (
+    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
+      <div className="flex items-center gap-2 px-5 py-4 border-b border-slate-50 dark:border-zinc-800">
+        <span className="text-slate-400 dark:text-zinc-500"><Workflow size={18} /></span>
+        <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Beställningsflöde</h2>
+        <span className="text-xs text-slate-400 dark:text-zinc-500">alla enheter</span>
+      </div>
+      <div className="px-5 py-4 flex items-start gap-4">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Dagsöversikt på Orders</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            Dagens flöde, vem som beställer, leverantörer som saknas, dubbletter och kolumner sorterade efter behov.
+            Av = tavlan ser ut som förut.
+          </p>
+        </div>
+        <FlowSwitch on={on} label="Dagsöversikt" disabled={update.isPending} onToggle={toggle} />
+      </div>
+      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Tider</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 tabular-nums">
+            Vardag {weekday.remind} · {weekday.check} · {weekday.send}
+            <br />
+            Helg {weekend.remind} · {weekend.check} · {weekend.send}
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">Påminnelse · kontroll · utskick, svensk tid.</p>
+        </div>
+        <button onClick={() => setEditingTimes(true)}
+          className="h-10 px-4 rounded-xl border border-slate-200 dark:border-zinc-700 text-sm font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors shrink-0">
+          Ändra
+        </button>
+      </div>
+      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Påminnelser till personalen</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            Notis i mobilen vid påminnelsetiden till den som beställer i dag, och vid kontrollen till ansvarig och
+            reserv, för leverantörer som väntas men saknas. Personalen slår på notiserna själv på beställningssidan.
+            {!SMS_FALLBACK_AVAILABLE && ' Den som inte har slagit på notiser får ingen påminnelse; det syns i Logg.'}
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">
+            <Bell size={11} className="inline -mt-0.5 mr-1" />
+            {withPush.length
+              ? `Påslaget i mobilen: ${withPush.map(e => e.name).join(', ')} (${withPush.length} av ${active.length}).`
+              : 'Ingen har slagit på påminnelser i mobilen än.'}
+          </p>
+        </div>
+        <FlowSwitch on={remindersEnabled} label="Påminnelser" disabled={update.isPending} onToggle={toggleReminders} />
+      </div>
+      {SMS_FALLBACK_AVAILABLE && <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">SMS som reserv</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            SMS via 46elks till den som saknar notiser i mobilen, eller inte har öppnat notisen inom 30 minuter och
+            fortfarande inte beställt. Telefonnumret läggs in under Employees.
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">
+            <Phone size={11} className="inline -mt-0.5 mr-1" />
+            {withPhone.length ? `Telefonnummer finns för ${withPhone.length} av ${active.length}.` : 'Inga telefonnummer inlagda än.'}
+          </p>
+        </div>
+        <FlowSwitch on={smsFallback} label="SMS som reserv" disabled={update.isPending}
+          onToggle={() => update.mutate({ smsFallback: !smsFallback }, { onError })} />
+      </div>}
+      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Automatiskt utskick</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            Vid utskickstiden mailas öppna ordrar till leverantören, med samma text och adress som Order-knappen.
+            Dubbletter och ovanliga antal hålls kvar tills du har valt. Efteråt får backoffice en notis.
+          </p>
+          {vendors && (
+            <div className="text-xs text-slate-400 dark:text-zinc-500 space-y-0.5 pt-0.5">
+              <p><Mail size={11} className="inline -mt-0.5 mr-1" />
+                Mailas: {autoVendors.length
+                  ? autoVendors.map(r => r.route.kind === 'email' ? `${r.name} (${r.route.email})` : r.name).join(', ')
+                  : 'ingen leverantör än'}
+              </p>
+              {manualVendors.length > 0 && (
+                <p>För hand: {manualVendors.map(r => `${r.name} (${r.route.kind === 'hold' ? AUTO_HOLD_TEXT[r.route.reason] : ''})`).join(', ')}</p>
+              )}
+            </div>
+          )}
+        </div>
+        <FlowSwitch on={autoSend} label="Automatiskt utskick" disabled={update.isPending} onToggle={toggleAutoSend} />
+      </div>
+      <div className="px-5 py-4 flex items-start gap-4 border-t border-slate-50 dark:border-zinc-800">
+        <div className="flex-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Torrkörning</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            {dryRun
+              ? 'På: inget skickas. Det som skulle ha mailats visas på korten och i Logg, med mottagare och text.'
+              : 'Av: ordrarna mailas på riktigt vid utskickstiden.'}
+          </p>
+        </div>
+        <FlowSwitch on={dryRun} label="Torrkörning" disabled={update.isPending} onToggle={toggleDryRun} />
+      </div>
+      <div className="border-t border-slate-50 dark:border-zinc-800">
+        <div className="px-5 pt-4 pb-1 space-y-1">
+          <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">Butiker</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            Vem som beställer och när varje leverantör väntas. Utan inställning räknas det ur historiken.
+          </p>
+        </div>
+        <OrderFlowLocations />
+      </div>
+      <TimesModal open={editingTimes} onClose={() => setEditingTimes(false)} settings={data.settings} />
+    </div>
+  )
+}
+
 // "Ovanligt antal" på ordertavlan — hur stor avvikelse från historiken som krävs
 function QtyAlertSection() {
   const [value, setValue] = useState(getQtySensitivity)
@@ -622,6 +817,9 @@ export default function SettingsPage() {
   const createEmployee = useCreateEmployee()
   const updateEmployee = useUpdateEmployee()
   const deleteEmployee = useDeleteEmployee()
+  const savePhone = useSaveEmployeePhone()
+  const { data: phones } = useEmployeeContacts()
+  const { data: pushCounts } = useStaffPushCounts()
   const createCategory = useCreateCategory()
   const deleteCategory = useDeleteCategory()
   const renameCategory = useRenameCategory()
@@ -633,7 +831,7 @@ export default function SettingsPage() {
   const [empModal, setEmpModal] = useState(false)
   const [editingEmp, setEditingEmp] = useState<EmployeeWithLocations | null>(null)
   const [locName, setLocName] = useState('')
-  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true })
+  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true, phone: '' })
 
   const handleCreateLocation = async () => {
     if (!locName.trim()) return
@@ -643,7 +841,7 @@ export default function SettingsPage() {
 
   const openAddEmployee = () => {
     setEditingEmp(null)
-    setEmpForm({ name: '', location_ids: [], active: true })
+    setEmpForm({ name: '', location_ids: [], active: true, phone: '' })
     setEmpModal(true)
   }
 
@@ -653,6 +851,7 @@ export default function SettingsPage() {
       name: emp.name,
       location_ids: emp.employee_locations.map(el => el.location_id),
       active: emp.active,
+      phone: phones?.get(emp.id) ?? '',
     })
     setEmpModal(true)
   }
@@ -660,13 +859,21 @@ export default function SettingsPage() {
   const handleSaveEmployee = async () => {
     if (!empForm.name.trim()) { toast.error('Name is required'); return }
     if (empForm.location_ids.length === 0) { toast.error('Select at least one location'); return }
+    if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() && !toE164(empForm.phone)) { toast.error('Telefonnumret ser inte rätt ut, t.ex. 070-123 45 67'); return }
     try {
+      let id: string
       if (editingEmp) {
         await updateEmployee.mutateAsync({ id: editingEmp.id, name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
+        id = editingEmp.id
         toast.success('Employee updated')
       } else {
-        await createEmployee.mutateAsync({ name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
+        const created = await createEmployee.mutateAsync({ name: empForm.name, location_ids: empForm.location_ids, active: empForm.active })
+        id = created.id
         toast.success('Employee added')
+      }
+      // Telefon för SMS-påminnelser ligger i employee_contacts (syns inte för beställningssidan)
+      if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() !== (phones?.get(id) ?? '')) {
+        await savePhone.mutateAsync({ employeeId: id, phone: empForm.phone }).catch(() => toast.error('Telefonnumret kunde inte sparas'))
       }
       setEmpModal(false)
     } catch { toast.error('Failed to save employee') }
@@ -734,6 +941,16 @@ export default function SettingsPage() {
                   <p className="text-xs text-slate-400 dark:text-zinc-500">
                     {emp.employee_locations.map(el => el.location?.name).filter(Boolean).join(', ') || '—'}
                     {' · '}{emp.active ? 'Active' : 'Inactive'}
+                    {(pushCounts?.get(emp.id) ?? 0) > 0 && (
+                      <span title="Påminnelser påslagna i mobilen" className="inline-flex items-center gap-0.5 ml-1.5 text-indigo-500 dark:text-indigo-400">
+                        <Bell size={11} /> push
+                      </span>
+                    )}
+                    {SMS_FALLBACK_AVAILABLE && phones?.has(emp.id) && (
+                      <span title={phones.get(emp.id)} className="inline-flex items-center gap-0.5 ml-1.5">
+                        <Phone size={11} /> {phones.get(emp.id)}
+                      </span>
+                    )}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
@@ -753,6 +970,7 @@ export default function SettingsPage() {
       {/* SMS-utskick (per enhet) */}
       <SmsModeSection />
       <QtyAlertSection />
+      <OrderFlowSection />
 
       {/* Categories */}
       <MetaSection icon={<Layers size={18} />} title="Categories" items={categories} loading={loadingCats}
@@ -790,6 +1008,12 @@ export default function SettingsPage() {
             <input value={empForm.name} onChange={e => setEmpForm(f => ({ ...f, name: e.target.value }))}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Employee name" autoFocus />
           </div>
+          {SMS_FALLBACK_AVAILABLE && <div>
+            <label htmlFor="emp-phone" className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">Telefon (för SMS-påminnelser)</label>
+            <input id="emp-phone" type="tel" inputMode="tel" autoComplete="off" value={empForm.phone}
+              onChange={e => setEmpForm(f => ({ ...f, phone: e.target.value }))}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="070-123 45 67" />
+          </div>}
           <div>
             <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-2">Locations</label>
             <div className="space-y-2 max-h-48 overflow-y-auto">

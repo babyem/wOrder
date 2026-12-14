@@ -8,9 +8,14 @@
  *   Table: orders | Event: INSERT
  *   URL: https://worder.woso.se/api/new-order
  *   HTTP Headers: { "x-webhook-secret": "<WEBHOOK_SECRET>" }
+ *
+ * ?action=flow-tick och ?action=remind hör till beställningsflödet (api/_lib/orderFlowRoutes.js).
+ * De ligger här för att hålla oss inom Vercel Hobbys 12 funktioner; vercel.json skriver om
+ * /api/order-flow-tick och /api/order-remind hit.
  */
 
 import webpush from 'web-push'
+import { flowTick, sendReminder } from './_lib/orderFlowRoutes.js'
 
 const SUPABASE_URL     = process.env.SUPABASE_URL
 const SUPABASE_KEY     = process.env.SUPABASE_ANON_KEY
@@ -84,6 +89,9 @@ async function sendWebPush(payload) {
 }
 
 export default async function handler(req, res) {
+  const action = req.query?.action
+  if (action === 'flow-tick') return flowTick(req, res)
+  if (action === 'remind') return sendReminder(req, res)
   if (req.method !== 'POST') return res.status(405).end()
 
   if (WEBHOOK_SECRET && req.headers['x-webhook-secret'] !== WEBHOOK_SECRET) {

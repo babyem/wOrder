@@ -1,10 +1,13 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Mail, MessageSquare, ScrollText, CheckCircle2, XCircle, ChevronRight, Clock } from 'lucide-react'
+import { Mail, MessageSquare, ScrollText, CheckCircle2, XCircle, ChevronRight, Clock, Bell, Smartphone, Zap, FlaskConical } from 'lucide-react'
 import Modal from '../ui/Modal'
 import Spinner from '../ui/Spinner'
 import { useSendLog } from '../../hooks/useSendLog'
+import { useReminderLog, useAutoSends, type AutoSendRow } from '../../hooks/useOrderFlow'
+import { useAdminLocations } from '../../hooks/useAdminData'
 import type { SendLogEntry } from '../../lib/sendLog'
+import { groupReminders, reminderStatusText, ROLE_TEXT, STEP_TEXT, type ReminderNotice } from '../../lib/reminderLog'
 
 const TZ = 'Europe/Stockholm'
 
@@ -44,12 +47,56 @@ function recipient(e: SendLogEntry): string {
   return e.contact_label || e.contact_value
 }
 
+// Utskick till leverantörer och påminnelser till personalen i samma lista, nyast först.
+type LogItem = { kind: 'send'; at: string; e: SendLogEntry } | { kind: 'reminder'; at: string; n: ReminderNotice }
+
+/** Torrkörningens rader (order_auto_sends): det som skulle ha mailats, visat som ett utskick. */
+function dryEntries(rows: AutoSendRow[], locationName: (id: string) => string): SendLogEntry[] {
+  return rows.filter(r => r.status === 'dry').map(r => {
+    const where = r.location_id ? locationName(r.location_id) : ''
+    return {
+      id: `dry-${r.id}`,
+      sent_at: r.created_at,
+      vendor_name: r.vendor,
+      location_names: where ? [where] : [],
+      channel: 'email' as const,
+      contact_value: r.contact_value ?? '',
+      contact_label: null,
+      order_ids: [r.order_id],
+      subject: r.subject,
+      body: r.body,
+      status: 'dry' as const,
+      error: null,
+      auto: true,
+    }
+  })
+}
+
+const sendNote = (e: SendLogEntry) => (e.status === 'dry' ? ' · torrkörning, inte skickat' : e.auto ? ' · automatiskt' : '')
+
+function mergeLog(sends: SendLogEntry[], reminders: ReminderNotice[]): LogItem[] {
+  return [
+    ...sends.map(e => ({ kind: 'send' as const, at: e.sent_at, e })),
+    ...reminders.map(n => ({ kind: 'reminder' as const, at: n.sent_at, n })),
+  ].sort((a, b) => b.at.localeCompare(a.at))
+}
+
+const itemKey = (item: LogItem) => (item.kind === 'send' ? item.e.id : `r-${item.n.token}`)
+
+function useLocationNames(): (id: string) => string {
+  const { data } = useAdminLocations()
+  return id => data?.find(l => l.id === id)?.name ?? ''
+}
+
 function StatusIcons({ e, size = 11 }: { e: SendLogEntry; size?: number }) {
   const Icon = e.channel === 'email' ? Mail : MessageSquare
   return (
     <>
+      {e.auto && <Zap size={size} className="shrink-0 text-indigo-500 dark:text-indigo-400" aria-label="Automatiskt utskick" />}
       <Icon size={size} className={`shrink-0 ${e.channel === 'email' ? 'text-indigo-500 dark:text-indigo-400' : 'text-emerald-500 dark:text-emerald-400'}`} />
-      {e.status === 'failed'
+      {e.status === 'dry'
+        ? <FlaskConical size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label="Torrkörning: inte skickat" />
+        : e.status === 'failed'
         ? <XCircle size={size} className="shrink-0 text-red-500 dark:text-red-400" aria-label="Misslyckades" />
         : e.status === 'pending'
           ? <Clock size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label="Inte bekräftat" />
@@ -58,17 +105,44 @@ function StatusIcons({ e, size = 11 }: { e: SendLogEntry; size?: number }) {
   )
 }
 
-// Senaste utskicken till leverantörer — "12:40 ✉ ✓ / Martin & Servera". Widgeten visar
-// bara idag och igår; klick på rubriken öppnar hela historiken, klick på en rad meddelandet.
+function ReminderIcons({ n, size = 11 }: { n: ReminderNotice; size?: number }) {
+  const Via = n.channel === 'sms' ? MessageSquare : Smartphone
+  const bad = n.status !== 'sent'
+  return (
+    <>
+      <Bell size={size} className="shrink-0 text-amber-500 dark:text-amber-400" aria-label="Påminnelse" />
+      {n.channel !== 'none' && <Via size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" />}
+      {bad
+        ? <XCircle size={size} className="shrink-0 text-red-500 dark:text-red-400" aria-label={reminderStatusText(n)} />
+        : n.opened_at
+          ? <CheckCircle2 size={size} className="shrink-0 text-emerald-500 dark:text-emerald-400" aria-label="Öppnad" />
+          : <Clock size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label="Inte öppnad än" />}
+    </>
+  )
+}
+
+const reminderTitle = (n: ReminderNotice) => `${STEP_TEXT[n.step]} · ${n.vendors.join(', ')}`
+
+// Senaste utskicken till leverantörer — "12:40 ✉ ✓ / Martin & Servera" — och påminnelser till
+// personalen. Widgeten visar bara idag och igår; klick på rubriken öppnar hela historiken,
+// klick på en rad meddelandet.
 export function SendLogWidget() {
   const { data, isLoading, isError } = useSendLog({ sinceHours: 48 })
+  const { data: reminderRows } = useReminderLog({ sinceHours: 48 })
+  const { data: autoRows } = useAutoSends({ sinceHours: 48 })
+  const locationName = useLocationNames()
   const [selected, setSelected] = useState<SendLogEntry | null>(null)
+  const [selectedReminder, setSelectedReminder] = useState<ReminderNotice | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
-  const recent = (data ?? []).filter(e => {
-    const day = stockholmDay(new Date(e.sent_at))
+  const isRecent = (iso: string) => {
+    const day = stockholmDay(new Date(iso))
     return day === todayKey() || day === yesterdayKey()
-  })
+  }
+  const recent = mergeLog(
+    [...(data ?? []), ...dryEntries(autoRows ?? [], locationName)].filter(e => isRecent(e.sent_at)),
+    groupReminders(reminderRows ?? []).filter(n => isRecent(n.sent_at)),
+  )
 
   return (
     <div className="mx-1 mt-3 mb-2 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-100 dark:border-zinc-800 p-3">
@@ -98,14 +172,37 @@ export function SendLogWidget() {
 
       {recent.length > 0 && (
         <ul className="space-y-0.5 -mx-1">
-          {recent.map(e => {
+          {recent.map(item => {
+            if (item.kind === 'reminder') {
+              const n = item.n
+              const bad = n.status !== 'sent'
+              const where = locationName(n.location_id)
+              return (
+                <li key={itemKey(item)}>
+                  <button
+                    onClick={() => setSelectedReminder(n)}
+                    title={`${where ? `${where} · ` : ''}${n.recipient} · ${reminderStatusText(n)}`}
+                    className="w-full text-left text-xs leading-tight px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-700/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="tabular-nums text-slate-400 dark:text-zinc-500">{formatWhen(n.sent_at)}</span>
+                      <ReminderIcons n={n} />
+                    </div>
+                    <div className={`truncate font-medium ${bad ? 'text-red-500 dark:text-red-400' : 'text-slate-700 dark:text-zinc-200'}`}>
+                      {reminderTitle(n)}
+                    </div>
+                  </button>
+                </li>
+              )
+            }
+            const e = item.e
             const failed = e.status === 'failed'
             const where = e.location_names.join(', ')
             return (
-              <li key={e.id}>
+              <li key={itemKey(item)}>
                 <button
                   onClick={() => setSelected(e)}
-                  title={`${where ? `${where} · ` : ''}${e.channel === 'email' ? 'Mail' : 'SMS'} till ${recipient(e)}${failed && e.error ? ` · ${e.error}` : ''}`}
+                  title={`${where ? `${where} · ` : ''}${e.channel === 'email' ? 'Mail' : 'SMS'} till ${recipient(e)}${sendNote(e)}${failed && e.error ? ` · ${e.error}` : ''}`}
                   className="w-full text-left text-xs leading-tight px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-700/60 transition-colors"
                 >
                   <div className="flex items-center gap-1.5">
@@ -126,8 +223,14 @@ export function SendLogWidget() {
           en fixed modal annars fastna innanför drawerns 256px. */}
       {createPortal(
         <>
-          <SendLogHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} onSelect={setSelected} />
+          <SendLogHistoryModal
+            open={historyOpen}
+            onClose={() => setHistoryOpen(false)}
+            onSelect={setSelected}
+            onSelectReminder={setSelectedReminder}
+          />
           <SendLogDetailModal entry={selected} onClose={() => setSelected(null)} />
+          <ReminderDetailModal notice={selectedReminder} onClose={() => setSelectedReminder(null)} />
         </>,
         document.body,
       )}
@@ -136,15 +239,24 @@ export function SendLogWidget() {
 }
 
 // Hela historiken, grupperad per dag. Hämtas först när modalen öppnas.
-function SendLogHistoryModal({ open, onClose, onSelect }: { open: boolean; onClose: () => void; onSelect: (e: SendLogEntry) => void }) {
+function SendLogHistoryModal({ open, onClose, onSelect, onSelectReminder }: {
+  open: boolean
+  onClose: () => void
+  onSelect: (e: SendLogEntry) => void
+  onSelectReminder: (n: ReminderNotice) => void
+}) {
   const { data, isLoading, isError } = useSendLog({ limit: 300, enabled: open })
+  const { data: reminderRows } = useReminderLog({ limit: 300, enabled: open })
+  const { data: autoRows } = useAutoSends({ sinceHours: 30 * 24, enabled: open })
+  const locationName = useLocationNames()
 
-  const groups: { day: string; entries: SendLogEntry[] }[] = []
-  for (const e of data ?? []) {
-    const day = stockholmDay(new Date(e.sent_at))
+  const items = mergeLog([...(data ?? []), ...dryEntries(autoRows ?? [], locationName)], groupReminders(reminderRows ?? []))
+  const groups: { day: string; items: LogItem[] }[] = []
+  for (const item of items) {
+    const day = stockholmDay(new Date(item.at))
     const last = groups[groups.length - 1]
-    if (last && last.day === day) last.entries.push(e)
-    else groups.push({ day, entries: [e] })
+    if (last && last.day === day) last.items.push(item)
+    else groups.push({ day, items: [item] })
   }
 
   return (
@@ -152,18 +264,43 @@ function SendLogHistoryModal({ open, onClose, onSelect }: { open: boolean; onClo
       <div className="-m-6 max-h-[70vh] overflow-auto">
         {isLoading && <div className="flex justify-center py-8"><Spinner size={24} /></div>}
         {isError && <p className="p-6 text-sm text-red-500">Kunde inte hämta loggen</p>}
-        {data && data.length === 0 && <p className="p-6 text-sm text-slate-400 dark:text-zinc-500">Inga utskick ännu</p>}
+        {data && items.length === 0 && <p className="p-6 text-sm text-slate-400 dark:text-zinc-500">Inga utskick ännu</p>}
         {groups.map(g => (
           <div key={g.day}>
             <div className="sticky top-0 bg-slate-50 dark:bg-zinc-800 px-6 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400 border-y border-slate-100 dark:border-zinc-800">
               {dayHeading(g.day)}
             </div>
             <ul>
-              {g.entries.map(e => {
+              {g.items.map(item => {
+                if (item.kind === 'reminder') {
+                  const n = item.n
+                  const bad = n.status !== 'sent'
+                  const where = locationName(n.location_id)
+                  return (
+                    <li key={itemKey(item)}>
+                      <button
+                        onClick={() => onSelectReminder(n)}
+                        className="w-full text-left flex items-center gap-3 px-6 py-2 hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors"
+                      >
+                        <span className="tabular-nums text-xs text-slate-400 dark:text-zinc-500 w-10 shrink-0">{stockholmTime(new Date(n.sent_at))}</span>
+                        <span className="flex items-center gap-1 shrink-0"><ReminderIcons n={n} size={12} /></span>
+                        <span className="min-w-0 flex-1">
+                          <span className={`block text-sm font-medium truncate ${bad ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-zinc-100'}`}>
+                            {reminderTitle(n)}
+                          </span>
+                          <span className="block text-xs text-slate-400 dark:text-zinc-500 truncate">
+                            {where ? `${where} · ` : ''}{n.recipient} · {reminderStatusText(n)}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  )
+                }
+                const e = item.e
                 const failed = e.status === 'failed'
                 const where = e.location_names.join(', ')
                 return (
-                  <li key={e.id}>
+                  <li key={itemKey(item)}>
                     <button
                       onClick={() => onSelect(e)}
                       className="w-full text-left flex items-center gap-3 px-6 py-2 hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors"
@@ -175,7 +312,7 @@ function SendLogHistoryModal({ open, onClose, onSelect }: { open: boolean; onClo
                           {e.vendor_name}
                         </span>
                         <span className="block text-xs text-slate-400 dark:text-zinc-500 truncate">
-                          {where ? `${where} · ` : ''}{recipient(e)}{failed && e.error ? ` · ${e.error}` : ''}
+                          {where ? `${where} · ` : ''}{recipient(e)}{sendNote(e)}{failed && e.error ? ` · ${e.error}` : ''}
                         </span>
                       </span>
                     </button>
@@ -196,11 +333,13 @@ function SendLogDetailModal({ entry, onClose }: { entry: SendLogEntry | null; on
       {entry && (
         <div className="space-y-4 text-sm">
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-            <dt className="text-slate-400 dark:text-zinc-500">{entry.status === 'sent' ? 'Skickat' : 'Försök'}</dt>
-            <dd className="text-slate-700 dark:text-zinc-200">{formatFull(entry.sent_at)}</dd>
+            <dt className="text-slate-400 dark:text-zinc-500">{entry.status === 'sent' ? 'Skickat' : entry.status === 'dry' ? 'Torrkörning' : 'Försök'}</dt>
+            <dd className="text-slate-700 dark:text-zinc-200">{formatFull(entry.sent_at)}{entry.auto && entry.status !== 'dry' ? ' · automatiskt utskick' : ''}</dd>
             <dt className="text-slate-400 dark:text-zinc-500">Status</dt>
-            <dd className={`flex items-center gap-1 font-medium ${entry.status === 'failed' ? 'text-red-600 dark:text-red-400' : entry.status === 'pending' ? 'text-slate-500 dark:text-zinc-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-              {entry.status === 'failed'
+            <dd className={`flex items-center gap-1 font-medium ${entry.status === 'failed' ? 'text-red-600 dark:text-red-400' : entry.status === 'pending' || entry.status === 'dry' ? 'text-slate-500 dark:text-zinc-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+              {entry.status === 'dry'
+                ? <><FlaskConical size={12} /> Skickades inte (torrkörning). Så här hade mailet sett ut.</>
+                : entry.status === 'failed'
                 ? <><XCircle size={12} /> Misslyckades</>
                 : entry.status === 'pending'
                   ? <><Clock size={12} /> Inte bekräftat av genvägen</>
@@ -235,6 +374,59 @@ function SendLogDetailModal({ entry, onClose }: { entry: SendLogEntry | null; on
             ? <pre className="whitespace-pre-wrap font-sans text-sm text-slate-800 dark:text-zinc-100 bg-slate-50 dark:bg-zinc-800 rounded-xl p-3 max-h-[60vh] overflow-auto">{entry.body}</pre>
             : <p className="text-xs text-slate-400 dark:text-zinc-500 italic">Meddelandet sparades inte för det här utskicket.</p>}
         </div>
+      )}
+    </Modal>
+  )
+}
+
+const SMS_STATUS_TEXT: Record<NonNullable<ReminderNotice['sms_status']>, string> = {
+  sent: 'Skickat',
+  failed: 'Misslyckades',
+  no_phone: 'Telefonnummer saknas',
+  skipped: 'Inte skickat (SMS-reserv avstängd)',
+}
+
+function ReminderDetailModal({ notice, onClose }: { notice: ReminderNotice | null; onClose: () => void }) {
+  const locationName = useLocationNames()
+  const n = notice
+  return (
+    <Modal open={n !== null} onClose={onClose} title={n ? reminderTitle(n) : ''}>
+      {n && (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+          <dt className="text-slate-400 dark:text-zinc-500">Skickad</dt>
+          <dd className="text-slate-700 dark:text-zinc-200">{formatFull(n.sent_at)}</dd>
+          <dt className="text-slate-400 dark:text-zinc-500">Restaurang</dt>
+          <dd className="text-slate-700 dark:text-zinc-200">{locationName(n.location_id) || '—'}</dd>
+          <dt className="text-slate-400 dark:text-zinc-500">Leverantör</dt>
+          <dd className="text-slate-700 dark:text-zinc-200">{n.vendors.join(', ')}</dd>
+          <dt className="text-slate-400 dark:text-zinc-500">Till</dt>
+          <dd className="text-slate-700 dark:text-zinc-200">{n.recipient} <span className="text-slate-400 dark:text-zinc-500">· {ROLE_TEXT[n.role]}</span></dd>
+          <dt className="text-slate-400 dark:text-zinc-500">Status</dt>
+          <dd className={`font-medium ${n.status === 'sent' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+            {reminderStatusText(n)}
+          </dd>
+          {n.error && (
+            <>
+              <dt className="text-slate-400 dark:text-zinc-500">Fel</dt>
+              <dd className="text-red-600 dark:text-red-400 break-words">{n.error}</dd>
+            </>
+          )}
+          {n.channel === 'push' && (
+            <>
+              <dt className="text-slate-400 dark:text-zinc-500">Öppnad</dt>
+              <dd className="text-slate-700 dark:text-zinc-200">{n.opened_at ? formatFull(n.opened_at) : 'Inte än'}</dd>
+            </>
+          )}
+          {n.sms_status && n.sms_status !== 'skipped' && (
+            <>
+              <dt className="text-slate-400 dark:text-zinc-500">SMS</dt>
+              <dd className={n.sms_status === 'sent' ? 'text-slate-700 dark:text-zinc-200' : 'text-amber-700 dark:text-amber-300'}>
+                {SMS_STATUS_TEXT[n.sms_status]}{n.sms_at && n.sms_status === 'sent' ? ` · ${formatFull(n.sms_at)}` : ''}
+                {n.sms_error ? ` · ${n.sms_error}` : ''}
+              </dd>
+            </>
+          )}
+        </dl>
       )}
     </Modal>
   )

@@ -15,9 +15,14 @@ export interface SendLogEntry {
   order_ids: string[]
   subject: string | null
   body: string | null
-  /** 'pending' = SMS-genvägen startad men inte bekräftad än */
-  status: 'pending' | 'sent' | 'failed'
+  /**
+   * 'pending' = SMS-genvägen startad men inte bekräftad än.
+   * 'dry' = torrkörning av automatiskt utskick: skickades inte (kommer från order_auto_sends).
+   */
+  status: 'pending' | 'sent' | 'failed' | 'dry'
   error: string | null
+  /** Skickad av det automatiska utskicket vid utskickstiden (migration 046) */
+  auto?: boolean
 }
 
 export interface SendLogInput {

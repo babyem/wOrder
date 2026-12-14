@@ -1,0 +1,170 @@
+# Automatiskt beställningsflöde – kartläggning och plan
+
+Design: `docs/design/` (huvudreferens `admin/kombinerat.html`).
+
+## Kartläggning (läget 2026-12-14)
+
+Stacken är **Vite + React 18 + TanStack Query + Tailwind, Supabase direkt** (inte Next/Prisma).
+Migreringar är rå SQL i `supabase/migrations/NNN_*.sql`. Serverkod: Vercel-funktioner i `api/`
+och Supabase edge functions i `supabase/functions/`.
+
+**Datamodell**
+- `locations` (9 butiker, `sort_order` styr kolumnordningen, dras om på tavlan).
+- `vendors` (namn + `contacts` jsonb: e-post/telefon, `split_rules`, `hide_unit`). Leverantören är
+  en *text* på `products.vendor`; en orderrad kan byta leverantör med `order_items.vendor_override`.
+- `orders`: en order per inskick från en butik, kan innehålla rader till flera leverantörer.
+  `status` pending/done/stopped, `done_vendors text[]` (vilka leverantörskort som är klara),
+  `deleted_at` (mjuk borttagning, papperskorg), `is_merged`, `admin_note`.
+- `order_items`: produkt, antal, `unit_override`, `vendor_override`, `notify_excluded`.
+- `employees` (wOrder-personal, kopplas till butiker via `employee_locations`). Ingen telefon.
+- `order_send_log`: logg över utskick (visas som "Logg" i sidomenyn).
+
+**Order / Note / Done**
+- *Order* öppnar kontaktknapparna per leverantör (`VendorContactButtons`): e-post skickas via
+  edge function `send-email` (Resend), SMS öppnar telefonens SMS-app/Mac-genvägen och bekräftas
+  av användaren. Tingstad läggs via `api/tingstad-list.js` (egen granskning och betalning),
+  Chefs Culinar via n8n-webhook. Lyckat utskick loggas och markerar leverantören klar.
+- *Done* markerar bara alla leverantörer klara och sätter `status = done`. Inget skickas.
+- *Note* = `admin_note`.
+- Express-knapparna (⚡ per leverantör) slår ihop alla väntande rader och skickar samma väg.
+- Regler per leverantör vid utskick: Kho slår ihop butiker (`src/lib/vendorMerge.js`, delad av
+  appen och `api/telegram.js`). Easy Asia delar ut Letsgrabs varor ur Woso Triangeln
+  (`vendors.split_rules`). Båda gäller alla utskick: kortets Order/kopiera, "skicka markerade",
+  Express, leverantörsvyn och Telegram-boten. Kopian till oss visar den riktiga butiken inom parentes.
+
+**"Ingen beställning"** sparas som en egen order-rad med `no_order_vendor = '<leverantör>'`,
+utan items, status pending tills backoffice trycker OK (då done, Ångra öppnar igen). Unikt index per
+butik/leverantör/dag (migration 030).
+
+**"Personal i dag"** läses direkt från Schema-appens Supabase (PersonalKollen) med anon-nyckeln
+(`src/plugins/schema/`). Restaurangerna där matchar wOrder-butikerna på namn för 5 av 9
+(Chao, Izakai Lund, Gustav och Lager matchar inte: Schema har "LUND", "China Box", "Bar", "Ute").
+
+**Förslag och "saknas"**
+- Personalappens förslag ("Vanlig beställning") är ren logik i `src/lib/suggest.ts`.
+- "Saknas i dag"-chippen på tavlan kommer från RPC `vendor_gaps_today()` (migration 037):
+  leverantörer med order samma veckodag minst 3 av de senaste 6 veckorna och ingen aktivitet i dag.
+  "Dölj i dag" sparas i `order_gap_dismissals`.
+
+**Cron i dag**
+- GitHub Actions `order-reminder.yml`: 09:03, 13:03, 20:30 → Telegram till Tony om pending-ordrar.
+- pg_cron `pending-reminder-daily` 15:00 UTC → edge function, web push till alla prenumeranter.
+- Vercel cron: bara `fortnox-sync`.
+- Web push finns redan (manifest, `public/sw.js`, `push_subscriptions`, VAPID på Vercel).
+- **46elks finns inte i koden.** Inga SMS-påminnelser till personal i dag.
+
+## Plan per fas
+
+**Fas 1 – tavlan** (bakom inställningen `board_overview`, på som standard)
+- Ny tabell `order_automation_settings` (en rad): tider vardag/helg, `auto_send`, `dry_run`,
+  `reminders_enabled`, `board_overview`. Tabell `order_duplicate_dismissals` ("Behåll båda").
+  RPC `order_activity(weeks)` för historiken.
+- Ren logik i `src/lib/orderFlow.ts` (testad): förväntade leverantörer, dubbletter, status per
+  kolumn, sortering, vem som beställer, tider och nedräkning.
+- UI: "Dagens flöde", nya kolumnrubriker, streckade "Väntar"-kort, gula dubblettrutor,
+  ihopfälld historik, "Inget i dag", leverantörsvy med sammanställning.
+
+**Fas 2 – förväntat, ansvar, tider** (klar, migration 043)
+- `order_location_settings` per butik: ansvarig, reserv (anställda i wOrder) och koppling till
+  Schema-appen (automatiskt på namn, vald restaurang eller "finns inte i schemat").
+- `order_expectations` per butik × leverantör: vid behov (ur historiken), fasta veckodagar eller
+  aldrig, och valfritt egen ansvarig/reserv. Utan rad gäller "vid behov".
+- "Vid behov" använder samma regel som tavlan (`pairStats`): minst 3 av 12 veckor och hälften av
+  veckorna sedan paret började, eller 3 av de senaste 6. Settings visar dagarna och siffrorna.
+- Beställaren: ansvarig om hen jobbar, annars reserven, annars den med längst pass. Utan inställd
+  ansvarig: den som oftast beställer, sedan näst oftast.
+- Inställningarna ligger under Settings → Beställningsflöde (tider, butiker, leverantörer).
+
+**Fas 3 – påminnelser** (klar, migration 044, bakom `reminders_enabled`, av som standard)
+- pg_cron var 5:e minut → `/api/order-flow-tick` (Bearer `CRON_SECRET` ur Vault). Ett steg körs
+  när tiden passerat, inom 30 min. Missade steg hoppas över, och ett steg som flyttats till en tid som
+  redan passerat i dag körs inte. `order_flow_runs` (dag, steg) gör att varje steg körs en gång.
+- Påminnelse: till den som beställer i dag. Kontroll: ansvarig och reserv (utan inställning de som
+  oftast beställer), plus dagens beställare. En notis per person och butik med alla leverantörer.
+- Varje notis loggas i `order_reminders` innan den skickas. Unikt index (dag, steg, butik, leverantör,
+  mottagare) gör att samma påminnelse aldrig går två gånger. "Påminn nu" (`/api/order-remind`)
+  loggas som steg `manual` och får skickas igen.
+- Kanal: web push till personalens telefon (`staff_push_subscriptions`, kopplad till anställd via
+  RPC eftersom beställningssidan saknar inloggning). Personalen slår på det själv på beställningssidan
+  (iPhone: först lägga till på hemskärmen, `manifest-staff.json` startar på beställningssidan).
+- SMS via 46elks finns i koden men är **av** (Tony 2026-12-14: 46elks används inte än). Flaggan
+  `SMS_FALLBACK_AVAILABLE` i `src/lib/orderFlow.ts` stänger av både servern och Settings (SMS-reglage
+  och telefonfält), och migration 045 sätter `sms_fallback = false`. Påminnelser går bara som push;
+  den som saknar push får inget och syns i Logg som "Ingen push". Slås det på senare: SMS direkt om
+  personen saknar push, annars efter 30 min utan öppnad notis.
+- Klockan är lätt: varje anrop läser bara inställningarna och dagens körda steg. Allt annat hämtas
+  bara när ett steg ska köras (ett par gånger per dag).
+- Länken öppnar `/order/<butik>?leverantor=…&anstalld=…&paminn=<token>`: personen förvald, förslaget
+  för leverantören i korgen, notisen markeras öppnad (`mark_reminder_opened`).
+- Logg: påminnelserna visas i Logg med klocka, kanal, öppnad/SMS-status och detaljer.
+- Båda adresserna skrivs om till `api/new-order.js?action=…` (koden i `api/_lib/orderFlowRoutes.js`),
+  eftersom Vercel Hobby tillåter högst 12 funktioner. Ett test larmar om `api/` får fler.
+- Servern kör samma logik som appen: `src/lib/orderFlow.ts` paketeras till
+  `api/_lib/orderFlow.gen.js` (`npm run gen:server`, ett test larmar om filen är gammal).
+
+**Fas 4 – automatiskt utskick** (Tony 2026-12-14: bara e-post, ingen 46elks) — byggd
+- Samma klocka (`/api/order-flow-tick`) vid utskickstiden, upp till 30 min efter. Steget `send` i
+  `order_flow_runs` körs en gång per dag. Logik i `planAutoSend` (`src/lib/orderFlow.ts`), server i
+  `api/_lib/orderAutoSend.js`. Tavlan räknar samma plan i webbläsaren och visar den på korten.
+- **Vad som skickas:** öppna ordrar skapade sedan gårdagens utskickstid, per order × leverantör, som
+  inte redan är klara. **Bara e-post**, via edge-funktionen `send-email` som Order-knappen. Texten
+  byggs av `orderEmail` (`src/lib/orderEmail.ts`), samma funktion som kortet använder: Kho-
+  sammanslagningen och Easy Asia-delningen gäller. Loggas i `order_send_log` med `auto = true`;
+  leverantören markeras klar med `mark_vendor_sent` (order → done när alla leverantörer är klara).
+- **Mottagare:** adressen leverantören senast fick ett mail till för hand (`vendor_last_sends()`).
+  Senast via SMS → för hand. Ingen historik: bara om leverantören har exakt en e-post och ingen telefon.
+- **Hålls kvar (för hand):** dubbletter, "Ovanligt antal" (standardkänslighet på servern), SMS-
+  leverantörer (Kho, Easy Asia, Gustav …), Tingstad, Chefs Culinar och leverantörer med
+  Chefs Culinar-flödet (Svensk Cater).
+- **Aldrig två gånger:** en rad i `order_auto_sends` (unik på dag, order, leverantör) skrivs INNAN
+  mailet går. Finns raden redan skickas inget. Ordern läses om precis före utskick; har den skickats
+  för hand under tiden rörs den inte. Fastnar en rad i `sending` (krasch mitt i) skickas den aldrig om:
+  kortet säger "oklart om mailet gick iväg".
+- **Torrkörning** (`dry_run`, på som standard): raderna sparas som `dry` med mottagare, ämne och
+  text. Inget mail, ingen klarmarkering. Syns på korten ("Torrkörning 20:30: … skulle mailas") och i
+  Logg. Tony stänger av den själv i Settings.
+- **Korten:** allt på ordern mailas automatiskt och torrkörning av → "Skickas 20:30 · Skicka nu"
+  i stället för Done. Efter utskicket "Skickad automatiskt 20:30". Leverantörer som skickas för hand
+  står som "För hand: Kho (skickas via SMS)".
+- **Sammanfattning:** push till backoffice (`push_subscriptions`): "N skickade · N dubbletter väntar ·
+  N saknas", tryck öppnar /admin/orders.
+- `?dry=1` på klockan räknar ut utskicket utan att skriva något (felsökning).
+
+### Driftsättning fas 4 (görs av Tony)
+
+1. Gör driftsättningen för fas 3 nedan (klockan). Inga nya miljövariabler: servern använder
+   `SUPABASE_URL`/`VITE_SUPABASE_URL` och anon-nyckeln som redan finns i Vercel.
+2. Migration 046 är redan körd.
+3. Settings → Beställningsflöde: slå på "Automatiskt utskick". Torrkörningen är på.
+4. Låt torrkörningen gå några dagar. Jämför Logg (det som skulle ha mailats) med det ni skickar för hand.
+5. Stäng av "Torrkörning" i Settings när det stämmer. Från nästa utskickstid mailas ordrarna.
+6. Backoffice-notiserna kräver att "Notiser" är påslaget i backoffice på din telefon.
+
+### Driftsättning fas 3 (görs av Tony)
+
+1. Inga nya miljövariabler (46elks används inte). CRON_SECRET och VAPID finns redan i Vercel.
+2. Deploya (merge till main).
+3. Supabase wOrder → SQL Editor. Lägg CRON_SECRET-värdet från Vercel i Vault och starta klockan:
+
+```sql
+select vault.create_secret('<värdet av CRON_SECRET>', 'order_flow_cron_secret');
+
+select cron.schedule('order-flow-tick', '*/5 * * * *', $$
+  select net.http_post(
+    url := 'https://worder.woso.se/api/order-flow-tick',
+    headers := jsonb_build_object(
+      'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
+                                     where name = 'order_flow_cron_secret'),
+      'Content-Type', 'application/json'),
+    body := '{}'::jsonb,
+    timeout_milliseconds := 55000
+  );
+$$);
+```
+
+   Kontroll: `select status_code, content from net._http_response order by created desc limit 3;`
+   ska visa 200 och `"remindersEnabled":false` tills påminnelserna slås på.
+4. Settings → Beställningsflöde: slå på "Påminnelser till personalen". Personalen trycker "Slå på"
+   under "Få påminnelser i mobilen" på beställningssidan.
+
+Stänga av: reglaget i Settings räcker. Klockan helt: `select cron.unschedule('order-flow-tick');`

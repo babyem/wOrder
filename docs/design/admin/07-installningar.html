@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Inställningar per leverantör</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1E5F4F}a:hover{color:#153F35}
+.s{border-collapse:separate;border-spacing:0;overflow:clip}
+.s th,.s td{border-bottom:1px solid #E2E4DF;padding:14px 16px;text-align:left;vertical-align:top}
+.s thead th{background:#F7F8F6;font-size:12px;font-weight:600;color:#5B6168;letter-spacing:0.3px}
+.s tbody tr:last-child td,.s tbody tr:last-child th{border-bottom:none}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 860px; box-sizing: border-box; background: #F4F5F2; font-family: Inter, system-ui, sans-serif; color: #15171A; padding: 32px 24px">
+  <div style="max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px">
+
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="font-size: 13px; font-weight: 600; color: #1E5F4F">wOrder admin · Inställningar</div>
+      <h1 style="margin: 0; font-size: 30px; font-weight: 700; letter-spacing: -0.4px">Leverantörer och påminnelser</h1>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 8px">
+      <button type="button" style="height: 40px; padding: 0 16px; border-radius: 999px; border: none; background: #15171A; color: #FFFFFF; font: 600 14px Inter, system-ui, sans-serif">Chao Centralen</button>
+      <button type="button" style="height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 500 14px Inter, system-ui, sans-serif">Woso</button>
+      <button type="button" style="height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 500 14px Inter, system-ui, sans-serif">T7</button>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 12px">
+      <div style="flex: 1 1 360px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 15px; font-weight: 600">Vardagar</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px">
+          <span style="background: #F4F5F2; border-radius: 8px; padding: 8px 12px">Påminnelse <b>10:00</b></span>
+          <span style="background: #F4F5F2; border-radius: 8px; padding: 8px 12px">Kontroll <b>13:00</b></span>
+          <span style="background: #DCEFE7; color: #1E5F4F; border-radius: 8px; padding: 8px 12px">Skickas <b>20:30</b></span>
+        </div>
+      </div>
+      <div style="flex: 1 1 360px; background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 15px; font-weight: 600">Lördag och söndag</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px">
+          <span style="background: #F4F5F2; border-radius: 8px; padding: 8px 12px">Påminnelse <b>10:00</b></span>
+          <span style="background: #F4F5F2; border-radius: 8px; padding: 8px 12px">Kontroll <b>11:30</b></span>
+          <span style="background: #DCEFE7; color: #1E5F4F; border-radius: 8px; padding: 8px 12px">Skickas <b>13:00</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div style="background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; overflow-x: auto">
+      <table class="s" style="width: 100%; min-width: 900px; font-size: 14px">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 16%">LEVERANTÖR</th>
+            <th scope="col" style="width: 34%">BESTÄLLNINGSDAGAR</th>
+            <th scope="col" style="width: 14%">ANSVARIG</th>
+            <th scope="col" style="width: 18%">RESERV</th>
+            <th scope="col" style="width: 18%">KANAL</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" style="font-weight: 600">Tingstad</th>
+            <td>
+              <div style="display: flex; flex-direction: column; gap: 8px">
+                <span style="font-size: 13px; color: #5B6168">Fasta dagar</span>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px">
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #1E5F4F; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center">Mån</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #F4F5F2; color: #3F454B; font-size: 13px; display: flex; align-items: center; justify-content: center">Tis</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #F4F5F2; color: #3F454B; font-size: 13px; display: flex; align-items: center; justify-content: center">Ons</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #1E5F4F; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center">Tor</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #F4F5F2; color: #3F454B; font-size: 13px; display: flex; align-items: center; justify-content: center">Fre</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #F4F5F2; color: #3F454B; font-size: 13px; display: flex; align-items: center; justify-content: center">Lör</span>
+                  <span style="width: 40px; height: 32px; border-radius: 8px; background: #F4F5F2; color: #3F454B; font-size: 13px; display: flex; align-items: center; justify-content: center">Sön</span>
+                </div>
+              </div>
+            </td>
+            <td>Anna</td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Minh</span><span style="font-size: 12px; color: #5B6168">sedan den som jobbar</span></div></td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Push</span><span style="font-size: 12px; color: #5B6168">SMS om oläst efter 30 min</span></div></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">Snabbgross</th>
+            <td>
+              <div style="display: flex; flex-direction: column; gap: 8px">
+                <span style="font-size: 13px; color: #5B6168">Vid behov · dagar från historiken</span>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+                  <span style="font-size: 13px; color: #1E4C8F; background: #DCE7F7; border-radius: 8px; padding: 6px 10px">Brukar beställas: mån</span>
+                  <button type="button" style="height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid #CFD3CC; background: #FFFFFF; color: #15171A; font: 600 13px Inter, system-ui, sans-serif">Ändra</button>
+                </div>
+              </div>
+            </td>
+            <td>Anna</td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Minh</span><span style="font-size: 12px; color: #5B6168">sedan den som jobbar</span></div></td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Push</span><span style="font-size: 12px; color: #5B6168">SMS om oläst efter 30 min</span></div></td>
+          </tr>
+          <tr>
+            <th scope="row" style="font-weight: 600">Fiskgrossisten</th>
+            <td>
+              <div style="display: flex; flex-direction: column; gap: 8px">
+                <span style="font-size: 13px; color: #5B6168">Vid behov · dagar från historiken</span>
+                <span style="align-self: flex-start; font-size: 13px; color: #3F454B; background: #E9ECE7; border-radius: 8px; padding: 6px 10px">För få beställningar än: ingen påminnelse</span>
+              </div>
+            </td>
+            <td>Anna</td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Minh</span><span style="font-size: 12px; color: #5B6168">sedan den som jobbar</span></div></td>
+            <td><div style="display: flex; flex-direction: column; gap: 2px"><span>Push</span><span style="font-size: 12px; color: #5B6168">SMS om oläst efter 30 min</span></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div style="background: #FFFFFF; border: 1px solid #E2E4DF; border-radius: 14px; padding: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <div style="font-size: 15px; font-weight: 600">Vem jobbar i dag?</div>
+        <div style="font-size: 14px; color: #5B6168">Läses från [SCHEMAKÄLLA] kl. 09:55. Är ansvarig ledig går påminnelsen till reserven.</div>
+      </div>
+      <span style="font-size: 13px; font-weight: 600; color: #1E5F4F; background: #DCEFE7; border-radius: 8px; padding: 6px 10px">Senast hämtat 09:55</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

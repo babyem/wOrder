@@ -9,6 +9,7 @@
  */
 
 import { splitLines } from '../src/lib/vendorSplit.js'
+import { sendLocationName } from '../src/lib/vendorMerge.js'
 
 const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY
@@ -142,9 +143,12 @@ async function handleVendorPress(orderId, vendorName, chatId, msgId, cbId) {
 
   const vendorItems = allItems.filter(i => (i.vendor_override || i.product?.vendor) === vendorName)
   const locationName = order.locations?.name || 'Woso Group'
-  const itemText = splitItemText(vendor.split_rules, locationName, vendorItems)
+  // Butiken som leverantören känner den (Kho: Lets Grab -> Woso Triangeln)
+  const sendLocation = sendLocationName(vendorName, locationName)
+  const itemText = splitItemText(vendor.split_rules, sendLocation, vendorItems)
 
-  const msgText = `<b>${vendorName}</b> - ${locationName}\n\n${itemText}\n\nHur vill du notifiera?`
+  const shownLocation = sendLocation === locationName ? locationName : `${sendLocation} (${locationName})`
+  const msgText = `<b>${vendorName}</b> - ${shownLocation}\n\n${itemText}\n\nHur vill du notifiera?`
 
   const row = []
   if (vendor.email) {
@@ -152,7 +156,7 @@ async function handleVendorPress(orderId, vendorName, chatId, msgId, cbId) {
   }
   if (vendor.phone) {
     const phone = vendor.phone.replace(/[\s\-()+ ]/g, '')
-    const smsBody = `Hej ${vendorName}, bestallning fran ${locationName}:\n${itemText}\nMvh Woso`
+    const smsBody = `Hej ${vendorName}, bestallning fran ${sendLocation}:\n${itemText}\nMvh Woso`
     // /sms.html redirects https -> sms: scheme (Telegram blocks sms:/tel: in button URLs)
     const redirectUrl = `https://worder.woso.se/sms.html?to=%2B${phone}&body=${encodeURIComponent(smsBody)}`
     row.push({ text: `SMS till ${vendor.phone}`, url: redirectUrl })
@@ -182,22 +186,23 @@ async function handleSendEmail(orderId, vendorName, chatId, msgId, cbId) {
   )
   const vendorItems = items.filter(i => (i.vendor_override || i.product?.vendor) === vendorName)
   const locationName = order?.locations?.name || 'Woso Group'
-  const blocks = splitLines(vendor.split_rules, locationName, vendorItems)
-  const isSplit = !(blocks.length === 1 && blocks[0].label === locationName)
+  const sendLocation = sendLocationName(vendorName, locationName)
+  const blocks = splitLines(vendor.split_rules, sendLocation, vendorItems)
+  const isSplit = !(blocks.length === 1 && blocks[0].label === sendLocation)
 
-  const plainText = `Hej ${vendorName},\n\nVi onskar bestalla foljande:\n${splitItemText(vendor.split_rules, locationName, vendorItems)}\n\nVanliga halsningar,\n${locationName}`
+  const plainText = `Hej ${vendorName},\n\nVi onskar bestalla foljande:\n${splitItemText(vendor.split_rules, sendLocation, vendorItems)}\n\nVanliga halsningar,\n${sendLocation}`
   const htmlBody  = `<h2>Bestallning</h2><p>Hej ${vendorName},</p><p>Vi onskar bestalla foljande:</p>` +
     blocks.map(b =>
       (isSplit ? `<p><b>${b.label}</b></p>` : '') + '<ul>' +
       b.lines.map(i => `<li>${i.product?.name} - ${i.quantity} ${i.unit_override || i.product?.unit || ''}</li>`).join('') +
       '</ul>'
     ).join('') +
-    `<p>Vanliga halsningar,<br>${locationName}</p>`
+    `<p>Vanliga halsningar,<br>${sendLocation}</p>`
 
   const emailRes = await fetch(`${SUPABASE_URL}/functions/v1/send-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_KEY}` },
-    body: JSON.stringify({ to: vendor.email, subject: `Bestallning fran ${locationName}`, text: plainText, html: htmlBody }),
+    body: JSON.stringify({ to: vendor.email, subject: `Bestallning fran ${sendLocation}`, text: plainText, html: htmlBody }),
   })
   const emailResult = await emailRes.json()
   if (!emailRes.ok) throw new Error(`Email failed: ${JSON.stringify(emailResult)}`)

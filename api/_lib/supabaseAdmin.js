@@ -54,6 +54,25 @@ export function sbUpdate(table, query, patch) {
   return rest("PATCH", `${table}?${query}`, { body: patch, prefer: "return=representation" });
 }
 
+// INSERT that silently skips rows hitting a unique constraint. Returns only the rows that were
+// actually inserted, so `[]` means "already there" (used to claim a job exactly once).
+export function sbInsertIgnore(table, row, onConflict) {
+  return rest("POST", `${table}?on_conflict=${onConflict}`, {
+    body: Array.isArray(row) ? row : [row],
+    prefer: "resolution=ignore-duplicates,return=representation",
+  });
+}
+
+// DELETE rows matching `query` (raw PostgREST filter).
+export function sbDelete(table, query) {
+  return rest("DELETE", `${table}?${query}`, { prefer: "return=minimal" });
+}
+
+// Call a Postgres function (PostgREST RPC).
+export function sbRpc(fn, args = {}) {
+  return rest("POST", `rpc/${fn}`, { body: args });
+}
+
 // Validate a user access-token (from the browser session) → returns the user or null.
 export async function getUserFromJwt(jwt) {
   if (!jwt || !SUPABASE_URL) return null;

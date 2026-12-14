@@ -1,0 +1,235 @@
+import { describe, it, expect } from 'vitest'
+import {
+  DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
+  dueReminderStep, reminderRecipients, planReminderNotices, type ReminderPeople,
+  joinSwedish, reminderMessage, reminderSms, reminderPath, parseReminderParams,
+  toE164, findByName, smsFallbackDue, type SentReminderRow,
+} from '../orderFlow'
+import { groupReminders, reminderStatusText } from '../reminderLog'
+
+// Måndag 14 december 2026 (vintertid, Stockholm = UTC+1). Lördag = 19 december.
+const MONDAY = '2026-12-14'
+const SATURDAY = '2026-12-19'
+const at = (day: string, hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  return new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10), h - 1, m))
+}
+
+const ON: FlowSettings = { ...DEFAULT_FLOW_SETTINGS, remindersEnabled: true }
+const none = new Set<StepKey>()
+
+describe('dueReminderStep', () => {
+  it('kör inget när påminnelserna är avstängda', () => {
+    expect(dueReminderStep(DEFAULT_FLOW_SETTINGS, at(MONDAY, '10:05'), none)).toEqual({ run: null, skip: [] })
+  })
+
+  it('kör påminnelsen från sin tid och 30 minuter framåt', () => {
+    expect(dueReminderStep(ON, at(MONDAY, '09:59'), none).run).toBeNull()
+    expect(dueReminderStep(ON, at(MONDAY, '10:00'), none).run).toBe('remind')
+    expect(dueReminderStep(ON, at(MONDAY, '10:29'), none).run).toBe('remind')
+    expect(dueReminderStep(ON, at(MONDAY, '10:30'), none).run).toBeNull()
+  })
+
+  it('kör ett steg bara en gång per dag', () => {
+    expect(dueReminderStep(ON, at(MONDAY, '10:10'), new Set<StepKey>(['remind'])).run).toBeNull()
+    expect(dueReminderStep(ON, at(MONDAY, '13:05'), new Set<StepKey>(['remind'])).run).toBe('check')
+    expect(dueReminderStep(ON, at(MONDAY, '13:10'), new Set<StepKey>(['remind', 'check'])).run).toBeNull()
+  })
+
+  it('kör bara kontrollen när båda stegen hunnit bli aktuella', () => {
+    const tight: FlowSettings = { ...ON, weekday: { remind: '10:00', check: '10:20', send: '20:30' } }
+    expect(dueReminderStep(tight, at(MONDAY, '10:25'), none)).toEqual({ run: 'check', skip: ['remind'] })
+  })
+
+  it('använder helgtiderna på lördag', () => {
+    expect(dueReminderStep(ON, at(SATURDAY, '11:35'), new Set<StepKey>(['remind'])).run).toBe('check')
+    expect(dueReminderStep(ON, at(SATURDAY, '13:05'), new Set<StepKey>(['remind'])).run).toBeNull()
+  })
+
+  it('väntar till i morgon om tiden ändrades efter att den passerat', () => {
+    expect(dueReminderStep(ON, at(MONDAY, '10:15'), none, at(MONDAY, '10:10')).run).toBeNull()
+    expect(dueReminderStep(ON, at(MONDAY, '10:15'), none, at(MONDAY, '09:00')).run).toBe('remind')
+    expect(dueReminderStep(ON, at(MONDAY, '10:15'), none, at('2026-12-13', '23:00')).run).toBe('remind')
+  })
+
+  it('en tid som flyttas fram gäller samma dag', () => {
+    const later: FlowSettings = { ...ON, weekday: { remind: '11:00', check: '13:00', send: '20:30' } }
+    expect(dueReminderStep(later, at(MONDAY, '11:05'), none, at(MONDAY, '10:50')).run).toBe('remind')
+  })
+})
+
+describe('reminderRecipients', () => {
+  const people = (p: Partial<ReminderPeople>): ReminderPeople => ({ orderer: null, responsible: null, reserve: null, regulars: [], ...p })
+
+  it('påminnelsen går till den som beställer i dag', () => {
+    expect(reminderRecipients('remind', people({ orderer: 'Hai', responsible: 'Bao' }))).toEqual([{ name: 'Hai', role: 'orderer' }])
+  })
+
+  it('utan schema går påminnelsen till ansvarig, annars den som oftast beställer', () => {
+    expect(reminderRecipients('remind', people({ responsible: 'Bao', regulars: ['Lan'] }))).toEqual([{ name: 'Bao', role: 'orderer' }])
+    expect(reminderRecipients('manual', people({ regulars: ['Lan', 'Minh'] }))).toEqual([{ name: 'Lan', role: 'orderer' }])
+    expect(reminderRecipients('remind', people({}))).toEqual([])
+  })
+
+  it('kontrollen går till ansvarig, reserv och dagens beställare', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Hai', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
+      { name: 'Lan', role: 'reserve' },
+      { name: 'Hai', role: 'orderer' },
+    ])
+  })
+
+  it('samma person påminns bara en gång', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Bao Nguyen', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
+      { name: 'Lan', role: 'reserve' },
+    ])
+  })
+
+  it('utan inställning är de två som oftast beställer ansvarig och reserv', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Hai', regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
+      { name: 'Lan', role: 'reserve' },
+      { name: 'Hai', role: 'orderer' },
+    ])
+  })
+
+  it('med inställd ansvarig men ingen reserv tas ingen reserv ur historiken', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Bao', responsible: 'Bao', regulars: ['Lan'] }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
+    ])
+  })
+})
+
+describe('planReminderNotices', () => {
+  it('samlar butikens väntande leverantörer i en notis per person', () => {
+    const notices = planReminderNotices('remind',
+      [{ locationId: 'L1', vendor: 'Tingstad' }, { locationId: 'L1', vendor: 'Kho' }, { locationId: 'L2', vendor: 'Kho' }],
+      loc => ({ orderer: loc === 'L1' ? 'Bao' : 'Hai', responsible: null, reserve: null, regulars: [] }))
+    expect(notices).toEqual([
+      { locationId: 'L1', recipient: 'Bao', items: [{ vendor: 'Kho', role: 'orderer' }, { vendor: 'Tingstad', role: 'orderer' }] },
+      { locationId: 'L2', recipient: 'Hai', items: [{ vendor: 'Kho', role: 'orderer' }] },
+    ])
+  })
+
+  it('en leverantör med egen ansvarig ger en egen notis vid kontrollen', () => {
+    const notices = planReminderNotices('check',
+      [{ locationId: 'L1', vendor: 'Kho' }, { locationId: 'L1', vendor: 'FDC' }],
+      (_loc, vendor) => ({ orderer: 'Hai', responsible: vendor === 'FDC' ? 'Minh' : 'Bao', reserve: null, regulars: [] }))
+    expect(notices.map(n => [n.recipient, n.items.map(i => `${i.vendor}:${i.role}`).join(',')])).toEqual([
+      ['Bao', 'Kho:responsible'],
+      ['Hai', 'FDC:orderer,Kho:orderer'],
+      ['Minh', 'FDC:responsible'],
+    ])
+  })
+})
+
+describe('texter och länkar', () => {
+  it('räknar upp leverantörer på svenska', () => {
+    expect(joinSwedish(['Kho'])).toBe('Kho')
+    expect(joinSwedish(['Kho', 'Tingstad'])).toBe('Kho och Tingstad')
+    expect(joinSwedish(['FDC', 'Kho', 'Tingstad'])).toBe('FDC, Kho och Tingstad')
+  })
+
+  it('skriver push och SMS', () => {
+    expect(reminderMessage('remind', 'Woso Triangeln', ['Kho']).title).toBe('Dags att beställa · Woso Triangeln')
+    expect(reminderMessage('check', 'Woso Triangeln', ['Kho', 'FDC']).body).toContain('Kho och FDC saknas fortfarande')
+    expect(reminderSms('remind', 'Chao', ['Kho'], 'Bao Nguyen', 'https://x/order/chao'))
+      .toBe('Hej Bao! Beställningen till Kho för Chao saknas i dag. Beställ här: https://x/order/chao')
+  })
+
+  it('bygger och läser länken till beställningssidan', () => {
+    const emp = '11111111-2222-3333-4444-555555555555'
+    const token = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const path = reminderPath('Woso Triangeln', { vendors: ['Kho', 'Easy Asia'], employeeId: emp, token })
+    expect(path.startsWith('/order/woso-triangeln?')).toBe(true)
+    expect(parseReminderParams(path.slice(path.indexOf('?')))).toEqual({ vendors: ['Kho', 'Easy Asia'], employeeId: emp, token })
+    expect(reminderPath('Chao', { vendors: [], employeeId: null, token: null })).toBe('/order/chao')
+  })
+
+  it('ignorerar trasiga id i länken', () => {
+    expect(parseReminderParams('?leverantor=Kho&anstalld=x&paminn=1')).toEqual({ vendors: ['Kho'], employeeId: null, token: null })
+  })
+})
+
+describe('toE164', () => {
+  it('ger svenska nummer landskod', () => {
+    expect(toE164('070-123 45 67')).toBe('+46701234567')
+    expect(toE164('+46 70 123 45 67')).toBe('+46701234567')
+    expect(toE164('0046701234567')).toBe('+46701234567')
+    expect(toE164('46701234567')).toBe('+46701234567')
+    expect(toE164('(08) 123 456 78')).toBe('+46812345678')
+  })
+
+  it('säger nej till sådant som inte är nummer', () => {
+    expect(toE164(null)).toBeNull()
+    expect(toE164('')).toBeNull()
+    expect(toE164('12345')).toBeNull()
+    expect(toE164('070-12')).toBeNull()
+    expect(toE164('ring Bao')).toBeNull()
+    expect(toE164('+460701234567')).toBeNull()
+  })
+})
+
+describe('findByName', () => {
+  const people = [{ name: 'Bao Nguyen' }, { name: 'Lan Tran' }, { name: 'Lan Pham' }, { name: 'Hai' }]
+  it('hittar på hela namnet eller ett unikt förnamn', () => {
+    expect(findByName('bao nguyen', people)?.name).toBe('Bao Nguyen')
+    expect(findByName('Bao', people)?.name).toBe('Bao Nguyen')
+    expect(findByName('Hai Le', people)?.name).toBe('Hai')
+  })
+  it('gissar inte när förnamnet är vanligt', () => {
+    expect(findByName('Lan', people)).toBeNull()
+    expect(findByName('Lan Tran', people)?.name).toBe('Lan Tran')
+    expect(findByName(null, people)).toBeNull()
+  })
+})
+
+describe('smsFallbackDue', () => {
+  const now = at(MONDAY, '10:40')
+  const row = (p: Partial<SentReminderRow>): SentReminderRow => ({
+    token: 't1', location_id: 'L1', vendor: 'Kho', channel: 'push', status: 'sent',
+    sent_at: at(MONDAY, '10:00').toISOString(), opened_at: null, sms_at: null, ...p,
+  })
+  const waiting = () => true
+
+  it('skickar SMS när pushen inte öppnats inom 30 minuter', () => {
+    expect([...smsFallbackDue([row({})], now, waiting)]).toEqual([['t1', ['Kho']]])
+  })
+
+  it('inget SMS om pushen öppnats, redan fått SMS eller är för ny', () => {
+    expect(smsFallbackDue([row({ opened_at: at(MONDAY, '10:05').toISOString() })], now, waiting).size).toBe(0)
+    expect(smsFallbackDue([row({ sms_at: at(MONDAY, '10:31').toISOString() })], now, waiting).size).toBe(0)
+    expect(smsFallbackDue([row({ sent_at: at(MONDAY, '10:20').toISOString() })], now, waiting).size).toBe(0)
+  })
+
+  it('inget SMS när pushen inte gick fram (då skickades SMS direkt)', () => {
+    expect(smsFallbackDue([row({ channel: 'sms' })], now, waiting).size).toBe(0)
+    expect(smsFallbackDue([row({ status: 'failed' })], now, waiting).size).toBe(0)
+  })
+
+  it('bara leverantörer som fortfarande väntar', () => {
+    const rows = [row({}), row({ vendor: 'Tingstad' })]
+    expect([...smsFallbackDue(rows, now, (_l, v) => v === 'Tingstad')]).toEqual([['t1', ['Tingstad']]])
+    expect(smsFallbackDue(rows, now, () => false).size).toBe(0)
+  })
+})
+
+describe('groupReminders (Logg)', () => {
+  const base = {
+    day: MONDAY, step: 'remind' as const, location_id: 'L1', employee_id: 'e1', recipient_name: 'Bao', role: 'orderer' as const,
+    channel: 'push' as const, status: 'sent' as const, error: null, opened_at: null, sms_at: null, sms_status: null, sms_error: null,
+  }
+  it('slår ihop raderna i en notis och sorterar nyast först', () => {
+    const rows = [
+      { ...base, id: '1', vendor: 'Tingstad', token: 't1', sent_at: at(MONDAY, '10:00').toISOString() },
+      { ...base, id: '2', vendor: 'Kho', token: 't1', sent_at: at(MONDAY, '10:00').toISOString() },
+      { ...base, id: '3', vendor: 'Kho', token: 't2', step: 'check' as const, sent_at: at(MONDAY, '13:00').toISOString() },
+    ]
+    const notices = groupReminders(rows)
+    expect(notices.map(n => [n.token, n.vendors.join(',')])).toEqual([['t2', 'Kho'], ['t1', 'Kho,Tingstad']])
+    expect(reminderStatusText(notices[1])).toBe('Push')
+    expect(reminderStatusText({ ...notices[1], opened_at: 'x' })).toBe('Push · öppnad')
+    expect(reminderStatusText({ ...notices[1], channel: 'none', status: 'no_contact' })).toBe('Ingen push')
+  })
+})

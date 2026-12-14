@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Kolumner sorterade efter behov</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</helmet>
+<div style="width: 1440px; height: 700px; box-sizing: border-box; background: #F6F7F9; font-family: Inter, system-ui, sans-serif; color: #1F2330; font-size: 12px; display: flex; overflow: hidden">
+
+  <aside style="width: 190px; flex: none; background: #FFFFFF; border-right: 1px solid #E7E8EC; padding: 16px 12px; display: flex; flex-direction: column; gap: 10px">
+    <div style="display: flex; align-items: center; gap: 8px"><span style="width: 26px; height: 26px; border-radius: 7px; background: #4F46E5"></span><b style="font-size: 13px">Staff Orders</b></div>
+    <div style="height: 34px; border-radius: 8px; background: #4F46E5; color: #FFFFFF; font-weight: 600; display: flex; align-items: center; padding: 0 10px">Staff Order</div>
+    <div style="display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: #3F4350">
+      <span style="padding: 7px 8px">Dashboard</span>
+      <span style="padding: 7px 8px; background: #EEF0FF; border-radius: 7px; color: #3730A3; font-weight: 600">Orders</span>
+      <span style="padding: 7px 8px">Products</span>
+      <span style="padding: 7px 8px">Rapporter</span>
+      <span style="padding: 7px 8px">Fortnox</span>
+      <span style="padding: 7px 8px">Settings</span>
+    </div>
+    <div style="border: 1px solid #E7E8EC; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; color: #3F4350">
+      <b style="font-size: 11px; color: #6B7180">PERSONAL I DAG</b>
+      <span>Lien · Lets Grab</span><span>Bao · Woso Triangeln</span><span>Hai · Izakai Emporia</span><span>Manh · Chao</span><span>Son · Woso Centralen</span>
+    </div>
+  </aside>
+
+  <main style="flex: 1; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; align-items: center; gap: 10px">
+      <div style="flex: 1; height: 34px; border: 1px solid #E7E8EC; border-radius: 9px; background: #FFFFFF; display: flex; align-items: center; padding: 0 12px; color: #6B7180">Sök produkt, personal eller butik…</div>
+      <button type="button" style="height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 12px Inter, system-ui, sans-serif">Sortera: behöver åtgärd först ▾</button>
+      <div style="display: flex; gap: 2px; background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 3px">
+        <span style="padding: 6px 10px; border-radius: 6px; background: #4F46E5; color: #FFFFFF; font-weight: 600">Att göra</span><span style="padding: 6px 10px">Klara</span><span style="padding: 6px 10px">Alla</span>
+      </div>
+    </div>
+
+    <div style="display: flex; gap: 10px; align-items: flex-start">
+      <section aria-label="Lets Grab" style="width: 184px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">LETS GRAB <span style="background: #D32F2F; color: #FFFFFF; border-radius: 999px; padding: 0 6px">3</span></div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 8px"><b>15:41 Lien</b> · Tingstad</div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 8px"><b>15:40 Lien</b> · Kho</div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 8px"><b>15:36 Lien</b> · Gården</div>
+      </section>
+      <section aria-label="Woso Triangeln" style="width: 184px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">WOSO TRIANGELN <span style="background: #D32F2F; color: #FFFFFF; border-radius: 999px; padding: 0 6px">2</span></div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 8px"><b>15:25 Bao</b> · Kho, Gården</div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 9px; padding: 8px; color: #9A3412"><b>Väntar:</b> Tingstad</div>
+      </section>
+      <section aria-label="Izakai Emporia" style="width: 184px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">IZAKAI EMPORIA <span style="background: #D32F2F; color: #FFFFFF; border-radius: 999px; padding: 0 6px">2</span></div>
+        <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 9px; padding: 8px"><b>14:08 Hai</b> · Kho</div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 9px; padding: 8px; color: #9A3412"><b>Väntar:</b> Gården Malmö</div>
+      </section>
+      <section aria-label="Chao" style="width: 184px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">CHAO <span style="background: #C2410C; color: #FFFFFF; border-radius: 999px; padding: 0 6px">1</span></div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 9px; padding: 8px; color: #9A3412"><b>Väntar:</b> Gården Malmö</div>
+      </section>
+      <section aria-label="Woso Centralen" style="width: 184px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">WOSO CENTRALEN <span style="background: #C2410C; color: #FFFFFF; border-radius: 999px; padding: 0 6px">1</span></div>
+        <div style="background: #FFF7F0; border: 1.5px dashed #E0A46A; border-radius: 9px; padding: 8px; color: #9A3412"><b>Väntar:</b> Kho</div>
+        <div style="background: #F1F2F4; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Ingen beställning · Easy Asia</div>
+      </section>
+      <section aria-label="Inget i dag" style="width: 150px; flex: none; display: flex; flex-direction: column; gap: 6px">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: #6B7180">INGET I DAG</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Gustav</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Woso Emporia</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Izakai Lund</div>
+        <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 9px; padding: 8px; color: #3F4350">Lager</div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

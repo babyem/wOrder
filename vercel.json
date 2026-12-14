@@ -17,6 +17,14 @@
       "destination": "/api/dinkassa"
     },
     {
+      "source": "/api/order-flow-tick",
+      "destination": "/api/new-order?action=flow-tick"
+    },
+    {
+      "source": "/api/order-remind",
+      "destination": "/api/new-order?action=remind"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

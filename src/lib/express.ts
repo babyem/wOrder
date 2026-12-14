@@ -1,4 +1,6 @@
 import type { OrderWithDetails } from '../types'
+import { splitLocations, type SplitRule } from './vendorSplit'
+import { VENDOR_LOCATION_MERGE, hasLocationMerge, sendLocationName, type LocationMergeRules } from './vendorMerge'
 
 // Ren logik bakom Express-knapparna i backoffice. Ingen React här — testas i
 // src/lib/__tests__/express.test.ts.
@@ -84,30 +86,41 @@ export function expressOrderCount(data: ExpressData, vendor: string): number {
 }
 
 // Vissa leverantörer beställer för flera butiker under ett och samma namn.
-// Kho: Izakai Emporia går ihop med Woso Emporia, Lets Grab med Woso Triangeln.
-// Nycklar är gemener; leverantörs- och butiksnamn matchas skiftlägesokänsligt.
-export const EXPRESS_LOCATION_MERGE: Record<string, Record<string, string>> = {
-  kho: {
-    'izakai emporia': 'Woso Emporia',
-    'lets grab': 'Woso Triangeln',
-  },
-}
+// Reglerna ligger i src/lib/vendorMerge.js så att servern (api/telegram.js) använder samma.
+export const EXPRESS_LOCATION_MERGE: LocationMergeRules = VENDOR_LOCATION_MERGE
 
 // Slår ihop butiker enligt reglerna och summerar identiska produkter.
 // Muterar inte indata — expressData är memoiserad.
 export function mergeExpressLocations(
   vendorName: string,
   locMap: LocationItems,
-  rulesByVendor: Record<string, Record<string, string>> = EXPRESS_LOCATION_MERGE,
+  rulesByVendor: LocationMergeRules = EXPRESS_LOCATION_MERGE,
 ): LocationItems {
-  const rules = rulesByVendor[vendorName.trim().toLowerCase()]
-  if (!rules) return locMap
+  if (!hasLocationMerge(vendorName, rulesByVendor)) return locMap
   const merged: LocationItems = new Map()
   for (const [loc, items] of locMap) {
-    const target = rules[loc.trim().toLowerCase()] ?? loc
+    const target = sendLocationName(vendorName, loc, rulesByVendor)
     const list = merged.get(target) ?? []
     for (const item of items) addItem(list, item)
     merged.set(target, list)
   }
   return merged
+}
+
+// Blocken som går till leverantören, i utskicksordning: först leverantörens
+// sammanslagning (EXPRESS_LOCATION_MERGE, t.ex. Kho: Lets Grab → Woso Triangeln),
+// sedan sortering efter kolumnordningen och sist delningsreglerna
+// (vendors.split_rules, t.ex. Easy Asia: Letsgrab ur Woso Triangeln).
+// Används av Express, leverantörsvyn och "skicka markerade" så att alla skickar samma text.
+export function vendorSendLocations(
+  vendorName: string,
+  locMap: LocationItems,
+  splitRules: SplitRule[] | null | undefined,
+  rank: Record<string, number> = {},
+  rulesByVendor: LocationMergeRules = EXPRESS_LOCATION_MERGE,
+): { loc: string; items: VendorItem[] }[] {
+  const merged = mergeExpressLocations(vendorName, locMap, rulesByVendor)
+  return splitLocations(splitRules, [...merged.entries()]
+    .map(([loc, items]) => ({ loc, items }))
+    .sort((a, b) => (rank[a.loc] ?? 999) - (rank[b.loc] ?? 999)))
 }

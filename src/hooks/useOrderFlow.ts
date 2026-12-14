@@ -1,0 +1,521 @@
+import { useMemo } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { supabase } from '../lib/supabase'
+import {
+  DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay,
+  type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
+  type FlowSettings, type SchemaMode, type ShiftInfo, type StepKey,
+  type LastSend,
+} from '../lib/orderFlow'
+import { schemaSupabase } from '../plugins/schema/schemaClient'
+import { stockholmDate, useRoster } from '../plugins/schema/useRoster'
+import { useSchemaRestaurants } from '../plugins/schema/useRestaurants'
+import type { Location } from '../types'
+
+// Data till "Dagens flöde" på /admin/orders (migration 042). Allt faller tillbaka på
+// tomma svar om migrationen saknas, så tavlan visar då bara det gamla utseendet.
+
+export const FLOW_SETTINGS_KEY = ['order-automation-settings'] as const
+
+interface SettingsRow {
+  weekday_remind: string
+  weekday_check: string
+  weekday_send: string
+  weekend_remind: string
+  weekend_check: string
+  weekend_send: string
+  board_overview: boolean
+  reminders_enabled: boolean
+  auto_send: boolean
+  dry_run: boolean
+  sms_fallback?: boolean
+  times_changed_at?: string | null
+}
+
+const fromRow = (r: SettingsRow): FlowSettings => ({
+  weekday: { remind: r.weekday_remind, check: r.weekday_check, send: r.weekday_send },
+  weekend: { remind: r.weekend_remind, check: r.weekend_check, send: r.weekend_send },
+  boardOverview: r.board_overview,
+  remindersEnabled: r.reminders_enabled,
+  autoSend: r.auto_send,
+  dryRun: r.dry_run,
+  smsFallback: r.sms_fallback ?? false,
+})
+
+const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
+  ...(s.weekday && { weekday_remind: s.weekday.remind, weekday_check: s.weekday.check, weekday_send: s.weekday.send }),
+  ...(s.weekend && { weekend_remind: s.weekend.remind, weekend_check: s.weekend.check, weekend_send: s.weekend.send }),
+  ...(s.boardOverview !== undefined && { board_overview: s.boardOverview }),
+  ...(s.remindersEnabled !== undefined && { reminders_enabled: s.remindersEnabled }),
+  ...(s.autoSend !== undefined && { auto_send: s.autoSend }),
+  ...(s.dryRun !== undefined && { dry_run: s.dryRun }),
+  ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
+  // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
+  ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
+})
+
+export interface FlowSettingsResult {
+  settings: FlowSettings
+  /** false = tabellen saknas (migration 042 inte körd) */
+  available: boolean
+}
+
+export function useFlowSettings() {
+  return useQuery({
+    queryKey: FLOW_SETTINGS_KEY,
+    queryFn: async (): Promise<FlowSettingsResult> => {
+      const { data, error } = await supabase.from('order_automation_settings').select('*').eq('id', 1).maybeSingle()
+      if (error || !data) return { settings: DEFAULT_FLOW_SETTINGS, available: false }
+      return { settings: fromRow(data as SettingsRow), available: true }
+    },
+    staleTime: 60_000,
+  })
+}
+
+export function useUpdateFlowSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (patch: Partial<FlowSettings>) => {
+      const { data, error } = await supabase
+        .from('order_automation_settings')
+        .update({ ...toRow(patch), updated_at: new Date().toISOString() })
+        .eq('id', 1)
+        .select('id')
+      if (error) {
+        if (error.code === '23514') throw new Error('Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.')
+        throw error
+      }
+      if (!data?.length) throw new Error('Inställningarna kunde inte sparas — kör migration 042')
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: FLOW_SETTINGS_KEY }),
+  })
+}
+
+/** Butik × leverantör × dag de senaste veckorna (för vilka leverantörer som väntas i dag). */
+export function useOrderActivity(weeks = 12) {
+  return useQuery({
+    queryKey: ['order-activity', weeks],
+    queryFn: async (): Promise<ActivityRow[]> => {
+      const { data, error } = await supabase.rpc('order_activity', { p_weeks: weeks })
+      if (error) return []
+      return (data ?? []) as ActivityRow[]
+    },
+    staleTime: 10 * 60_000,
+  })
+}
+
+/** Per butik: de som brukar beställa, flest ordrar först. */
+export function useLocationOrderers(weeks = 12) {
+  return useQuery({
+    queryKey: ['location-orderers', weeks],
+    queryFn: async (): Promise<Map<string, string[]>> => {
+      const { data, error } = await supabase.rpc('location_orderers', { p_weeks: weeks })
+      const m = new Map<string, string[]>()
+      if (error) return m
+      for (const r of (data ?? []) as { location_id: string; employee_name: string }[]) {
+        m.set(r.location_id, [...(m.get(r.location_id) ?? []), r.employee_name])
+      }
+      return m
+    },
+    staleTime: 30 * 60_000,
+  })
+}
+
+/** "Dölj i dag" på saknade leverantörer: 'locationId|vendor'. Nyckeln under vendor-gaps så att Dölj räknar om. */
+export function useHiddenGapsToday() {
+  const today = stockholmDay(new Date())
+  return useQuery({
+    queryKey: ['vendor-gaps', 'hidden', today],
+    queryFn: async (): Promise<Set<string>> => {
+      const { data, error } = await supabase.from('order_gap_dismissals').select('location_id, vendor').eq('day', today)
+      if (error) return new Set()
+      return new Set((data ?? []).map(r => `${r.location_id}|${r.vendor}`))
+    },
+    refetchInterval: 60_000,
+  })
+}
+
+/** Dubblettgrupper som fått "Behåll båda". Nyckeln börjar med 'orders' så realtime räknar om. */
+export function useDuplicateDismissals() {
+  return useQuery({
+    queryKey: ['orders', 'duplicate-dismissals'],
+    queryFn: async (): Promise<Set<string>> => {
+      const since = new Date(Date.now() - 10 * 86_400_000).toISOString()
+      const { data, error } = await supabase.from('order_duplicate_dismissals').select('group_key').gte('created_at', since)
+      if (error) return new Set()
+      return new Set((data ?? []).map(r => r.group_key as string))
+    },
+  })
+}
+
+export function useKeepDuplicates() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (group: DuplicateGroup) => {
+      const { error } = await supabase.from('order_duplicate_dismissals').upsert({
+        group_key: group.key,
+        location_id: group.locationId,
+        vendor: group.vendor,
+        order_ids: group.orderIds,
+      })
+      if (error) throw error
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['orders', 'duplicate-dismissals'] }),
+  })
+}
+
+/** Kör en plan från planDuplicateRemove/planDuplicateMerge. Ordrar tas bort mjukt (papperskorgen). */
+export function useResolveDuplicate() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (plan: DuplicatePlan) => {
+      for (const { id, quantity } of plan.quantityUpdates) {
+        const { data, error } = await supabase.from('order_items').update({ quantity }).eq('id', id).select('id')
+        if (error) throw error
+        if (!data?.length) throw new Error('Kunde inte ändra antalet (behörighet)')
+      }
+      if (plan.inserts.length) {
+        const { error } = await supabase.from('order_items').insert(plan.inserts)
+        if (error) throw error
+      }
+      if (plan.deleteItemIds.length) {
+        const { data, error } = await supabase.from('order_items').delete().in('id', plan.deleteItemIds).select('id')
+        if (error) throw error
+        if ((data?.length ?? 0) < plan.deleteItemIds.length) throw new Error('Kunde inte ta bort raderna (behörighet)')
+      }
+      if (plan.softDeleteOrderIds.length) {
+        const { error } = await supabase.from('orders').update({ deleted_at: new Date().toISOString() }).in('id', plan.softDeleteOrderIds)
+        if (error) throw error
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['orders'] })
+      qc.invalidateQueries({ queryKey: ['deleted-orders'] })
+    },
+  })
+}
+
+// ── Fas 2: inställningar per butik och per butik × leverantör (migration 043) ──
+
+export interface LocationFlowSetting {
+  locationId: string
+  responsibleId: string | null
+  reserveId: string | null
+  schemaMode: SchemaMode
+  schemaRestaurantId: string | null
+}
+
+export const LOCATION_FLOW_KEY = ['order-location-settings'] as const
+export const EXPECTATION_CONFIG_KEY = ['order-expectations'] as const
+
+/** Ansvarig, reserv och schemakoppling per butik. Tom karta om migration 043 saknas. */
+export function useLocationFlowSettings() {
+  return useQuery({
+    queryKey: LOCATION_FLOW_KEY,
+    queryFn: async (): Promise<Map<string, LocationFlowSetting>> => {
+      const { data, error } = await supabase
+        .from('order_location_settings')
+        .select('location_id, responsible_id, reserve_id, schema_mode, schema_restaurant_id')
+      const m = new Map<string, LocationFlowSetting>()
+      if (error) return m
+      for (const r of data ?? []) {
+        m.set(r.location_id, {
+          locationId: r.location_id,
+          responsibleId: r.responsible_id,
+          reserveId: r.reserve_id,
+          schemaMode: r.schema_mode as SchemaMode,
+          schemaRestaurantId: r.schema_restaurant_id,
+        })
+      }
+      return m
+    },
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function useSaveLocationFlowSetting() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (s: LocationFlowSetting) => {
+      const { error } = await supabase.from('order_location_settings').upsert({
+        location_id: s.locationId,
+        responsible_id: s.responsibleId,
+        reserve_id: s.reserveId,
+        schema_mode: s.schemaMode,
+        schema_restaurant_id: s.schemaMode === 'manual' ? s.schemaRestaurantId : null,
+        updated_at: new Date().toISOString(),
+      })
+      if (error) {
+        if (error.code === '23514') throw new Error('Ansvarig och reserv måste vara olika personer.')
+        throw error
+      }
+    },
+    // Visa ändringen direkt; hämtas om efteråt (och rullas tillbaka om det inte gick att spara)
+    onMutate: async s => {
+      await qc.cancelQueries({ queryKey: LOCATION_FLOW_KEY })
+      const before = qc.getQueryData<Map<string, LocationFlowSetting>>(LOCATION_FLOW_KEY)
+      qc.setQueryData(LOCATION_FLOW_KEY, new Map(before ?? []).set(s.locationId, s))
+      return { before }
+    },
+    onError: (_err, _s, ctx) => { if (ctx?.before) qc.setQueryData(LOCATION_FLOW_KEY, ctx.before) },
+    onSettled: () => qc.invalidateQueries({ queryKey: LOCATION_FLOW_KEY }),
+  })
+}
+
+/** När varje leverantör väntas per butik (och eventuell egen ansvarig). Tom lista om migration 043 saknas. */
+export function useExpectationConfigs() {
+  return useQuery({
+    queryKey: EXPECTATION_CONFIG_KEY,
+    queryFn: async (): Promise<ExpectationConfig[]> => {
+      const { data, error } = await supabase
+        .from('order_expectations')
+        .select('location_id, vendor, mode, weekdays, responsible_id, reserve_id')
+      if (error) return []
+      return (data ?? []).map(r => ({
+        locationId: r.location_id,
+        vendor: r.vendor,
+        mode: r.mode as ExpectMode,
+        weekdays: (r.weekdays ?? []) as number[],
+        responsibleId: r.responsible_id,
+        reserveId: r.reserve_id,
+      }))
+    },
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** Sparar en rad. "Vid behov" utan egen ansvarig är standard, då tas raden bort. */
+export function useSaveExpectationConfig() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (c: ExpectationConfig) => {
+      if (c.mode === 'auto' && !c.responsibleId && !c.reserveId) {
+        const { error } = await supabase.from('order_expectations').delete()
+          .eq('location_id', c.locationId).eq('vendor', c.vendor)
+        if (error) throw error
+        return
+      }
+      const { error } = await supabase.from('order_expectations').upsert({
+        location_id: c.locationId,
+        vendor: c.vendor,
+        mode: c.mode,
+        weekdays: c.mode === 'fixed' ? [...new Set(c.weekdays)].sort() : [],
+        responsible_id: c.responsibleId,
+        reserve_id: c.reserveId,
+        updated_at: new Date().toISOString(),
+      })
+      if (error) {
+        if (error.code === '23514') throw new Error(c.mode === 'fixed' && !c.weekdays.length
+          ? 'Välj minst en veckodag.'
+          : 'Ansvarig och reserv måste vara olika personer.')
+        throw error
+      }
+    },
+    onMutate: async c => {
+      await qc.cancelQueries({ queryKey: EXPECTATION_CONFIG_KEY })
+      const before = qc.getQueryData<ExpectationConfig[]>(EXPECTATION_CONFIG_KEY)
+      const rest = (before ?? []).filter(x => !(x.locationId === c.locationId && x.vendor === c.vendor))
+      const isDefault = c.mode === 'auto' && !c.responsibleId && !c.reserveId
+      qc.setQueryData(EXPECTATION_CONFIG_KEY, isDefault ? rest : [...rest, c])
+      return { before }
+    },
+    onError: (_err, _c, ctx) => { if (ctx?.before) qc.setQueryData(EXPECTATION_CONFIG_KEY, ctx.before) },
+    onSettled: () => qc.invalidateQueries({ queryKey: EXPECTATION_CONFIG_KEY }),
+  })
+}
+
+/**
+ * Dagens pass per butik från Schema-appen. null = butiken finns inte i schemat (eller schemat
+ * är inte inläst), [] = ingen jobbar i dag. Kopplingen följer butikens inställning (auto = namn).
+ */
+export function useTodayShifts(locations: Location[], settings?: Map<string, LocationFlowSetting>): Map<string, ShiftInfo[] | null> {
+  const roster = useRoster(stockholmDate(0))
+  const restaurants = useSchemaRestaurants()
+  return useMemo(() => {
+    const m = new Map<string, ShiftInfo[] | null>()
+    for (const loc of locations) {
+      if (!schemaSupabase || !restaurants.data || !roster.data) { m.set(loc.id, null); continue }
+      const s = settings?.get(loc.id)
+      const r = resolveRestaurant(loc.name, restaurants.data, s?.schemaMode, s?.schemaRestaurantId)
+      if (!r) { m.set(loc.id, null); continue }
+      const group = roster.data.find(g => g.restaurantId === r.id)
+      m.set(loc.id, (group?.rows ?? []).map(row => ({ name: row.name, start: row.start, end: row.end })))
+    }
+    return m
+  }, [locations, restaurants.data, roster.data, settings])
+}
+
+// ── Påminnelser (fas 3, migration 044) ───────────────────────────────────────
+
+export const REMINDER_LOG_KEY = ['order-reminders'] as const
+
+export interface ReminderLogEntry {
+  id: string
+  day: string
+  step: 'remind' | 'check' | 'manual'
+  location_id: string
+  vendor: string
+  employee_id: string | null
+  recipient_name: string
+  role: 'orderer' | 'responsible' | 'reserve'
+  channel: 'push' | 'sms' | 'none'
+  status: 'sent' | 'failed' | 'no_contact'
+  error: string | null
+  token: string
+  sent_at: string
+  opened_at: string | null
+  sms_at: string | null
+  sms_status: 'sent' | 'failed' | 'no_phone' | 'skipped' | null
+  sms_error: string | null
+}
+
+/** Påminnelser till personalen, nyast först (för Logg). Tomt om migration 044 saknas. */
+export function useReminderLog({ sinceHours, limit = 200, enabled = true }: { sinceHours?: number; limit?: number; enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...REMINDER_LOG_KEY, sinceHours ?? 'all', limit],
+    queryFn: async (): Promise<ReminderLogEntry[]> => {
+      let q = supabase.from('order_reminders').select('*').order('sent_at', { ascending: false }).limit(limit)
+      if (sinceHours) q = q.gte('sent_at', new Date(Date.now() - sinceHours * 3_600_000).toISOString())
+      const { data, error } = await q
+      if (error) return []
+      return (data ?? []) as ReminderLogEntry[]
+    },
+    enabled,
+    refetchInterval: 60_000,
+  })
+}
+
+/** Dagens körda steg (order_flow_runs): ✓ på raden "Dagens flöde". */
+export function useFlowRunsToday() {
+  const today = stockholmDay(new Date())
+  return useQuery({
+    queryKey: ['order-flow-runs', today],
+    queryFn: async (): Promise<Set<StepKey>> => {
+      const { data, error } = await supabase.from('order_flow_runs').select('step, status').eq('day', today)
+      if (error) return new Set()
+      return new Set((data ?? []).filter(r => r.status === 'done').map(r => r.step as StepKey))
+    },
+    refetchInterval: 60_000,
+  })
+}
+
+export interface ReminderResult {
+  recipient: string
+  channel: 'push' | 'sms' | 'none'
+  status: 'sent' | 'failed' | 'no_contact' | 'already_sent'
+  smsStatus: 'sent' | 'failed' | 'no_phone' | 'skipped' | null
+  error: string | null
+  push: boolean
+  phone: boolean
+}
+
+/** "Påminn nu": skickar direkt via servern (push, annars SMS). */
+export function useSendReminder() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (v: { locationId: string; vendor: string; recipient: string | null }): Promise<ReminderResult> => {
+      const { data: { session } } = await supabase.auth.getSession()
+      const res = await fetch('/api/order-remind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token ?? ''}` },
+        body: JSON.stringify(v),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json) throw new Error(json?.error ?? `Servern svarade ${res.status}`)
+      return json as ReminderResult
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: REMINDER_LOG_KEY }),
+  })
+}
+
+export const EMPLOYEE_CONTACTS_KEY = ['employee-contacts'] as const
+
+/** Telefonnummer för SMS-påminnelser per anställd (bara backoffice ser dem). */
+export function useEmployeeContacts() {
+  return useQuery({
+    queryKey: EMPLOYEE_CONTACTS_KEY,
+    queryFn: async (): Promise<Map<string, string>> => {
+      const { data, error } = await supabase.from('employee_contacts').select('employee_id, phone')
+      if (error) return new Map()
+      return new Map((data ?? []).filter(r => r.phone).map(r => [r.employee_id as string, r.phone as string]))
+    },
+  })
+}
+
+export function useSaveEmployeePhone() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ employeeId, phone }: { employeeId: string; phone: string }) => {
+      const value = phone.trim()
+      const { error } = value
+        ? await supabase.from('employee_contacts').upsert({ employee_id: employeeId, phone: value, updated_at: new Date().toISOString() })
+        : await supabase.from('employee_contacts').delete().eq('employee_id', employeeId)
+      if (error) throw error
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: EMPLOYEE_CONTACTS_KEY }),
+  })
+}
+
+/** Antal mobiler med påminnelser påslagna per anställd. */
+export function useStaffPushCounts() {
+  return useQuery({
+    queryKey: ['staff-push-counts'],
+    queryFn: async (): Promise<Map<string, number>> => {
+      const { data, error } = await supabase.from('staff_push_subscriptions').select('employee_id')
+      const m = new Map<string, number>()
+      if (error) return m
+      for (const r of data ?? []) m.set(r.employee_id as string, (m.get(r.employee_id as string) ?? 0) + 1)
+      return m
+    },
+  })
+}
+
+// ── Automatiskt utskick (fas 4) ──────────────────────────────────────────────
+
+export interface AutoSendRow {
+  id: string
+  day: string
+  order_id: string
+  location_id: string | null
+  vendor: string
+  status: 'sending' | 'sent' | 'failed' | 'dry' | 'held'
+  reason: string | null
+  contact_value: string | null
+  subject: string | null
+  body: string | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
+}
+
+export const AUTO_SENDS_KEY = ['order-auto-sends'] as const
+
+/** Utskickets rader (order_auto_sends): i dag för tavlan, eller de senaste för Logg. */
+export function useAutoSends({ sinceHours, enabled = true }: { sinceHours?: number; enabled?: boolean } = {}) {
+  const today = stockholmDay(new Date())
+  return useQuery({
+    queryKey: [...AUTO_SENDS_KEY, sinceHours ?? today],
+    queryFn: async (): Promise<AutoSendRow[]> => {
+      let q = supabase.from('order_auto_sends').select('*').order('created_at', { ascending: false }).limit(500)
+      q = sinceHours ? q.gte('created_at', new Date(Date.now() - sinceHours * 3600_000).toISOString()) : q.eq('day', today)
+      const { data, error } = await q
+      if (error) return [] // tabellen saknas innan migration 046
+      return (data ?? []) as AutoSendRow[]
+    },
+    enabled,
+    refetchInterval: 60_000,
+  })
+}
+
+/** Hur varje leverantör senast fick en order för hand: avgör om den kan mailas automatiskt. */
+export function useVendorLastSends() {
+  return useQuery({
+    queryKey: ['order-send-log', 'vendor-last-sends'],
+    queryFn: async (): Promise<LastSend[]> => {
+      const { data, error } = await supabase.rpc('vendor_last_sends')
+      if (error) return []
+      return (data ?? []) as LastSend[]
+    },
+    staleTime: 5 * 60_000,
+  })
+}

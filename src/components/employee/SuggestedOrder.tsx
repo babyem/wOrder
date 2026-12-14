@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Sparkles, Check, ChevronDown, Plus } from 'lucide-react'
 import { useCartStore } from '../../store/cartStore'
@@ -11,8 +11,19 @@ import type { Product } from '../../types'
  * "Vanlig beställning": per leverantör de produkter butiken nästan alltid tar,
  * med typiskt antal för dagens veckodag. En knapp fyller korgen.
  * Räknas fram lokalt från butikens 90-dagarshistorik (useOrderHistoryStats).
+ * Från en påminnelse (prefillVendors) läggs förslaget för de leverantörerna i korgen direkt.
  */
-export default function SuggestedOrder({ locationId }: { locationId: string }) {
+interface Props {
+  locationId: string
+  /** Leverantörer från påminnelsens länk: deras förslag läggs i korgen när sidan öppnas */
+  prefillVendors?: string[]
+  /** Unik per påminnelse: förslaget läggs bara i korgen en gång per nyckel och flik */
+  prefillKey?: string
+  /** Vilka av leverantörerna som fick ett förslag i korgen */
+  onPrefilled?: (vendors: string[]) => void
+}
+
+export default function SuggestedOrder({ locationId, prefillVendors, prefillKey, onPrefilled }: Props) {
   const { stats, hasData } = useOrderHistoryStats(locationId)
   const { data: products } = useProducts(true, locationId)
   const items = useCartStore(s => s.items)
@@ -28,6 +39,30 @@ export default function SuggestedOrder({ locationId }: { locationId: string }) {
       .map(s => ({ ...s, items: s.items.filter(i => productById.has(i.product_id)) }))
       .filter(s => s.items.length > 0)
   }, [stats, hasData, products, productById])
+
+  // Påminnelsens förslag i korgen, en gång. Produkter som redan ligger i korgen lämnas orörda.
+  const prefillDone = useRef(false)
+  useEffect(() => {
+    if (prefillDone.current || !prefillVendors?.length || !hasData || !products) return
+    prefillDone.current = true
+    const wanted = new Set(prefillVendors.map(v => v.toLowerCase()))
+    const matches = suggestions.filter(s => wanted.has(s.vendor.toLowerCase()))
+    const key = `reminder_prefill:${prefillKey ?? prefillVendors.join(',')}`
+    let already = false
+    try { already = sessionStorage.getItem(key) === '1' } catch { /* privat läge */ }
+    if (!already) {
+      const inCartNow = new Set(useCartStore.getState().items.map(i => i.product_id))
+      for (const s of matches) {
+        for (const i of s.items) {
+          const p = productById.get(i.product_id)
+          if (p && !inCartNow.has(i.product_id)) setItem(p, i.quantity)
+        }
+      }
+      try { sessionStorage.setItem(key, '1') } catch { /* privat läge */ }
+    }
+    if (matches[0]) setExpanded(matches[0].vendor)
+    onPrefilled?.(matches.map(s => s.vendor))
+  }, [prefillVendors, prefillKey, hasData, products, suggestions, productById, setItem, onPrefilled])
 
   if (!suggestions.length) return null
 

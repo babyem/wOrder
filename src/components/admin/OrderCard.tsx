@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, forwardRef } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { CheckCircle, RotateCcw, Trash2, FileText, X, Bell, CheckSquare, Square, Loader2, Tag, ShoppingBag, AlertTriangle, AlertCircle, Copy, Ban, MoreHorizontal, ChevronRight, ChevronUp, Plus } from 'lucide-react'
+import { CheckCircle, Clock, RotateCcw, Trash2, FileText, X, Bell, CheckSquare, Square, Loader2, Tag, ShoppingBag, AlertTriangle, AlertCircle, Copy, Ban, MoreHorizontal, ChevronRight, ChevronUp, Plus } from 'lucide-react'
 import type { Order, OrderWithDetails } from '../../types'
 import { useUpdateOrderStatus, useDeleteOrder, useRestoreOrder, useUpdateOrderItem, useMarkVendorDone, useUpdateAdminNote, useDeleteOrderItems } from '../../hooks/useOrders'
 import { useVendors, useUnits } from '../../hooks/useMetadata'
@@ -12,6 +12,10 @@ import { confirmQtyFlags } from './qtyFlagUi'
 import { worstLevel, type QtyFlag } from '../../lib/qtyAnomaly'
 import { vendorContacts } from '../../lib/vendorContacts'
 import { formatSplitText } from '../../lib/vendorSplit'
+import { sendLocationName } from '../../lib/vendorMerge'
+import { orderEmail } from '../../lib/orderEmail'
+import AutoSendLine from './flow/AutoSendLine'
+import { replacesDone, type CardAutoSend } from '../../lib/autoSendCard'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
@@ -25,6 +29,7 @@ interface Props {
   showLocation?: boolean          // false when the surrounding column is already the location
   highlight?: string              // normaliserad sökning — matchande rader markeras, hopfälld order vecklas ut
   qtyFlags?: Map<string, QtyFlag> // "Ovanligt antal" per orderrad (useQtyFlags)
+  autoSend?: CardAutoSend         // automatiskt utskick (fas 4): plan eller resultat för ordern
 }
 
 interface TingstadList {
@@ -110,7 +115,7 @@ function dropPosFromEvent(e: React.MouseEvent, width: number, height: number): D
 
 // forwardRef: the column's <AnimatePresence mode="popLayout"> needs a DOM ref on each card
 // to pop it out of flow and run the exit animation. Without it a deleted card stayed on screen.
-const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '', qtyFlags }, ref) {
+const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '', qtyFlags, autoSend }, ref) {
   const updateStatus = useUpdateOrderStatus()
   const deleteOrder = useDeleteOrder()
   const restoreOrder = useRestoreOrder()
@@ -223,9 +228,12 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     return { name: vName, contacts: vendorContacts(meta) }
   })
 
+  // Butiken som leverantören känner den (Kho: Lets Grab → Woso Triangeln), se vendorMerge.js
+  const sendLocation = (vendorName: string) => sendLocationName(vendorName, order.location?.name ?? '')
+
   const copyVendor = (vendorName: string) => {
     const items = order.items.filter(i => effectiveVendor(i) === vendorName && !isExcluded(i.id))
-    const text = formatSplitText(vendorMap[vendorName]?.split_rules, order.location?.name ?? '', items, i => {
+    const text = formatSplitText(vendorMap[vendorName]?.split_rules, sendLocation(vendorName), items, i => {
       const unit = effectiveUnit(i)
       return `${i.product?.name ?? '?'}: ${i.quantity}${unit ? ` ${unit}` : ''}`
     })
@@ -234,20 +242,12 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       .catch(() => toast.error('Kunde inte kopiera'))
   }
 
-  const buildBody = (vendorName: string) => {
-    const items = order.items.filter(i =>
-      effectiveVendor(i) === vendorName && !isExcluded(i.id)
-    )
-    const hideUnit = vendorMap[vendorName]?.hide_unit ?? false
-    const isTingstad = vendorName.toLowerCase().includes('tingstad')
-    return formatSplitText(vendorMap[vendorName]?.split_rules, order.location?.name ?? '', items, i => {
-      const unit = hideUnit ? '' : ` ${effectiveUnit(i)}`
-      const name = i.product?.vendor_name ?? i.product?.name ?? '?'
-      const artnr = i.product?.tingstad_id || i.product?.tingstad_alt_id
-      const prefix = isTingstad && artnr ? `${artnr} — ` : ''
-      return `${prefix}${name}: ${i.quantity}${unit}`
-    })
-  }
+  // Samma text som det automatiska utskicket skickar (src/lib/orderEmail.ts), med kortets egna val
+  const cardEmail = (vendorName: string) => orderEmail(order.location?.name ?? '', vendorName, order.items, vendorMap[vendorName], {
+    vendorOf: effectiveVendor,
+    unitOf: effectiveUnit,
+    excluded: i => isExcluded(i.id),
+  })
 
   const toggleExclude = (item: typeof order.items[0]) => {
     const next = !excluded.has(item.id)
@@ -1170,9 +1170,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         variant="card"
         vendorName={v.name}
         contacts={v.contacts}
-        body={buildBody(v.name)}
-        subject={`Order – ${order.location?.name ?? ''}`}
-        bccSubject={`Order ${v.name} – ${order.location?.name ?? ''}`}
+        body={cardEmail(v.name).body}
+        subject={cardEmail(v.name).subject}
+        bccSubject={cardEmail(v.name).bccSubject}
         onSent={() => { markVendorDone(v.name, true, allVendorNames); setShowNotifyVendor(null) }}
         locations={[order.location?.name ?? '']}
         orderIds={[order.id]}
@@ -1262,7 +1262,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           <span className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">{order.employee?.name ?? 'Unknown'}</span>
           {showLocation && <span className="text-xs text-slate-400 dark:text-zinc-500 truncate">· {locationName}</span>}
           {order.admin_note && <AlertCircle size={12} className="text-red-400 shrink-0" aria-label="Har anteckning" />}
-          <span className="ml-auto text-[11px] text-slate-400 dark:text-zinc-500 truncate max-w-[45%] pl-2">{vendorsText}</span>
+          <span className="ml-auto text-[11px] text-slate-400 dark:text-zinc-500 truncate max-w-[45%] pl-2">
+            {autoSend?.results.some(r => r.status === 'sent') ? `Skickad automatiskt ${autoSend.time}` : vendorsText}
+          </span>
           <ChevronRight size={13} className="text-slate-300 dark:text-zinc-600 shrink-0" />
         </button>
       </motion.div>
@@ -1469,6 +1471,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             </div>
           )}
           <div><AnimatePresence initial={false}>{vendorEntries.map(renderVendorSection)}</AnimatePresence></div>
+          {autoSend && <AutoSendLine info={autoSend} />}
         </div>
 
         {/* Integrated action bar. Finished cards: Order always visible, Note/Ångra slide in on hover or via ⋯ */}
@@ -1534,7 +1537,19 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               </motion.div>
             )}
           </AnimatePresence>
-          {isPending && (
+          {isPending && autoSend && replacesDone(autoSend) ? (
+            <div className="w-full flex items-stretch rounded-b-2xl bg-indigo-600 text-white text-xs font-semibold border-t border-black/5 dark:border-transparent overflow-hidden">
+              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Mailas automatiskt till ${autoSend.planned.join(', ')}`}>
+                <Clock size={12} /> Skickas {autoSend.time}
+              </span>
+              <button
+                onClick={() => setShowNotifyVendor(autoSend.planned[0])}
+                className="px-4 py-2 border-l border-white/20 hover:bg-indigo-700 transition-colors"
+              >
+                Skicka nu
+              </button>
+            </div>
+          ) : isPending && (
             <button
               onClick={() => { setExpanded(true); markAllVendorsDone(allVendorNames); handleComplete(); triggerCelebrate(); setTimeout(() => setExpanded(false), 900) }}
               disabled={updateStatus.isPending}

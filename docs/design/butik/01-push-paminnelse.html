@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Påminnelse på låsskärmen</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1E5F4F}a:hover{color:#153F35}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #1B2826; font-family: Inter, system-ui, sans-serif; color: #F4F5F2; padding: 76px 14px 32px; display: flex; flex-direction: column; gap: 12px">
+  <div style="text-align: center; font-size: 15px; font-weight: 500; color: #C9D3D0">måndag 14 december</div>
+  <div style="text-align: center; font-size: 84px; font-weight: 600; line-height: 1; letter-spacing: -2px; margin-bottom: 36px">13:02</div>
+
+  <a href="02-dagvy-per-leverantor.html" style="text-decoration: none; color: #15171A; background: #F1F3F0; border-radius: 22px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start">
+    <div style="width: 38px; height: 38px; flex: none; border-radius: 9px; background: #1E5F4F; color: #FFFFFF; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center">wO</div>
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+      <div style="display: flex; justify-content: space-between; font-size: 13px; color: #5B6168"><span>wOrder · Chao Centralen</span><span>13:00</span></div>
+      <div style="font-size: 15px; font-weight: 600">Snabbgross saknas fortfarande</div>
+      <div style="font-size: 14px; line-height: 1.4; color: #2A2F34">Varken beställning eller kvittens till Snabbgross. Allt som är lagt skickas 20:30.</div>
+      <div style="margin-top: 6px; display: flex; gap: 6px">
+        <span style="font-size: 12px; font-weight: 600; color: #9A3412; background: #FDE7D8; border-radius: 6px; padding: 3px 8px">Påminnelse 2</span>
+        <span style="font-size: 12px; font-weight: 500; color: #3F454B; background: #E3E6E1; border-radius: 6px; padding: 3px 8px">Även till Anna</span>
+      </div>
+    </div>
+  </a>
+
+  <a href="02-dagvy-per-leverantor.html" style="text-decoration: none; color: #15171A; background: #E3E8E4; border-radius: 22px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start">
+    <div style="width: 38px; height: 38px; flex: none; border-radius: 9px; background: #1E5F4F; color: #FFFFFF; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center">wO</div>
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+      <div style="display: flex; justify-content: space-between; font-size: 13px; color: #4D535A"><span>wOrder · Chao Centralen</span><span>10:00</span></div>
+      <div style="font-size: 15px; font-weight: 600">Dags att beställa i dag</div>
+      <div style="font-size: 14px; line-height: 1.4; color: #2A2F34">Tingstad (fast dag) och Snabbgross (brukar beställas måndagar). Anna är ledig, så du är reserv i dag.</div>
+      <div style="margin-top: 6px; display: flex; gap: 6px">
+        <span style="font-size: 12px; font-weight: 600; color: #1E4C8F; background: #DCE7F7; border-radius: 6px; padding: 3px 8px">Till Minh (reserv)</span>
+      </div>
+    </div>
+  </a>
+
+  <div style="flex: 1"></div>
+  <div style="align-self: center; display: flex; align-items: center; gap: 8px; font-size: 13px; color: #C9D3D0; background: rgba(255,255,255,0.08); border-radius: 999px; padding: 8px 14px">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v12H8l-5 4z"></path></svg>
+    Ingen push på 30 min? Då går samma text som SMS.
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

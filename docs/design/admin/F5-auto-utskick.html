@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Automatiskt utskick</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</helmet>
+<div style="width: 960px; height: 700px; box-sizing: border-box; background: #F6F7F9; font-family: Inter, system-ui, sans-serif; color: #1F2330; font-size: 13px; padding: 20px; display: flex; flex-direction: column; gap: 18px; overflow: hidden">
+
+  <div style="background: #FFFFFF; border: 1px solid #E7E8EC; border-radius: 12px; padding: 12px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+    <b style="font-size: 14px; margin-right: 6px">Dagens flöde</b>
+    <span style="background: #E3F5EA; color: #1D7A4B; border-radius: 8px; padding: 6px 10px; font-weight: 600">✓ 10:00 Påminnelse</span>
+    <span style="color: #9AA0AC">→</span>
+    <span style="background: #E3F5EA; color: #1D7A4B; border-radius: 8px; padding: 6px 10px; font-weight: 600">✓ 13:00 Kontroll</span>
+    <span style="color: #9AA0AC">→</span>
+    <span style="background: #EEF0FF; color: #3730A3; border-radius: 8px; padding: 6px 10px; font-weight: 600">20:30 Skickas automatiskt · om 3 h 48 min</span>
+    <div style="flex: 1"></div>
+    <button type="button" style="height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #E7E8EC; background: #FFFFFF; color: #1F2330; font: 600 12px Inter, system-ui, sans-serif">Ändra tider</button>
+    <button type="button" aria-label="Automatiskt utskick: på" style="width: 44px; height: 26px; border-radius: 999px; border: none; background: #4F46E5; position: relative; padding: 0"><span style="position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 999px; background: #FFFFFF"></span></button>
+  </div>
+
+  <div style="display: flex; gap: 20px; align-items: flex-start">
+    <div style="width: 270px; flex: none; display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; font-weight: 700; color: #6B7180">I DAG</div>
+      <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 10px; overflow: hidden">
+        <div style="padding: 10px; display: flex; flex-direction: column; gap: 4px">
+          <b>15:41 Lien</b>
+          <div style="font-size: 11px; font-weight: 700; color: #6B7180">TINGSTAD</div>
+          <div style="display: flex; justify-content: space-between"><span>Tui Be</span><span><b>5</b> St</span></div>
+          <div style="display: flex; justify-content: space-between"><span>Sallad Nap</span><span><b>13</b> Kartong</span></div>
+          <div style="display: flex; justify-content: space-between"><span>Sallad Hop</span><span><b>13</b> Kartong</span></div>
+        </div>
+        <div style="display: flex; border-top: 1px solid #F3E2B5"><span style="flex: 1; text-align: center; padding: 8px; color: #4F46E5; font-weight: 600">Order</span><span style="flex: 1; text-align: center; padding: 8px; border-left: 1px solid #F3E2B5">Note</span></div>
+        <div style="background: #0B8457; color: #FFFFFF; text-align: center; padding: 9px; font-weight: 700">Done</div>
+      </div>
+      <div style="font-size: 12px; color: #5B6170">Du trycker Done för hand på varje kort.</div>
+    </div>
+
+    <div style="width: 270px; flex: none; display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; font-weight: 700; color: #4F46E5">FÖRSLAG · INNAN 20:30</div>
+      <div style="background: #FFF8E7; border: 1px solid #F3E2B5; border-radius: 10px; overflow: hidden">
+        <div style="padding: 10px; display: flex; flex-direction: column; gap: 4px">
+          <b>15:41 Lien</b>
+          <div style="font-size: 11px; font-weight: 700; color: #6B7180">TINGSTAD</div>
+          <div style="display: flex; justify-content: space-between"><span>Tui Be</span><span><b>5</b> St</span></div>
+          <div style="display: flex; justify-content: space-between"><span>Sallad Nap</span><span><b>13</b> Kartong</span></div>
+          <div style="display: flex; justify-content: space-between"><span>Sallad Hop</span><span><b>13</b> Kartong</span></div>
+        </div>
+        <div style="display: flex; border-top: 1px solid #F3E2B5"><span style="flex: 1; text-align: center; padding: 8px; color: #4F46E5; font-weight: 600">Order</span><span style="flex: 1; text-align: center; padding: 8px; border-left: 1px solid #F3E2B5">Note</span></div>
+        <div style="background: #EEF0FF; padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px">
+          <span style="color: #3730A3; font-weight: 600">Skickas 20:30</span>
+          <button type="button" style="height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid #C7CBF8; background: #FFFFFF; color: #3730A3; font: 600 12px Inter, system-ui, sans-serif">Skicka nu</button>
+        </div>
+      </div>
+      <div style="font-size: 12px; color: #5B6170">Inget att trycka. "Skicka nu" bara vid brådska.</div>
+    </div>
+
+    <div style="width: 270px; flex: none; display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; font-weight: 700; color: #4F46E5">FÖRSLAG · EFTER 20:30</div>
+      <div style="background: #ECF8F1; border: 1px solid #D5EFE0; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between"><b>✓ 15:41 Lien</b><span style="color: #6B7180">Tingstad</span></div>
+        <div style="color: #1D7A4B; font-weight: 600">Skickad automatiskt 20:30</div>
+        <div style="color: #5B6170">Mottagen av Tingstad 20:31</div>
+      </div>
+      <div style="background: #FEF3C7; border: 1px solid #E3B341; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px">
+        <div style="display: flex; justify-content: space-between"><b>15:31 Bao</b><span style="color: #6B7180">Kho</span></div>
+        <div style="color: #854D0E; font-weight: 600">Hölls kvar: möjlig dubblett</div>
+        <button type="button" style="height: 32px; border-radius: 7px; border: none; background: #4F46E5; color: #FFFFFF; font: 600 12px Inter, system-ui, sans-serif">Granska</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":960,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

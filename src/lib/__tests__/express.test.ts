@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildExpressData, expressOrderCount, mergeExpressLocations } from '../express'
+import { buildExpressData, expressOrderCount, mergeExpressLocations, vendorSendLocations, type VendorItem } from '../express'
 import { order, item, product } from './fixtures'
 
 const tofu = product({ name: 'Tofu', vendor: 'Kho', unit: 'låda' })
@@ -96,5 +96,43 @@ describe('mergeExpressLocations', () => {
     mergeExpressLocations('Kho', input)
     expect(input.get('Izakai Emporia')![0].quantity).toBe(2)
     expect(input.get('Woso Emporia')![0].quantity).toBe(3)
+  })
+})
+
+describe('vendorSendLocations', () => {
+  const line = (product: string, quantity: number): VendorItem => ({ product, quantity, unit: 'st', product_id: `p-${product}` })
+  const rank = { 'Woso Emporia': 1, 'Izakai Emporia': 2, 'Woso Triangeln': 3, 'Lets Grab': 4 }
+  const blocks = (list: { loc: string; items: VendorItem[] }[]) =>
+    list.map(b => `${b.loc}: ${b.items.map(i => `${i.product} ${i.quantity}`).join(', ')}`)
+
+  it('Kho: Lets Grab skickas som Woso Triangeln och Izakai Emporia som Woso Emporia', () => {
+    const locMap = new Map([
+      ['Lets Grab', [line('Tofu', 2)]],
+      ['Woso Triangeln', [line('Tofu', 1), line('Soja', 1)]],
+      ['Izakai Emporia', [line('Soja', 1)]],
+      ['Woso Emporia', [line('Tofu', 1)]],
+    ])
+    expect(blocks(vendorSendLocations('Kho', locMap, null, rank))).toEqual([
+      'Woso Emporia: Soja 1, Tofu 1',
+      'Woso Triangeln: Tofu 3, Soja 1',
+    ])
+  })
+
+  it('Easy Asia: delningsregeln lyfter ut Letsgrabs varor ur Woso Triangeln före butiken', () => {
+    const rules = [{ location: 'Woso Triangeln', label: 'Letsgrab', items: [{ product_id: 'p-Lac', share: 1 }, { product_id: 'p-Do xanh', share: 0.5 }] }]
+    const locMap = new Map([
+      ['Lets Grab', [line('Lac', 1)]],
+      ['Woso Triangeln', [line('Lac', 2), line('Do xanh', 5), line('Tofu', 1)]],
+    ])
+    expect(blocks(vendorSendLocations('Easy Asia', locMap, rules, rank))).toEqual([
+      'Letsgrab: Lac 2, Do xanh 3',
+      'Woso Triangeln: Do xanh 2, Tofu 1',
+      'Lets Grab: Lac 1',
+    ])
+  })
+
+  it('ändrar inget för leverantörer utan regler', () => {
+    const locMap = new Map([['Lets Grab', [line('Tofu', 2)]], ['Woso Emporia', [line('Tofu', 1)]]])
+    expect(blocks(vendorSendLocations('Gården Malmö', locMap, null, rank))).toEqual(['Woso Emporia: Tofu 1', 'Lets Grab: Tofu 2'])
   })
 })

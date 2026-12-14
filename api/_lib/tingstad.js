@@ -390,7 +390,14 @@ export function createSession() {
     }
     let reason = `HTTP ${res.status}`;
     try {
-      reason = JSON.parse(text).errorMessage || reason;
+      const error = JSON.parse(text);
+      reason = error.errorMessage || reason;
+      // "Det gick inte att spara ändringarna" says nothing; the dialog Tingstad would
+      // open says why (sold in full cartons only, for instance).
+      if (typeof error.actionUri === "string" && /^\/[^/]/.test(error.actionUri)) {
+        const dialog = await request(error.actionUri);
+        if (dialog.ok) reason = dialogText(await dialog.text()) || reason;
+      }
     } catch {
       /* HTML error page */
     }

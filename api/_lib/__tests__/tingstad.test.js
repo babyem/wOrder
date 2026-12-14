@@ -513,6 +513,23 @@ describe("order summary and warnings", () => {
     expect(prepared.added[0].warning).toBe("Det rekommenderade antalet för produkten 220282M är 10 infp.");
   });
 
+  it("explains a refused quantity with the text of Tingstad's dialog", async () => {
+    mockShop({ known: ["7981"] });
+    const real = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, opts = {}) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/cartdialogue/forceQuantity")) {
+        return response(200, "<h5>Information</h5><div>För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter. Vill du beställa 3 enheter?</div><button>Nej</button><button>Ja</button>");
+      }
+      if (pathname.endsWith("/cart/AddToCart") && new URLSearchParams(opts.body).get("productNumber") === "5982") {
+        return response(500, { errorMessage: "Det gick inte att spara ändringarna.", actionUri: "/se-sv/fixed/cartdialogue/forceQuantity?sku=5982&quantity=1" });
+      }
+      return real(url, opts);
+    });
+    const prepared = await prepareOrder(createSession(), order);
+    expect(prepared.failed).toEqual([{ name: "Gaffel", artnr: "5982", reason: "För att undvika transportskador säljs Minimoppgarn endast i helkartonger. En helkartong innehåller 3 enheter." }]);
+  });
+
   it("keeps the main article and passes the warning on", async () => {
     mockShop();
     const real = fetch.getMockImplementation();

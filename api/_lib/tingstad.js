@@ -581,6 +581,12 @@ const offSite = (url) => {
   }
 };
 
+// A JavaScript string literal's content as the text it stands for.
+const unescapeJs = (v) => String(v)
+  .replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\(.)/g, "$1");
+
 // Links in an answer, in order: JSON string values, then quoted strings, redirects and
 // meta refreshes in script/HTML text. Absolute URLs and site paths only.
 function linksIn({ json, text }) {
@@ -605,6 +611,15 @@ function linksIn({ json, text }) {
 export function findPaymentPage({ external, json, text }) {
   if (external) return { url: external };
   const html = String(text || "");
+  // Tingstad's hand-over page builds its form in a script: it posts the payment's id and
+  // key to Tingstad's own card page, which hosts the provider's payment frame. Nothing
+  // in it depends on the session, so the customer's browser can post the same form.
+  const built = /setAttribute\(\s*['"]action['"]\s*,\s*['"](https:\/\/[^'"]+)['"]/i.exec(html)?.[1];
+  if (built) {
+    const fields = [...html.matchAll(/createHiddenInput\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,\s*(["'])((?:\\.|(?!\3).)*)\3\s*\)/g)]
+      .map((m) => [unescapeJs(m[2]), unescapeJs(m[4])]);
+    if (fields.length > 0) return { form: { action: unescapeJs(built), fields } };
+  }
   for (const m of html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)) {
     const action = attr(m[0].split(">")[0], "action");
     if (!isHttpUrl(action) || !offSite(action)) continue;

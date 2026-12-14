@@ -443,6 +443,29 @@ describe("card payment", () => {
     expect(findPaymentPage({ text: page.replace(/<form[\s\S]*<\/form>/, "") })).toBeNull();
   });
 
+  it("reads the form Tingstad's hand-over page builds in a script", () => {
+    const page = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+      <html xmlns="http://www.w3.org/1999/xhtml"><body><form id="form1"><div></div></form></body><script type="text/javascript">
+      function createHiddenInput(name, value){ var inputElement = document.createElement('input'); inputElement.setAttribute('name', name); return inputElement; }
+      function createPaymentFormAndExecute(){ var formElement = document.createElement("form");
+      formElement.setAttribute('method', 'post'); formElement.setAttribute('action', 'https://www.tingstad.com/fixed/payment/CreditCard');
+      formElement.appendChild(createHiddenInput("ScriptSrc", "https://checkout.dibspayment.eu/v1/checkout.js?v=1"));
+      formElement.appendChild(createHiddenInput("CheckoutKey", "live-key"));
+      formElement.appendChild(createHiddenInput("ResponseUrl", "/se-sv/fixed/payment/complete?a=1\\u0026b=2"));
+      formElement.appendChild(createHiddenInput("PaymentId", "0123abcd")); formElement.submit(); } createPaymentFormAndExecute();</script></html>`;
+    expect(findPaymentPage({ text: page })).toEqual({
+      form: {
+        action: "https://www.tingstad.com/fixed/payment/CreditCard",
+        fields: [
+          ["ScriptSrc", "https://checkout.dibspayment.eu/v1/checkout.js?v=1"],
+          ["CheckoutKey", "live-key"],
+          ["ResponseUrl", "/se-sv/fixed/payment/complete?a=1&b=2"],
+          ["PaymentId", "0123abcd"],
+        ],
+      },
+    });
+  });
+
   it("finds an auto-posting form to the provider", () => {
     const page = findPaymentPage({ text: '<form method="post" action="https://secure.pay.com/start"><input type="hidden" name="token" value="a&amp;b"></form>' });
     expect(page).toEqual({ form: { action: "https://secure.pay.com/start", fields: [["token", "a&b"]] } });

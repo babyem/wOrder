@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { AlertTriangle, ChevronDown, ChevronUp, Replace, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Replace, X } from 'lucide-react'
+import Collapse from '../ui/Collapse'
 
 export interface TingstadReviewItem {
   name: string
@@ -69,8 +70,7 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
   const rank = (i: TingstadReviewItem) => (i.status === 'missing' ? 0 : i.status === 'alt' ? 1 : i.note ? 2 : 3)
   const sorted = [...items].sort((a, b) => rank(a) - rank(b))
   const alwaysShown = Math.max(sorted.filter(flagged).length, VISIBLE_ROWS)
-  const shown = showAll ? sorted : sorted.slice(0, alwaysShown)
-  const hidden = sorted.length - shown.length
+  const hidden = Math.max(sorted.length - alwaysShown, 0)
 
   const ordered = items.filter(i => i.status !== 'missing').length
   const missing = items.length - ordered
@@ -78,6 +78,41 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
   const warned = items.filter(i => i.status !== 'missing' && i.note).length
   const byCard = review?.payment === 'card'
   const verb = byCard ? 'Betala' : 'Beställ'
+
+  const renderItem = (item: TingstadReviewItem, i: number) => (
+    <div key={`${item.name}-${i}`} className="flex items-start justify-between gap-2 py-1.5 border-t border-slate-100 dark:border-zinc-800 text-sm">
+      <div className="min-w-0">
+        <div className="text-slate-800 dark:text-zinc-100">
+          {item.quantity != null && <span className="text-slate-400 dark:text-zinc-500 tabular-nums">{item.quantity} × </span>}
+          {productUrl(item.artnr) ? (
+            <a href={productUrl(item.artnr)!} target="_blank" rel="noreferrer"
+              className="underline decoration-slate-300 dark:decoration-zinc-600 underline-offset-2 hover:decoration-slate-500">
+              {item.name}
+            </a>
+          ) : item.name}
+        </div>
+        {item.status === 'alt' && <div className="text-xs text-slate-500 dark:text-zinc-400">Reservartikel {item.artnr}</div>}
+        {item.status === 'missing' && (
+          <div className="text-xs text-slate-500 dark:text-zinc-400">
+            {item.artnr ? `Art. ${item.artnr}: ` : ''}{item.note || 'gick inte att beställa'}
+          </div>
+        )}
+        {item.status !== 'missing' && item.note && <div className="text-xs text-amber-700 dark:text-amber-300">{item.note}</div>}
+        {item.originalQuantity != null && item.originalQuantity !== item.quantity && (
+          <div className="text-xs text-slate-500 dark:text-zinc-400">Ändrat från {item.originalQuantity} st</div>
+        )}
+        {item.status === 'missing' && item.suggestedQuantity != null && item.index != null && (
+          <button
+            onClick={() => onAnswer({ index: item.index!, quantity: item.suggestedQuantity! })}
+            className="mt-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors"
+          >
+            Beställ {item.suggestedQuantity} st i stället
+          </button>
+        )}
+      </div>
+      <span className={`shrink-0 px-1.5 py-0.5 rounded-md text-xs font-semibold ${PILL[item.status].className}`}>{PILL[item.status].label}</span>
+    </div>
+  )
 
   return (
     <AnimatePresence>
@@ -129,47 +164,16 @@ export default function TingstadReviewDialog({ review, onAnswer }: {
 
             <div className="mt-3 min-h-0 overflow-y-auto">
               <div className="text-xs text-slate-500 dark:text-zinc-400 pb-1">{ordered} av {items.length} varor</div>
-              {shown.map((item, i) => (
-                <div key={`${item.name}-${i}`} className="flex items-start justify-between gap-2 py-1.5 border-t border-slate-100 dark:border-zinc-800 text-sm">
-                  <div className="min-w-0">
-                    <div className="text-slate-800 dark:text-zinc-100">
-                      {item.quantity != null && <span className="text-slate-400 dark:text-zinc-500 tabular-nums">{item.quantity} × </span>}
-                      {productUrl(item.artnr) ? (
-                        <a href={productUrl(item.artnr)!} target="_blank" rel="noreferrer"
-                          className="underline decoration-slate-300 dark:decoration-zinc-600 underline-offset-2 hover:decoration-slate-500">
-                          {item.name}
-                        </a>
-                      ) : item.name}
-                    </div>
-                    {item.status === 'alt' && <div className="text-xs text-slate-500 dark:text-zinc-400">Reservartikel {item.artnr}</div>}
-                    {item.status === 'missing' && (
-                      <div className="text-xs text-slate-500 dark:text-zinc-400">
-                        {item.artnr ? `Art. ${item.artnr}: ` : ''}{item.note || 'gick inte att beställa'}
-                      </div>
-                    )}
-                    {item.status !== 'missing' && item.note && <div className="text-xs text-amber-700 dark:text-amber-300">{item.note}</div>}
-                    {item.originalQuantity != null && item.originalQuantity !== item.quantity && (
-                      <div className="text-xs text-slate-500 dark:text-zinc-400">Ändrat från {item.originalQuantity} st</div>
-                    )}
-                    {item.status === 'missing' && item.suggestedQuantity != null && item.index != null && (
-                      <button
-                        onClick={() => onAnswer({ index: item.index!, quantity: item.suggestedQuantity! })}
-                        className="mt-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors"
-                      >
-                        Beställ {item.suggestedQuantity} st i stället
-                      </button>
-                    )}
-                  </div>
-                  <span className={`shrink-0 px-1.5 py-0.5 rounded-md text-xs font-semibold ${PILL[item.status].className}`}>{PILL[item.status].label}</span>
-                </div>
-              ))}
-              {(hidden > 0 || showAll) && sorted.length > alwaysShown && (
+              {sorted.slice(0, alwaysShown).map(renderItem)}
+              <Collapse open={showAll}>{sorted.slice(alwaysShown).map(renderItem)}</Collapse>
+              {hidden > 0 && (
                 <button
                   onClick={() => setShowAll(v => !v)}
+                  aria-expanded={showAll}
                   className="flex w-full items-center justify-between py-2.5 border-t border-slate-100 dark:border-zinc-800 text-sm text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200"
                 >
                   <span>{showAll ? 'Visa färre' : `+ ${hidden} ${hidden === 1 ? 'vara' : 'varor'} till`}</span>
-                  {showAll ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  <ChevronDown size={16} className={`transition-transform duration-300 ease-smooth ${showAll ? 'rotate-180' : ''}`} />
                 </button>
               )}
             </div>

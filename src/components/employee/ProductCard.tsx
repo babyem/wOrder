@@ -89,7 +89,7 @@ export default function ProductCard({ product }: Props) {
         )}
       </AnimatePresence>
       <motion.div
-        layout
+        layout="position"
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors group"

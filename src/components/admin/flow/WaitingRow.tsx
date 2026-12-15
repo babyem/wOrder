@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { ChevronDown, CircleDashed, AlertCircle, EyeOff, Loader2 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import { AnimatePresence } from 'framer-motion'
 import { useQueryClient } from '@tanstack/react-query'
 import { confirmDialog } from '../../../store/confirmStore'
 import { useSubmitNoOrder } from '../../../hooks/useOrders'
 import { useDismissGap, VENDOR_GAPS_KEY } from '../../../hooks/useVendorGaps'
 import { waitingText, type VendorStatus } from '../../../lib/orderFlow'
 import RemindModal from './RemindModal'
+import Collapse, { CollapseItem } from '../../ui/Collapse'
 
 const WEEKDAY = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm', weekday: 'long' })
 
@@ -119,15 +121,20 @@ export default function WaitingRow({ waiting, locationId, locationName, ordererF
             </span>
           )}
         </span>
-        <ChevronDown size={14} className={`shrink-0 mt-px text-slate-400 dark:text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
+        <ChevronDown size={14} className={`shrink-0 mt-px text-slate-400 dark:text-zinc-500 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
-      {open && (
+      <Collapse open={open}>
         <div className="border-t border-slate-200 dark:border-zinc-800 divide-y divide-slate-200 dark:divide-zinc-800 bg-white dark:bg-zinc-900">
-          {items.map(w => (
-            <WaitingItem key={w.vendor} status={w} locationId={locationId} locationName={locationName} orderer={ordererFor(w.vendor)} sendTime={sendTimeFor(w.vendor)} />
-          ))}
+          {/* En leverantör som kvitteras eller döljs fälls ihop, så resten inte hoppar */}
+          <AnimatePresence initial={false}>
+            {items.map(w => (
+              <CollapseItem key={w.vendor}>
+                <WaitingItem status={w} locationId={locationId} locationName={locationName} orderer={ordererFor(w.vendor)} sendTime={sendTimeFor(w.vendor)} />
+              </CollapseItem>
+            ))}
+          </AnimatePresence>
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

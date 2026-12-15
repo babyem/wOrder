@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Minus, Plus, Search, Loader2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Modal from '../ui/Modal'
+import Collapse from '../ui/Collapse'
 import type { OrderWithDetails, Product } from '../../types'
 import { useProducts } from '../../hooks/useProducts'
 import { useAddOrderItem } from '../../hooks/useOrders'
@@ -138,7 +139,7 @@ function Picker({ order, orderVendors, effectiveVendor, onAdded, onDone }: Omit<
         )}
       </div>
 
-      {selected && (
+      <Collapse open={!!selected}>{selected && (
         <div className="mt-3 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-2">
           <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
             {selected.name} <span className="font-normal text-slate-400 dark:text-zinc-500">· {selected.vendor}</span>
@@ -173,7 +174,7 @@ function Picker({ order, orderVendors, effectiveVendor, onAdded, onDone }: Omit<
             </button>
           </div>
         </div>
-      )}
+      )}</Collapse>
     </div>
   )
 }

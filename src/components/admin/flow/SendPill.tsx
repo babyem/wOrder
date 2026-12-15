@@ -32,7 +32,7 @@ export default function SendPill({ tone, text, onToggle, open, label }: Props) {
       className={`${base} relative after:absolute after:-inset-x-2 after:-inset-y-2.5 hover:brightness-95 dark:hover:brightness-125 transition-[filter]`}
     >
       {content}
-      <ChevronDown size={11} className={`shrink-0 opacity-60 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
+      <ChevronDown size={11} className={`shrink-0 opacity-60 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} aria-hidden />
     </button>
   )
 }

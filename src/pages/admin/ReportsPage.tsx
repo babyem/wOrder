@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { Download, RefreshCw, ChevronDown } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import Spinner from '../../components/ui/Spinner'
+import Collapse from '../../components/ui/Collapse'
+import SmoothSwap from '../../components/ui/SmoothSwap'
 import { useQoplaOverview, type QoplaShopOverview } from '../../plugins/qopla/useQoplaOverview'
 import { useQoplaZSum } from '../../plugins/qopla/useQoplaZSum'
 import { useQoplaHourly } from '../../plugins/qopla/useQoplaHourly'
@@ -342,7 +344,7 @@ function ShopRowWithExpand({ shop, period, isExpanded, canExpand, onToggle }: Sh
         {canExpand && (
           <ChevronDown
             size={11}
-            className={`shrink-0 text-slate-400 dark:text-zinc-500 transition-transform ${isExpanded ? '' : '-rotate-90'}`}
+            className={`shrink-0 text-slate-400 dark:text-zinc-500 transition-transform duration-300 ease-smooth ${isExpanded ? '' : '-rotate-90'}`}
           />
         )}
         <span className={`flex-1 truncate text-xs text-slate-700 dark:text-zinc-200 ${canExpand ? 'select-none' : ''}`}>
@@ -363,19 +365,23 @@ function ShopRowWithExpand({ shop, period, isExpanded, canExpand, onToggle }: Sh
         </button>
       </div>
 
-      {isExpanded && canExpand && (
+      <Collapse open={isExpanded && canExpand}>
         <HourlyDetails shopId={shop.shopId} period={period} />
-      )}
+      </Collapse>
     </div>
   )
 }
 
 function HourlyDetails({ shopId, period }: { shopId: string; period: PeriodDef }) {
-  const { data, isLoading, isError, error } = useQoplaHourly({
+  const hourly = useQoplaHourly({
     shopId,
     startISO: period.start.toISOString(),
     endISO: period.end.toISOString(),
   })
+  return <SmoothSwap id={hourly.status}><HourlyBody {...hourly} /></SmoothSwap>
+}
+
+function HourlyBody({ data, isLoading, isError, error }: Pick<ReturnType<typeof useQoplaHourly>, 'data' | 'isLoading' | 'isError' | 'error'>) {
 
   if (isLoading) {
     return (

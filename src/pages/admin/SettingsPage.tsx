@@ -36,6 +36,8 @@ import {
   useUnits, useCreateUnit, useDeleteUnit, useRenameUnit,
 } from '../../hooks/useMetadata'
 import Modal from '../../components/ui/Modal'
+import Collapse from '../../components/ui/Collapse'
+import SmoothSwap from '../../components/ui/SmoothSwap'
 import Spinner from '../../components/ui/Spinner'
 import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
@@ -432,6 +434,7 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
         </p>
 
         {/* Kontaktvägar — klick redigerar, X tar bort */}
+        <SmoothSwap id={`${editing}-${adding}-${contacts.length}`}>
         <div className="flex flex-wrap items-center gap-1.5 mt-2">
           {contacts.map(c => editing === c.id ? (
             <ContactForm
@@ -475,6 +478,7 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
             </>
           )}
         </div>
+        </SmoothSwap>
 
         <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
           <button
@@ -875,7 +879,7 @@ function MoreText({ summary, children }: { summary: ReactNode; children: ReactNo
           {open ? 'Mindre' : 'Mer'}
         </button>
       </p>
-      {open && <div className={`${bodyCls} pt-1 space-y-2`}>{children}</div>}
+      <Collapse open={open}><div className={`${bodyCls} pt-1 space-y-2`}>{children}</div></Collapse>
     </>
   )
 }
@@ -1253,8 +1257,8 @@ function SmsModeSection() {
           ))}
         </div>
         <p className={bodyCls}>{SMS_MODES.find(o => o.mode === mode)?.help}</p>
-        {mode === 'mac' && (
-          <div className="flex flex-wrap items-center gap-3">
+        <Collapse open={mode === 'mac'} className="!mt-0">
+          <div className="mt-3 flex flex-wrap items-center gap-3">
             <button onClick={() => { void check() }} disabled={helper === 'checking'} className={secondaryBtnCls}>
               Testa anslutning
             </button>
@@ -1262,8 +1266,10 @@ function SmsModeSection() {
             {helper === 'ok' && <span className="flex items-center gap-1 text-sm font-medium text-emerald-700 dark:text-emerald-400"><Check size={15} /> Mac-hjälparen svarar</span>}
             {helper === 'missing' && <span className="text-sm font-medium text-red-600 dark:text-red-400">Ingen Mac-hjälpare hittades på den här datorn</span>}
           </div>
-        )}
-        {mode === 'mac' && helper === 'ok' && info && <MacPairing info={info} onPaired={() => { void check() }} />}
+        </Collapse>
+        <Collapse open={mode === 'mac' && helper === 'ok' && !!info} className="!mt-0">
+          {info && <div className="pt-3"><MacPairing info={info} onPaired={() => { void check() }} /></div>}
+        </Collapse>
       </div>
     </Section>
   )

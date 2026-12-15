@@ -11,6 +11,7 @@ import LocationOrders from '../components/employee/LocationOrders'
 import NoOrderButton from '../components/employee/NoOrderButton'
 import SuggestedOrder from '../components/employee/SuggestedOrder'
 import ReminderOptIn from '../components/employee/ReminderOptIn'
+import Collapse from '../components/ui/Collapse'
 import { useLocationAlarms } from '../hooks/useLocationAlarms'
 import { useAdminLocations } from '../hooks/useAdminData'
 import { useEmployees } from '../hooks/useEmployees'
@@ -316,24 +317,15 @@ export default function OrderPage() {
           {!fixedLocation && (
             <LocationSelector selected={locationId} onSelect={handleLocationChange} />
           )}
-          <AnimatePresence>
-            {locationId && (
-              <motion.div
-                initial={fixedLocation ? false : { opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                className="overflow-hidden"
-              >
-                <div className={fixedLocation ? '' : 'border-t border-slate-100 dark:border-zinc-800 pt-5'}>
-                  <EmployeeSelector
-                    locationId={locationId}
-                    selected={employeeId}
-                    onSelect={setEmployeeId}
-                  />
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <Collapse open={!!locationId} className="!mt-0">
+            <div className={fixedLocation ? '' : 'mt-5 border-t border-slate-100 dark:border-zinc-800 pt-5'}>
+              <EmployeeSelector
+                locationId={locationId}
+                selected={employeeId}
+                onSelect={setEmployeeId}
+              />
+            </div>
+          </Collapse>
         </div>
 
         <AnimatePresence>

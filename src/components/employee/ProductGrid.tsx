@@ -5,6 +5,7 @@ import { useVendors } from '../../hooks/useMetadata'
 import ProductCard from './ProductCard'
 import Spinner from '../ui/Spinner'
 import EmptyState from '../ui/EmptyState'
+import Collapse from '../ui/Collapse'
 
 export default function ProductGrid({ locationId }: { locationId: string }) {
   const { data: products, isLoading, error } = useProducts(true, locationId)
@@ -96,6 +97,7 @@ export default function ProductGrid({ locationId }: { locationId: string }) {
             >
               <button
                 onClick={() => toggleCollapse(vendor)}
+                aria-expanded={!isCollapsed}
                 className="w-full flex items-center justify-between px-4 py-2.5 border-b border-slate-50 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-800 hover:bg-slate-100/60 dark:hover:bg-zinc-800 transition-colors"
               >
                 <h3 className="text-xs font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wider">{vendor}</h3>
@@ -103,17 +105,17 @@ export default function ProductGrid({ locationId }: { locationId: string }) {
                   <span className="text-[10px] text-slate-400 dark:text-zinc-500">{vendorProducts.length}</span>
                   <ChevronDown
                     size={14}
-                    className={`text-slate-400 dark:text-zinc-500 transition-transform duration-200 ${isCollapsed ? '-rotate-90' : ''}`}
+                    className={`text-slate-400 dark:text-zinc-500 transition-transform duration-300 ease-smooth ${isCollapsed ? '-rotate-90' : ''}`}
                   />
                 </div>
               </button>
-              {!isCollapsed && (
+              <Collapse open={!isCollapsed}>
                 <div className="divide-y divide-slate-50 dark:divide-zinc-800">
                   {vendorProducts.map(p => (
                     <ProductCard key={p.id} product={p} />
                   ))}
                 </div>
-              )}
+              </Collapse>
             </div>
           )
         })}

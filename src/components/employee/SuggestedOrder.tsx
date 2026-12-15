@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
 import { Sparkles, Check, ChevronDown, Plus } from 'lucide-react'
 import { useCartStore } from '../../store/cartStore'
 import { useProducts } from '../../hooks/useProducts'
 import { useOrderHistoryStats } from '../../hooks/useOrderHistory'
 import { suggestUsualOrder, type VendorSuggestion } from '../../lib/suggest'
 import type { Product } from '../../types'
+import Collapse from '../ui/Collapse'
 
 /**
  * "Vanlig beställning": per leverantör de produkter butiken nästan alltid tar,
@@ -93,11 +93,12 @@ export default function SuggestedOrder({ locationId, prefillVendors, prefillKey,
               <div className="flex items-center gap-3 px-4 py-3">
                 <button
                   onClick={() => setExpanded(open ? null : s.vendor)}
+                  aria-expanded={open}
                   className="flex-1 min-w-0 text-left"
                 >
                   <div className="flex items-center gap-1.5">
                     <span className="font-semibold text-slate-900 dark:text-zinc-100 text-sm truncate">{s.vendor}</span>
-                    <ChevronDown size={12} className={`text-slate-300 dark:text-zinc-600 transition-transform ${open ? 'rotate-180' : ''}`} />
+                    <ChevronDown size={12} className={`text-slate-300 dark:text-zinc-600 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} />
                   </div>
                   <p className="text-xs text-slate-400 dark:text-zinc-500 truncate">
                     {s.items.map(i => `${productById.get(i.product_id)!.name} ${i.quantity}`).join(' · ')}
@@ -116,14 +117,7 @@ export default function SuggestedOrder({ locationId, prefillVendors, prefillKey,
                 </button>
               </div>
 
-              <AnimatePresence initial={false}>
-                {open && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="overflow-hidden"
-                  >
+              <Collapse open={open}>
                     <div className="px-4 pb-3 space-y-1">
                       {s.items.map(i => {
                         const p = productById.get(i.product_id) as Product
@@ -151,9 +145,7 @@ export default function SuggestedOrder({ locationId, prefillVendors, prefillKey,
                         Senast {new Date(s.lastOrdered).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' })} · {s.basedOn} beställningar
                       </p>
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              </Collapse>
             </div>
           )
         })}

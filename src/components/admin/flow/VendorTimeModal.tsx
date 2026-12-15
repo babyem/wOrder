@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import Modal from '../../ui/Modal'
+import Collapse from '../../ui/Collapse'
 import { useUpdateVendor } from '../../../hooks/useMetadata'
 import { isWeekend, stockholmClock, stockholmDay, type FlowSettings, type VendorSendTimes } from '../../../lib/orderFlow'
 
@@ -82,16 +83,16 @@ export default function VendorTimeModal({ vendor, onClose, settings }: {
           )
         })}
 
-        {passedToday && (
-          <p role="status" className="rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+        <Collapse open={passedToday} className="!mt-0">
+          <p role="status" className="mt-4 rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
             {todayTime} har redan passerat i dag, så den nya tiden gäller från nästa dag. Ordrar som ligger öppna nu skickas inte automatiskt i dag.
           </p>
-        )}
-        {beforeCheck && (
-          <p role="status" className="rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+        </Collapse>
+        <Collapse open={beforeCheck} className="!mt-0">
+          <p role="status" className="mt-4 rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
             Tiden ligger före kontrollen ({settings.weekday.check}, helg {settings.weekend.check}). Den andra påminnelsen kommer då efter utskicket.
           </p>
-        )}
+        </Collapse>
         <p className="text-xs text-slate-500 dark:text-zinc-400">
           Ordrar som kommer in efter utskicket följer med nästa dag, om du inte skickar dem för hand.
         </p>

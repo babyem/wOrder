@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown, Plus } from 'lucide-react'
 import toast from 'react-hot-toast'
+import Collapse from '../../ui/Collapse'
+import SmoothSwap from '../../ui/SmoothSwap'
 import { useLocations } from '../../../hooks/useLocations'
 import { useAdminEmployees } from '../../../hooks/useAdminData'
 import { useVendors } from '../../../hooks/useMetadata'
@@ -154,7 +156,7 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
   const addable = vendorNames.filter(v => !vendors.includes(v)).sort((a, b) => a.localeCompare(b, 'sv'))
 
   return (
-    <div className={open ? 'bg-slate-50 dark:bg-zinc-800/40' : ''}>
+    <div className={`transition-colors duration-300 ${open ? 'bg-slate-50 dark:bg-zinc-800/40' : ''}`}>
       <button onClick={onToggle} aria-expanded={open}
         className="w-full flex items-center gap-3 px-4 sm:px-5 py-3 min-h-[60px] text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors">
         <div className="flex-1 min-w-0">
@@ -166,10 +168,10 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
             </p>
           )}
         </div>
-        <ChevronDown size={18} className={`shrink-0 text-slate-500 dark:text-zinc-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={18} className={`shrink-0 text-slate-500 dark:text-zinc-400 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} />
       </button>
 
-      {open && (
+      <Collapse open={open}>
         <div className="px-4 sm:px-5 pb-5 space-y-5">
           <div className="grid gap-3 sm:grid-cols-3">
             <PersonSelect
@@ -233,7 +235,7 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
             <p className="text-xs text-slate-500 dark:text-zinc-400">* vid behov: dagarna räknas ur de senaste 12 veckorna.</p>
           </div>
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }
@@ -295,6 +297,7 @@ function VendorRow({ location, config, stats, employees, today }: VendorRowProps
         </div>
       </div>
 
+      <SmoothSwap id={config.mode}>
       {config.mode === 'auto' && (
         <p className="text-xs text-slate-600 dark:text-zinc-400">
           {autoDays.length ? `Väntas ${formatWeekdays(autoDays)}.` : 'Väntas ingen dag just nu.'}
@@ -323,7 +326,9 @@ function VendorRow({ location, config, stats, employees, today }: VendorRowProps
       {config.mode === 'off' && (
         <p className="text-xs text-slate-600 dark:text-zinc-400">Väntas aldrig. Ordrar till {config.vendor} syns som vanligt.</p>
       )}
+      </SmoothSwap>
 
+      <SmoothSwap id={String(ownPeople)}>
       {ownPeople ? (
         <div className="grid gap-2 sm:grid-cols-2">
           <PersonSelect label={`Ansvarig för ${config.vendor}`} value={config.responsibleId} onChange={id => update({ responsibleId: id })}
@@ -337,6 +342,7 @@ function VendorRow({ location, config, stats, employees, today }: VendorRowProps
           Egen ansvarig för {config.vendor}
         </button>
       )}
+      </SmoothSwap>
     </div>
   )
 }

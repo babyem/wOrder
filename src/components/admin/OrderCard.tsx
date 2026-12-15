@@ -15,6 +15,9 @@ import { formatSplitText } from '../../lib/vendorSplit'
 import { sendLocationName } from '../../lib/vendorMerge'
 import { orderEmail } from '../../lib/orderEmail'
 import SendPill from './flow/SendPill'
+import Collapse, { CollapseItem } from '../ui/Collapse'
+import SmoothSwap from '../ui/SmoothSwap'
+import { MOVE, SMOOTH } from '../../lib/motion'
 import { doneText, joinTimes, sendsLater, vendorSendStatus, type CardAutoSend } from '../../lib/autoSendCard'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
@@ -134,6 +137,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     const next = new Set(prev)
     if (!next.delete(vendor)) next.add(vendor)
     return next
+  })
+  const closeVendor = (vendor: string) => setOpenVendors(prev => {
+    const next = new Set(prev)
+    return next.delete(vendor) ? next : prev
   })
   const toggleNotify = (vendor: string) => setShowNotifyVendor(prev => prev === vendor ? null : vendor)
   const [editingNote, setEditingNote] = useState(false)
@@ -847,7 +854,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   )
 
   const renderItems = (items: typeof order.items) => (
-    <div className="space-y-0.5">
+    <div>
       <AnimatePresence initial={false}>
       {items.map(item => {
         const excluded_ = isExcluded(item.id)
@@ -857,14 +864,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         const qtyFlag = isPending ? qtyFlags?.get(item.id) : undefined
         const showQtyFlag = !!qtyFlag && qtyFlag.itemIds[0] === item.id
         return (
-          <motion.div
-            key={item.id}
-            layout
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
-            className={`flex items-center justify-between text-sm group cursor-default select-none py-0.5 overflow-hidden ${isHit ? '-mx-1.5 px-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 ring-1 ring-indigo-300 dark:ring-indigo-700' : ''}`}
+          <CollapseItem key={item.id}>
+          <div
+            className={`flex items-center justify-between text-sm group cursor-default select-none py-0.5 my-px overflow-hidden ${isHit ? '-mx-1.5 px-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 ring-1 ring-indigo-300 dark:ring-indigo-700' : ''}`}
             onDoubleClick={() => toggleExclude(item)}
             onTouchStart={() => { if (!isTouch) return; longPress.current = setTimeout(() => { longPress.current = null; toggleExclude(item) }, 550) }}
             onTouchEnd={() => { if (longPress.current) { clearTimeout(longPress.current); longPress.current = null } }}
@@ -946,7 +948,8 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                 )}
               </div>
             </div>
-          </motion.div>
+          </div>
+          </CollapseItem>
         )
       })}
       </AnimatePresence>
@@ -1160,6 +1163,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
 
   // ChefsCulinar controls — rendered inside whichever vendor card owns the CC items
   const renderChefsControls = (showSend: boolean) => (
+    <SmoothSwap id={`${showSend && isPending && !doneVendors.has(chefsVendorName ?? '')}-${chefsStatus}`}>
     <div className="mt-2 space-y-1.5">
       {showSend && isPending && chefsStatus !== 'pending' && !doneVendors.has(chefsVendorName ?? '') && (
         <button
@@ -1204,6 +1208,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         </div>
       )}
     </div>
+    </SmoothSwap>
   )
 
   // En knapp per kontaktväg (mail/SMS), smeknamnet syns i knappen
@@ -1239,7 +1244,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       }
     }
     return (
-      <motion.div ref={ref} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.25 }} className="relative">
+      <motion.div ref={ref} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8, transition: { duration: 0.2, ease: SMOOTH } }} transition={MOVE} className="relative">
         <div className={`transition-opacity duration-200 ${!isPending ? 'opacity-60 dark:opacity-75 hover:opacity-100' : ''}`}>
           <div className={`rounded-2xl border shadow-sm ${isPending ? 'bg-slate-100 dark:bg-zinc-800 border-dashed border-slate-300 dark:border-zinc-700' : 'bg-[#e2f6ec] dark:bg-emerald-950/40 dark:shadow-[inset_3px_0_0_0_#059669] border-transparent dark:border-zinc-800'}`}>
             <div className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 text-slate-500 dark:text-zinc-400">
@@ -1297,7 +1302,8 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   if (!isPending && !expanded && !orderHasItemMatch(order, highlight)) {
     const vendorsText = vendorEntries.map(([v]) => v).join(', ')
     return (
-      <motion.div ref={ref} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.25 }} className="relative">
+      <motion.div ref={ref} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8, transition: { duration: 0.2, ease: SMOOTH } }} transition={MOVE} className="relative">
+        <SmoothSwap id="mini" className="rounded-2xl">
         <button
           onClick={() => setExpanded(true)}
           title={`${vendorsText} — tryck för att öppna`}
@@ -1315,6 +1321,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           </span>
           <ChevronRight size={13} className="text-slate-300 dark:text-zinc-600 shrink-0" />
         </button>
+        </SmoothSwap>
       </motion.div>
     )
   }
@@ -1389,7 +1396,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             {isChefs && sendingChefs ? <Loader2 size={12} className="animate-spin" /> : isChefs ? (chefsStatus === 'failed' ? 'Försök igen' : planned ? 'Beställ nu' : 'Beställ') : planned ? 'Skicka nu' : 'Skicka'}
           </button>
         )}
-        <button onClick={() => markVendorDone(vendor, true, allVendorNames)} title="Markera som klar" className={`flex-1 ${btn} ${quiet}`}>Klar</button>
+        <button onClick={() => { closeVendor(vendor); void markVendorDone(vendor, true, allVendorNames) }} title="Markera som klar" className={`flex-1 ${btn} ${quiet}`}>Klar</button>
         {copyButton(vendor)}
         <button
           onClick={() => removeVendor(vendor, items)}
@@ -1417,13 +1424,8 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     const folded = isMultiVendor && isPending && !!autoSend && isVendorDone
     const afterFolded = folded && i > 0 && doneVendors.has(vendorEntries[i - 1][0])
     return (
-      <motion.div
-        key={vendor}
-        layout
-        initial={{ opacity: 0, height: 0 }}
-        animate={{ opacity: 1, height: 'auto' }}
-        exit={{ opacity: 0, height: 0 }}
-        transition={{ duration: 0.25 }}
+      <CollapseItem key={vendor} move>
+      <div
         onClick={isMultiVendor ? cardClick(vendor) : undefined}
         className={`transition-colors duration-300 ${afterFolded ? 'border-t border-black/5 dark:border-zinc-700 pt-2' : i > 0 ? 'border-t-2 border-dashed border-black/10 dark:border-zinc-700 pt-2.5 mt-2.5' : ''} ${
           isMultiVendor && isVendorSelected ? '-mx-1.5 px-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 ring-2 ring-indigo-200 dark:ring-indigo-900'
@@ -1432,18 +1434,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           : ''}`}
       >
         {folded ? (
-          <>
             <div className="flex items-center justify-between gap-2 -mr-1">
               <span className="min-w-0 truncate text-sm text-slate-600 dark:text-zinc-300">{vendor} <span className="text-xs text-slate-500 dark:text-zinc-400">· {items.length} {items.length === 1 ? 'vara' : 'varor'}</span></span>
               <SendPill tone="ok" text={doneText(autoSend, vendor)} open={isOpen} onToggle={() => toggleVendor(vendor)} label={`${vendor}, ${doneText(autoSend, vendor)}: visa varorna`} />
             </div>
-            {isOpen && (
-              <button onClick={() => markVendorDone(vendor, false, allVendorNames)}
-                className="my-1.5 h-7 [@media(hover:none)]:h-10 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors">
-                Ångra klar
-              </button>
-            )}
-          </>
         ) : isMultiVendor && status ? (
           <>
             <div className="flex items-center justify-between gap-2 mb-1 -mr-1">
@@ -1457,7 +1451,6 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                 {...(status.needsYou ? {} : { open: isOpen, onToggle: () => toggleVendor(vendor) })} />
             </div>
             {status.note && <p className={`text-xs leading-snug mb-1.5 ${status.tone === 'bad' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-400'}`}>{status.note}</p>}
-            {(status.needsYou || isOpen) && renderVendorActions(vendor, items)}
           </>
         ) : isMultiVendor ? (
           <div className="flex items-center justify-between gap-2 mb-1 -mr-1">
@@ -1520,29 +1513,34 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             {status?.note && <p className={`text-xs leading-snug mb-1.5 [@media(hover:none)]:mt-2 ${status.tone === 'bad' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-400'}`}>{status.note}</p>}
           </>
         ) : null}
-        {isMultiVendor && (
-          <AnimatePresence>
-            {showNotifyVendor === vendor && (
-              <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
-                <div className="flex flex-wrap gap-1.5 pb-2">{renderNotifyActions(vendor)}</div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        )}
-        {(!folded || isOpen) && (
+        <Collapse open={isMultiVendor && !!status && (status.needsYou || isOpen)}>{renderVendorActions(vendor, items)}</Collapse>
+        <Collapse open={isMultiVendor && showNotifyVendor === vendor}>
+          <div className="flex flex-wrap gap-1.5 pb-2">{renderNotifyActions(vendor)}</div>
+        </Collapse>
+        <Collapse open={folded && isOpen}>
+          <button onClick={() => { closeVendor(vendor); void markVendorDone(vendor, false, allVendorNames) }}
+            className="my-1.5 h-7 [@media(hover:none)]:h-10 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors">
+            Ångra klar
+          </button>
+        </Collapse>
+        <Collapse open={!folded || isOpen}>
           <div className={`transition-opacity duration-300 ${isVendorDone ? 'opacity-60' : ''}`}>
             {renderItems(items)}
           </div>
-        )}
+        </Collapse>
         {/* Med status finns beställningsknappen vid rubriken, eller i foten när ordern går av sig själv */}
         {vendor === chefsVendorName && renderChefsControls(!status || (!isMultiVendor && status.needsYou))}
-        {vendor === tingstadVendorName && renderTingstadControls()}
-      </motion.div>
+        {vendor === tingstadVendorName && (
+          <SmoothSwap id={[isVendorDone, tingstadUnsure, !!tingstadPayment, !!tingstadList, !!tingstadList?.address].join()}>{renderTingstadControls()}</SmoothSwap>
+        )}
+      </div>
+      </CollapseItem>
     )
   }
 
   return (
-    <motion.div ref={ref} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.25 }} className="relative">
+    <motion.div ref={ref} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8, transition: { duration: 0.2, ease: SMOOTH } }} transition={MOVE} className="relative">
+    <SmoothSwap id="full" className="rounded-2xl">
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -1625,7 +1623,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                       initial={{ width: 0, opacity: 0 }}
                       animate={{ width: 'auto', opacity: 1 }}
                       exit={{ width: 0, opacity: 0 }}
-                      transition={{ duration: 0.18, ease: 'easeOut' }}
+                      transition={{ duration: 0.26, ease: SMOOTH }}
                       className="flex overflow-hidden divide-x divide-black/5 dark:divide-zinc-800 shrink-0"
                     >
                       <button
@@ -1655,13 +1653,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               </>
             )}
           </div>
-          <AnimatePresence>
-            {!isMultiVendor && showNotifyVendor === firstVendor && (
-              <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
-                <div className="flex flex-wrap gap-1.5 px-2 py-1.5">{renderNotifyActions(firstVendor)}</div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <Collapse open={!isMultiVendor && showNotifyVendor === firstVendor}>
+            <div className="flex flex-wrap gap-1.5 px-2 py-1.5">{renderNotifyActions(firstVendor)}</div>
+          </Collapse>
           {isPending && !goesLater && (
             <button
               onClick={() => { setExpanded(true); markAllVendorsDone(allVendorNames); handleComplete(); triggerCelebrate(); setTimeout(() => setExpanded(false), 900) }}
@@ -1700,14 +1694,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     </div>
 
     {/* Admin note — edit or display */}
-    <AnimatePresence>
-      {(editingNote || order.admin_note) && (
-        <motion.div
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: 'auto' }}
-          exit={{ opacity: 0, height: 0 }}
-          className="overflow-hidden mt-1.5 relative z-10"
-        >
+    <Collapse open={editingNote || !!order.admin_note} className="relative z-10">
+      <SmoothSwap id={editingNote ? 'edit' : 'show'}>
+        <div className="pt-1.5">
           {editingNote ? (
             <div className="bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-900 rounded-xl p-2.5 flex gap-2">
               <AlertCircle size={13} className="text-red-400 mt-0.5 shrink-0" />
@@ -1729,9 +1718,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               <span className="text-xs text-red-800 dark:text-red-300">{order.admin_note}</span>
             </button>
           ) : null}
-        </motion.div>
-      )}
-    </AnimatePresence>
+        </div>
+      </SmoothSwap>
+    </Collapse>
+    </SmoothSwap>
 
     {createPortal(
       <TingstadReviewDialog review={tingstadReview?.review ?? null} onAnswer={ok => tingstadReview?.answer(ok)} />,

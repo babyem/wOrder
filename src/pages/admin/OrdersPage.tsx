@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban, AlertTriangle } from 'lucide-react'
+import { ChevronDown, Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban, AlertTriangle } from 'lucide-react'
 import { useOrders, useMergeOrders, useMergeVendorCards, useDeletedOrders, useRestoreOrder } from '../../hooks/useOrders'
 import { useLocations, useReorderLocations } from '../../hooks/useLocations'
 import { useAdminEmployees } from '../../hooks/useAdminData'
@@ -16,6 +16,7 @@ import { getQtySensitivity } from '../../lib/qtySensitivity'
 import { worstLevel, type QtyFlag } from '../../lib/qtyAnomaly'
 import Spinner from '../../components/ui/Spinner'
 import Modal from '../../components/ui/Modal'
+import Collapse from '../../components/ui/Collapse'
 import { supabase } from '../../lib/supabase'
 import { useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -83,7 +84,7 @@ function SortableColumn({
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 }}
       id={`order-col-${loc.id}`}
-      className="w-[calc(100vw-2rem)] snap-start md:w-64 flex-none flex flex-col gap-2 max-md:h-full max-md:overflow-y-auto max-md:overscroll-y-contain no-scrollbar"
+      className="w-[calc(100vw-2rem)] snap-start md:w-64 flex-none flex flex-col gap-2 animate-fade-in motion-reduce:animate-none max-md:h-full max-md:overflow-y-auto max-md:overscroll-y-contain no-scrollbar"
     >
       <div className="sticky top-0 z-30 bg-slate-50 dark:bg-zinc-800 flex items-center justify-between px-1 py-1 -my-1 mb-0">
         <div className="flex items-center gap-1.5">
@@ -588,6 +589,7 @@ export default function OrdersPage() {
           </div>
         )}
         {col.history.length > 0 && (
+          <div>
           <button
             onClick={() => setOpenHistory(prev => {
               const next = new Set(prev)
@@ -596,12 +598,18 @@ export default function OrdersPage() {
               return next
             })}
             aria-expanded={historyOpen}
-            className="h-9 [@media(hover:none)]:h-11 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3 text-left text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-white dark:hover:bg-zinc-900 transition-colors"
+            className="w-full h-9 [@media(hover:none)]:h-11 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3 flex items-center gap-1.5 text-left text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-white dark:hover:bg-zinc-900 transition-colors"
           >
-            {historyOpen ? '▾' : '▸'} Tidigare ({daysBack} dagar) · {col.history.length} {col.history.length === 1 ? 'order' : 'ordrar'}
+            <ChevronDown size={13} className={`shrink-0 transition-transform duration-300 ease-smooth ${historyOpen ? '' : '-rotate-90'}`} aria-hidden />
+            <span className="truncate">Tidigare ({daysBack} dagar) · {col.history.length} {col.history.length === 1 ? 'order' : 'ordrar'}</span>
           </button>
+          <Collapse open={historyOpen}>
+            <div className="flex flex-col gap-2 pt-2">
+              <AnimatePresence mode="popLayout" initial={false}>{col.history.map(card)}</AnimatePresence>
+            </div>
+          </Collapse>
+          </div>
         )}
-        {historyOpen && <AnimatePresence mode="popLayout">{col.history.map(card)}</AnimatePresence>}
       </>
     )
   }

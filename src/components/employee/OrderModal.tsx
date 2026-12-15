@@ -4,6 +4,7 @@ import { Minus, Plus, Trash2, Send, CheckCircle, AlertTriangle } from 'lucide-re
 import toast from 'react-hot-toast'
 import Modal from '../ui/Modal'
 import Spinner from '../ui/Spinner'
+import Collapse from '../ui/Collapse'
 import { useCartStore } from '../../store/cartStore'
 import { useSubmitOrder } from '../../hooks/useOrders'
 import { useProducts } from '../../hooks/useProducts'
@@ -200,8 +201,8 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
           />
         </div>
 
-        {showWarnings && warnings.length > 0 && (
-          <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 p-3 space-y-2">
+        <Collapse open={showWarnings && warnings.length > 0} className="!mt-0">
+          <div className="mt-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 p-3 space-y-2">
             <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300 text-xs font-semibold">
               <AlertTriangle size={13} /> Kolla en extra gång
             </div>
@@ -236,7 +237,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
               })}
             </div>
           </div>
-        )}
+        </Collapse>
 
         <button
           onClick={handleSubmit}

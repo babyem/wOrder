@@ -146,12 +146,12 @@ function FieldDropdown({ label, open, onToggle, onClose, children }: {
         }`}
       >
         {label}
-        <ChevronDown size={9} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={9} className={`transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={onClose} />
-          <div style={dropStyle} className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl shadow-lg p-2 flex flex-wrap gap-1.5 min-w-[160px] max-w-[260px]">
+          <div style={dropStyle} className="animate-pop-in motion-reduce:animate-none bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl shadow-lg p-2 flex flex-wrap gap-1.5 min-w-[160px] max-w-[260px]">
             {children}
           </div>
         </>

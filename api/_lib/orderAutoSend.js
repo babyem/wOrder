@@ -27,12 +27,17 @@
 // något skickas. Finns raden redan är ordern inte med. Går något fel mitt i blir raden kvar som
 // "sending": hellre ett missat utskick (syns på tavlan) än en dubbelbeställning. En order som
 // fick en rad en tidigare dag är inte heller med, även om leverantörens utskickstid flyttats.
+//
+// Extra utskick (runExtraSend): ordrar som kommer efter leverantörens utskick skickas för sig,
+// samma dag, med samma lås och samma kod. Reglerna ligger i planExtraSends. Utöver de vanliga
+// spärrarna skickas inget som loggen säger redan är skickat, och en order med varor som butiken
+// redan fått skickade i dag hålls kvar.
 
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
 import { pushTo } from "./orderFlowServer.js";
 import {
-  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, findDuplicates, flagOrders, groupAutoSends, planAutoSend,
-  HISTORY_SIZE,
+  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, planAutoSend,
+  planExtraSends, stockholmInstant, HISTORY_SIZE,
 } from "./orderFlow.gen.js";
 
 /** Macen räknas som på om hjälparen har hämtat från kön inom så här många sekunder (den hämtar var 10:e) */
@@ -121,8 +126,29 @@ export async function macHelperOnline(now = Date.now()) {
 
 const num = v => Number(v);
 
+/**
+ * Det extra utskicket behöver också veta vad som redan har gått i dag: varor som skickats till
+ * butiken (repeats) och ordrar som loggen säger är skickade (sent). Går det inte att läsa avbryts
+ * utskicket, hellre det än en dubbelbeställning.
+ */
+async function loadSentToday(ctx, orders) {
+  if (!orders.length) return { repeats: new Set(), sent: new Set() };
+  const dayStart = encodeURIComponent(stockholmInstant(ctx.day, "00:00").toISOString());
+  const [todays, log] = await Promise.all([
+    sbSelect("orders",
+      "select=id,location_id,status,created_at,deleted_at,done_vendors,no_order_vendor," +
+      "items:order_items(product_id,quantity,vendor_override,unit_override,notify_excluded,product:products(name,unit,vendor))" +
+      `&deleted_at=is.null&created_at=gte.${dayStart}`),
+    sbSelect("order_send_log", `select=vendor_name,order_ids&status=eq.sent&order_ids=ov.{${orders.map(o => o.id).join(",")}}`),
+  ]);
+  return {
+    repeats: new Set(findRepeats(todays).keys()),
+    sent: new Set(log.flatMap(e => e.order_ids.map(id => `${id}|${e.vendor_name}`))),
+  };
+}
+
 /** Allt utskicket behöver utöver dagens läge: hela ordrarna, leverantörerna, historiken. */
-async function loadSendData(ctx) {
+async function loadSendData(ctx, { extra = false } = {}) {
   const tenDaysAgo = new Date(ctx.now.getTime() - 10 * 86_400_000).toISOString();
   // Fönstret börjar vid gårdagens utskick, och det kan ha varit olika för olika leverantörer
   const vendors = await sbSelect("vendors", "select=*");
@@ -149,16 +175,26 @@ async function loadSendData(ctx) {
     : [];
   const qtyFlagged = new Set(flagOrders(orders, history, "normal").map(f => `${f.orderId}|${f.vendor}`));
   const duplicates = findDuplicates(orders, new Set(dismissed.map(d => d.group_key)));
-  // Var ordern med i ett utskick en tidigare dag (även kvarhållen eller oklar) skickas den inte nu
+  // Var ordern med i ett utskick en tidigare dag (även kvarhållen eller oklar) skickas den inte nu.
+  // Det extra utskicket kommer efter dagens, så där räknas även dagens rader.
   const earlier = orders.length
-    ? await sbSelect("order_auto_sends", `select=order_id,vendor&day=lt.${ctx.day}&order_id=in.(${orders.map(o => o.id).join(",")})`)
+    ? await sbSelect("order_auto_sends", `select=order_id,vendor&day=${extra ? "lte" : "lt"}.${ctx.day}&order_id=in.(${orders.map(o => o.id).join(",")})`)
     : [];
   const handled = new Set(earlier.map(r => `${r.order_id}|${r.vendor}`));
   // Går det inte att läsa vilka som provats för hand (null) beställs inget från Chefs Culinar nu
   const tried = ctx.settings.chefsAuto
     ? await chefsTried(`sent_at=gte.${encodeURIComponent(earliest.toISOString())}`).catch(() => null)
     : null;
-  return { since, earliest, handled, orders, vendors, lastSends, duplicates, qtyFlagged, tried };
+  const sentToday = extra ? await loadSentToday(ctx, orders) : {};
+  return { since, earliest, handled, orders, vendors, lastSends, duplicates, qtyFlagged, tried, ...sentToday };
+}
+
+const planFlags = (ctx, data) => ({ macSms: !!ctx.settings.macSms, chefs: !!ctx.settings.chefsAuto && !!data.tried });
+
+/** Det extra utskickets plan, även för det som inte är inne än (notisen om en ny order visar den). */
+export async function extraPlan(ctx) {
+  const data = await loadSendData(ctx, { extra: true });
+  return { data, plan: planExtraSends({ ...data, ...planFlags(ctx, data) }, ctx) };
 }
 
 /** Ordern kan ha skickats för hand medan klockan räknade. Då rör vi den inte. */
@@ -184,11 +220,24 @@ async function waitForMac(jobIds, waitMs) {
  * `include` = vilka leverantörer utskicket gäller (egna utskickstider); utelämnad = alla.
  * Returnerar ett resultat per meddelande (och per kvarhållen order) och räknarna till sammanfattningen.
  */
-export async function runAutoSend(ctx, { preview = false, missing = 0, include, macWaitMs = MAC_WAIT_MS } = {}) {
-  const dryRun = !!ctx.settings.dryRun;
+export async function runAutoSend(ctx, { include, ...opts } = {}) {
   const data = await loadSendData(ctx);
+  return sendPlan(ctx, data, planAutoSend({ ...data, include, ...planFlags(ctx, data) }), opts);
+}
+
+/**
+ * Det extra utskicket: ordrar som kommit efter leverantörens utskick i dag och väntat klart.
+ * `ctx` = { day, now, settings, runs } (loadFlowState), inget annat av dagens läge behövs.
+ */
+export async function runExtraSend(ctx, opts = {}) {
+  const { data, plan } = await extraPlan(ctx);
+  return sendPlan(ctx, data, plan.filter(d => d.at <= ctx.now), opts);
+}
+
+/** Skickar planen: en rad per order × leverantör som lås, sedan ett meddelande per leverantör. */
+async function sendPlan(ctx, data, plan, { preview = false, missing = 0, macWaitMs = MAC_WAIT_MS } = {}) {
+  const dryRun = !!ctx.settings.dryRun;
   const started = Date.now();
-  const plan = planAutoSend({ ...data, include, macSms: !!ctx.settings.macSms, chefs: !!ctx.settings.chefsAuto && !!data.tried });
   const orderById = new Map(data.orders.map(o => [o.id, o]));
   const vendorByName = new Map(data.vendors.map(v => [v.name, v]));
   // Butikerna i texten i samma ordning som kolumnerna på tavlan (bokstavsordning)
@@ -403,6 +452,16 @@ export async function notifyAdmins(counts, dryRun, vendors = []) {
   // Egen tagg per leverantör: kvällens notis ska inte ersätta en tidigare
   const tag = vendors.length ? `auto-send-${vendors.join("-")}` : "auto-send";
   return pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag }, "push_subscriptions");
+}
+
+/** Notisen efter ett extra utskick. Inget att berätta (t.ex. bara Tingstad för hand): ingen notis. */
+export async function notifyExtra(results) {
+  const summary = extraSendSummary(results);
+  if (!summary) return { sent: 0, skipped: true };
+  const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
+  if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
+  // Egen tagg per klockslag, så att nästa extra utskick inte ersätter en notis du inte läst
+  return pushTo(subs, { kind: "summary", ...summary, url: "/admin/orders", tag: `auto-send-extra-${Date.now()}` }, "push_subscriptions");
 }
 
 /**

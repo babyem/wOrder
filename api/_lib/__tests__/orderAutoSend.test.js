@@ -47,7 +47,7 @@ const LAST = [
  * Låtsad Supabase med en riktig unik nyckel på order_auto_sends (day, order_id, vendor), så att
  * två körningar i rad beter sig som mot databasen.
  */
-function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [], vendors = VENDORS, earlier = [], settingsRow = null, chefs = null, tried = () => [] } = {}) {
+function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [], vendors = VENDORS, earlier = [], settingsRow = null, chefs = null, tried = () => [], sentLog = [] } = {}) {
   const runs = new Map();
   const autoRows = new Map();
   const macJobs = new Map(jobs.map(j => [j.id, { ...j }]));
@@ -73,12 +73,12 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
     if (u === "https://n8n.test/chefs") return chefs(body);
     const path = u.slice(`${SB}/rest/v1/`.length);
     if (path.startsWith("orders?select=status")) return json([{ status: "pending", deleted_at: null, done_vendors: doneVendors }]);
-    if (path.startsWith("orders?")) return json(orders);
+    if (path.startsWith("orders?")) return json(path.includes("status=eq.pending") ? orders.filter(o => o.status === "pending") : orders);
     if (path.startsWith("vendors?")) return json(path.includes("&or=") ? vendors.filter(v => v.send_weekday || v.send_weekend) : vendors);
     if (path.startsWith("order_automation_settings")) return json(settingsRow ? [settingsRow] : []);
     if (path.startsWith("order_flow_runs?on_conflict")) {
       const fresh = body.filter(r => !runs.has(r.step));
-      for (const r of fresh) runs.set(r.step, { ...r });
+      for (const r of fresh) runs.set(r.step, { ...r, started_at: new Date().toISOString() });
       return json(fresh, 201);
     }
     if (path.startsWith("order_flow_runs?select")) return json([...runs.values()]);
@@ -88,7 +88,9 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
       return json([runs.get(step)]);
     }
     if (path.startsWith("order_send_log?select=order_ids")) return json(tried(path));
-    if (path.startsWith("order_auto_sends?select=order_id")) return json(earlier);
+    if (path.startsWith("order_send_log?select=vendor_name")) return json(sentLog);
+    // day=lt. = bara tidigare dagar, annars även dagens rader
+    if (path.startsWith("order_auto_sends?select=order_id")) return json(path.includes("day=lt.") ? earlier : [...earlier, ...autoRows.values()]);
     if (path === "rpc/vendor_last_sends") return json(LAST);
     if (path === "rpc/order_item_history") return json([]);
     if (path.startsWith("order_duplicate_dismissals")) return json([]);
@@ -314,6 +316,114 @@ describe("egen utskickstid per leverantör", () => {
     const zero = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, smsWaiting: 0, macOff: [], unclear: [] };
     expect(await notifyAdmins(zero, false, ["Gården Malmö"])).toMatchObject({ skipped: true });
     expect(db.calls).toHaveLength(0);
+  });
+});
+
+describe("extra utskick: en order som kommer efter utskicket", () => {
+  const KHO_ID = "22222222-2222-4222-8222-222222222222";
+  const EARLY = [VENDORS[0], { ...VENDORS[1], id: KHO_ID, send_weekday: "13:30", send_weekend: null }];
+  const SETTINGS = {
+    weekday_remind: "10:00", weekday_check: "13:00", weekday_send: "20:30",
+    weekend_remind: "10:00", weekend_check: "11:30", weekend_send: "13:00",
+    board_overview: true, reminders_enabled: false, auto_send: true, dry_run: false, mac_sms: true,
+  };
+  // Svensk tid = UTC + 1. Khos utskick går 13:30 med den första ordern.
+  const FIRST = { ...ORDER, id: "o-1", created_at: "2026-12-14T09:54:00Z", items: [item(product("Ris", "Kho"), 1)] };
+  const LATE = { ...ORDER, id: "o-9", created_at: "2026-12-14T12:52:00Z", items: [item(product("Nudlar", "Kho"), 3)] };
+  const ON = { vendors: EARLY, settingsRow: SETTINGS, macAnswers: { status: "sent", service: "iMessage" } };
+  const tick = async (clock, query = {}) => {
+    vi.useFakeTimers({ now: new Date(clock), toFake: ["Date"] });
+    const res = { code: 0, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    try { await flowTick({ query, method: "POST", headers: { authorization: "Bearer cron-test" } }, res); }
+    finally { vi.useRealTimers(); }
+    return res;
+  };
+  /** Kör dagens utskick 13:30 och lägger sedan den sena ordern */
+  const afterMain = async (late = [LATE], over = {}) => {
+    const orders = [{ ...FIRST }];
+    const db = fakeDb({ ...ON, orders, macLastSeen: "2026-12-14T12:29:55Z", ...over });
+    const main = await tick("2026-12-14T12:30:00Z");
+    expect(main.body.send.counts.sent).toBe(1);
+    orders[0].done_vendors = ["Kho"];
+    orders[0].status = "done";
+    orders.push(...late);
+    return db;
+  };
+  const texts = db => [...db.macJobs.values()].map(j => j.body);
+
+  it("väntar 10 minuter, skickas för sig och aldrig en gång till", async () => {
+    const db = await afterMain([LATE], { macLastSeen: "2099-01-01T00:00:00Z" });
+    expect((await tick("2026-12-14T12:55:00Z")).body).toMatchObject({ idle: true, extra: null });
+    expect((await tick("2026-12-14T13:00:00Z")).body.idle).toBe(true);
+    expect(db.macJobs.size).toBe(1);
+
+    const sent = await tick("2026-12-14T13:05:00Z");
+    expect(sent.code).toBe(200);
+    expect(sent.body.extra.counts).toMatchObject({ sent: 1, failed: 0, manual: 0 });
+    expect(db.macJobs.size).toBe(2);
+    expect(texts(db)[1]).toContain("Nudlar: 3 st");
+    expect(texts(db)[1]).not.toContain("Ris");
+    expect([...db.autoRows.values()].at(-1)).toMatchObject({ order_id: "o-9", vendor: "Kho", status: "queued", channel: "sms" });
+
+    expect((await tick("2026-12-14T13:10:00Z")).body.idle).toBe(true);
+    expect(db.macJobs.size).toBe(2);
+  });
+
+  it("två samtidiga anrop: bara ett SMS", async () => {
+    const db = await afterMain([LATE], { macLastSeen: "2099-01-01T00:00:00Z" });
+    vi.useFakeTimers({ now: new Date("2026-12-14T13:05:00Z"), toFake: ["Date"] });
+    const res = () => ({ status() { return this; }, json() { return this; } });
+    const req = { query: {}, method: "POST", headers: { authorization: "Bearer cron-test" } };
+    try { await Promise.all([flowTick(req, res()), flowTick(req, res())]); } finally { vi.useRealTimers(); }
+    expect(db.macJobs.size).toBe(2);
+  });
+
+  it("samma vara igen: skickas inte, hålls kvar och frågas om en gång", async () => {
+    const db = await afterMain([{ ...LATE, items: [item(product("Ris", "Kho"), 1)] }], { macLastSeen: "2099-01-01T00:00:00Z" });
+    const r = await tick("2026-12-14T13:05:00Z");
+    expect(db.macJobs.size).toBe(1);
+    expect(r.body.extra.results).toEqual([{ orderId: "o-9", location: "Lets Grab", vendor: "Kho", status: "held", reason: "repeat" }]);
+    expect([...db.autoRows.values()].at(-1)).toMatchObject({ order_id: "o-9", status: "held", reason: "repeat" });
+    expect((await tick("2026-12-14T13:10:00Z")).body.idle).toBe(true);
+  });
+
+  it("redan skickad enligt loggen (öppnad igen): rörs inte", async () => {
+    const db = await afterMain([LATE], { macLastSeen: "2099-01-01T00:00:00Z", sentLog: [{ vendor_name: "Kho", order_ids: ["o-9"] }] });
+    const r = await tick("2026-12-14T13:05:00Z");
+    expect(r.body.extra.results).toEqual([]);
+    expect(db.macJobs.size).toBe(1);
+  });
+
+  it("går loggen inte att läsa skickas inget, och nästa anrop försöker igen", async () => {
+    const db = await afterMain([LATE], { macLastSeen: "2099-01-01T00:00:00Z" });
+    const inner = globalThis.fetch;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn((url, opts) => (String(url).includes("order_send_log?select=vendor_name")
+      ? Promise.resolve(new Response(JSON.stringify({ message: "nere" }), { status: 500 }))
+      : inner(url, opts))));
+    const r = await tick("2026-12-14T13:05:00Z");
+    expect(r.code).toBe(200);
+    expect(r.body.extra.error).toContain("nere");
+    expect(db.macJobs.size).toBe(1);
+    vi.stubGlobal("fetch", inner);
+    await tick("2026-12-14T13:10:00Z");
+    expect(db.macJobs.size).toBe(2);
+    error.mockRestore();
+  });
+
+  it("torrkörning och ?dry=1: inget skickas", async () => {
+    const db = await afterMain([LATE], { macLastSeen: "2099-01-01T00:00:00Z" });
+    const before = db.calls.length;
+    const r = await tick("2026-12-14T13:05:00Z", { dry: "1" });
+    expect(r.body.extra.results[0]).toMatchObject({ vendor: "Kho", status: "would_send" });
+    expect(db.calls.slice(before).filter(c => c.method !== "GET" && !c.url.includes("/rpc/"))).toEqual([]);
+    expect(db.macJobs.size).toBe(1);
+  });
+
+  it("före dagens första utskick ställs inga extra frågor", async () => {
+    const db = fakeDb({ ...ON, orders: [LATE] });
+    expect((await tick("2026-12-14T12:25:00Z")).body.idle).toBe(true);
+    expect(db.calls.some(c => c.url.includes("/orders?"))).toBe(false);
   });
 });
 

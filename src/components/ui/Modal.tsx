@@ -32,13 +32,13 @@ export default function Modal({ open, onClose, title, children, maxWidth = 'max-
             onClick={onClose}
           />
           <motion.div
-            className={`relative w-full ${maxWidth} bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl overflow-hidden`}
+            className={`relative w-full ${maxWidth} max-h-full flex flex-col bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl overflow-hidden`}
             initial={{ opacity: 0, y: 40, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 40, scale: 0.96 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-zinc-800">
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-zinc-800">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-zinc-100">{title}</h2>
               <button
                 onClick={onClose}
@@ -48,7 +48,8 @@ export default function Modal({ open, onClose, title, children, maxWidth = 'max-
                 <X size={18} />
               </button>
             </div>
-            <div className="p-6">{children}</div>
+            {/* Högre än skärmen: innehållet scrollar, rubriken och krysset ligger kvar */}
+            <div className="p-6 min-h-0 overflow-y-auto overscroll-contain">{children}</div>
           </motion.div>
         </div>
       )}

@@ -1,4 +1,6 @@
-import { AUTO_HOLD_TEXT, stockholmClock, stockholmDay, type AutoHoldReason, type AutoSendDecision, type SendChannel } from './orderFlow'
+import {
+  AUTO_HOLD_TEXT, stockholmClock, stockholmDay, type AutoHoldReason, type AutoSendDecision, type ExtraSend, type SendChannel,
+} from './orderFlow'
 
 /** order_auto_sends-raden som tavlan läser (hooks/useOrderFlow.ts har hela typen) */
 interface AutoSendRowLike {
@@ -10,6 +12,8 @@ interface AutoSendRowLike {
   reason: string | null
   contact_value: string | null
   error: string | null
+  /** När raden skrevs, alltså när det skickades. Ett extra utskick går senare än leverantörens tid. */
+  created_at?: string
 }
 
 /**
@@ -34,12 +38,14 @@ const holdText = (reason: string) => AUTO_HOLD_TEXT[reason as AutoHoldReason] ??
 
 /**
  * Planen för det som återstår i dag (`plan`), det som missade dagens utskick (`late`) och dagens
- * rader (`rows`), per order. `timeOf` = leverantörens utskickstid i dag.
+ * rader (`rows`), per order. `timeOf` = leverantörens utskickstid i dag. `extra` = ordrar som kom
+ * efter utskicket och går för sig, på sin egen tid.
  */
-export function cardAutoSendMap({ timeOf, dryRun, plan, late = [], rows, log = [], today = '' }: {
+export function cardAutoSendMap({ timeOf, dryRun, plan, extra = [], late = [], rows, log = [], today = '' }: {
   timeOf: (vendor: string) => string
   dryRun: boolean
   plan: AutoSendDecision[]
+  extra?: ExtraSend[]
   late?: { orderId: string; vendor: string; next: string | null }[]
   rows: AutoSendRowLike[]
   /** Utskicksloggen (order_send_log) och dagens datum */
@@ -60,13 +66,14 @@ export function cardAutoSendMap({ timeOf, dryRun, plan, late = [], rows, log = [
       if (r.reason && r.reason !== 'done') get(r.order_id).held.push({ vendor: r.vendor, reason: holdText(r.reason) })
     } else {
       get(r.order_id).results.push({
-        vendor: r.vendor, channel: r.channel ?? 'email', status: r.status, error: r.error, to: r.contact_value, time: timeOf(r.vendor),
+        vendor: r.vendor, channel: r.channel ?? 'email', status: r.status, error: r.error, to: r.contact_value,
+        time: r.created_at ? stockholmClock(r.created_at) : timeOf(r.vendor),
       })
     }
   }
-  for (const d of plan) {
+  for (const d of [...plan.map(d => ({ ...d, time: timeOf(d.vendor) })), ...extra.map(d => ({ ...d, time: stockholmClock(d.at) }))]) {
     if (seen.has(`${d.orderId}|${d.vendor}`)) continue
-    if (d.action === 'send') get(d.orderId).planned.push({ vendor: d.vendor, channel: d.channel ?? 'email', time: timeOf(d.vendor) })
+    if (d.action === 'send') get(d.orderId).planned.push({ vendor: d.vendor, channel: d.channel ?? 'email', time: d.time })
     else get(d.orderId).held.push({ vendor: d.vendor, reason: holdText(d.reason ?? '') })
   }
   for (const l of late) {
@@ -103,8 +110,8 @@ export interface VendorSendStatus {
 
 const PLAN_TEXT: Record<SendChannel, string> = { email: 'mail', sms: 'SMS', chefs: 'beställs' }
 const WHAT: Record<SendChannel, string> = { email: 'Mailet', sms: 'SMS:et', chefs: 'Beställningen' }
-/** Skäl som etiketten "för hand" redan säger */
-const PLAIN_REASONS = new Set([AUTO_HOLD_TEXT.special, AUTO_HOLD_TEXT.sms])
+/** Skäl som etiketten "för hand" redan säger, eller kortets rad "Redan skickat samma dag" */
+const PLAIN_REASONS = new Set([AUTO_HOLD_TEXT.special, AUTO_HOLD_TEXT.sms, AUTO_HOLD_TEXT.repeat])
 
 /** Vad som händer med en leverantör på ordern. Null = inget att säga om utskicket. */
 export function vendorSendStatus(info: CardAutoSend, vendor: string): VendorSendStatus | null {

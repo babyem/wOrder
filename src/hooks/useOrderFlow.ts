@@ -394,15 +394,18 @@ export function useReminderLog({ sinceHours, limit = 200, enabled = true }: { si
   })
 }
 
-/** Dagens körda steg (order_flow_runs): remind, check, send och 'send:<id>' för leverantörer med egen tid. */
+/**
+ * Dagens körda steg (order_flow_runs) och när de kördes: remind, check, send och 'send:<id>' för
+ * leverantörer med egen tid.
+ */
 export function useFlowRunsToday() {
   const today = stockholmDay(new Date())
   return useQuery({
     queryKey: ['order-flow-runs', today],
-    queryFn: async (): Promise<Set<string>> => {
-      const { data, error } = await supabase.from('order_flow_runs').select('step, status').eq('day', today)
-      if (error) return new Set()
-      return new Set((data ?? []).filter(r => r.status === 'done').map(r => r.step as string))
+    queryFn: async (): Promise<Map<string, string>> => {
+      const { data, error } = await supabase.from('order_flow_runs').select('step, status, started_at').eq('day', today)
+      if (error) return new Map()
+      return new Map((data ?? []).filter(r => r.status === 'done').map(r => [r.step as string, r.started_at as string]))
     },
     refetchInterval: 60_000,
   })

@@ -400,6 +400,79 @@ function flagOrders(orders, rows, sensitivity = "normal") {
   return flags;
 }
 
+// src/lib/repeatOrder.ts
+function linesTo(order, vendor) {
+  const lines = /* @__PURE__ */ new Map();
+  for (const item of order.items) {
+    if (item.notify_excluded || effectiveVendor(item) !== vendor) continue;
+    const line = lines.get(item.product_id);
+    if (line) line.quantity += item.quantity;
+    else lines.set(item.product_id, {
+      productId: item.product_id,
+      name: item.product?.name ?? "?",
+      unit: item.unit_override || item.product?.unit || "",
+      quantity: item.quantity
+    });
+  }
+  return [...lines.values()];
+}
+function earlierOrders(orders, { locationId, vendor, before, excludeId }) {
+  const limit = new Date(before).getTime();
+  const day = stockholmDay(before);
+  return orders.filter((o) => o.id !== excludeId && o.location_id === locationId && !o.deleted_at && !o.no_order_vendor && o.status !== "stopped").filter((o) => new Date(o.created_at).getTime() <= limit && stockholmDay(o.created_at) === day).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((o) => ({
+    orderId: o.id,
+    at: stockholmClock(o.created_at),
+    sent: o.status === "done" || (o.done_vendors ?? []).includes(vendor),
+    lines: linesTo(o, vendor)
+  })).filter((o) => o.lines.length > 0);
+}
+var linesText = (lines) => lines.map((l) => `${l.name} ${l.quantity}`).join(", ");
+function repeatedLines(lines, earlier) {
+  const now = new Set(lines.map((l) => l.productId));
+  const out = /* @__PURE__ */ new Map();
+  for (const l of earlier.flatMap((e) => e.lines)) {
+    if (!now.has(l.productId)) continue;
+    const seen = out.get(l.productId);
+    if (seen) seen.quantity += l.quantity;
+    else out.set(l.productId, { ...l });
+  }
+  return [...out.values()];
+}
+var repeatKey = (orderId, vendor) => `${orderId}|${vendor}`;
+function findRepeats(orders) {
+  const out = /* @__PURE__ */ new Map();
+  for (const order of orders) {
+    if (order.status !== "pending" || order.deleted_at || order.no_order_vendor) continue;
+    const done = new Set(order.done_vendors ?? []);
+    const vendors = new Set(order.items.map(effectiveVendor).filter((v) => !!v && !done.has(v)));
+    for (const vendor of vendors) {
+      const lines = linesTo(order, vendor);
+      const sent = earlierOrders(orders, { locationId: order.location_id, vendor, before: order.created_at, excludeId: order.id }).filter((e) => e.sent && repeatedLines(lines, [e]).length > 0);
+      if (!sent.length) continue;
+      out.set(repeatKey(order.id, vendor), { at: sent.map((e) => e.at).join(" och "), lines: repeatedLines(lines, sent) });
+    }
+  }
+  return out;
+}
+function extraOrderNotes(order, others, plan) {
+  const vendors = [...new Set(order.items.map(effectiveVendor).filter((v) => !!v))];
+  return vendors.flatMap((vendor) => {
+    const lines = linesTo(order, vendor);
+    if (!lines.length) return [];
+    const sent = earlierOrders(others, { locationId: order.location_id, vendor, before: order.created_at, excludeId: order.id }).filter((e) => e.sent);
+    const repeated = repeatedLines(lines, sent);
+    const next = plan.find((d) => d.vendor === vendor);
+    const text = [
+      ...sent.length ? [`Beställde även ${sent.map((e) => e.at).join(" och ")}, redan skickat`] : [],
+      ...repeated.length ? [`Samma varor då: ${linesText(repeated)}`] : [],
+      ...next?.action === "send" ? [`Skickas automatiskt ca ${stockholmClock(next.at)}`] : [],
+      // "Samma varor" står redan på raden ovanför
+      ...next?.action === "hold" && holdsUnexpectedly(next.reason) ? [`Skickas inte av sig själv${next.reason === "repeat" ? "" : ` (${AUTO_HOLD_TEXT[next.reason]})`}, kolla på tavlan`] : []
+    ];
+    return text.length ? [{ vendor, extra: sent.length > 0, text }] : [];
+  });
+}
+
 // src/lib/orderFlow.ts
 var TZ = "Europe/Stockholm";
 var dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -1047,6 +1120,7 @@ var inSendRun = (steps, vendor, day) => steps.includes(sendStepKey(vendor, day))
 var AUTO_HOLD_TEXT = {
   duplicate: "dubblett",
   qty: "ovanligt antal",
+  repeat: "samma varor redan skickade i dag",
   sms: "skickas via SMS",
   no_email: "ingen e-post",
   choose: "ingen tidigare e-post",
@@ -1139,21 +1213,81 @@ function planAutoSend({
   }
   return out;
 }
+var EXTRA_WAIT_MINUTES = 10;
+var TICK_MS = 5 * 6e4;
+var JUST_BEFORE_MS = 6e4;
+function planExtraSends(input, { settings, now, runs }) {
+  if (!settings.autoSend) return [];
+  const today = stockholmDay(now);
+  const byName = new Map(input.vendors.map((v) => [v.name, v]));
+  const ranAt = (vendor) => {
+    const v = byName.get(vendor);
+    return new Date(runs.get(sendStepKey(v, today)) ?? stockholmInstant(today, sendTimeFor(settings, v, today)));
+  };
+  const created = new Map(input.orders.map((o) => [o.id, new Date(o.created_at).getTime()]));
+  const plan = planAutoSend({
+    ...input,
+    orders: input.orders.filter((o) => !o.is_merged),
+    handled: /* @__PURE__ */ new Set([...input.handled ?? [], ...input.sent]),
+    since: (v) => new Date(ranAt(v).getTime() - JUST_BEFORE_MS),
+    include: (v) => runs.has(sendStepKey(byName.get(v), today))
+  });
+  const newest = /* @__PURE__ */ new Map();
+  for (const d of plan) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)));
+  return plan.map((d) => ({
+    ...d,
+    ...d.action === "send" && input.repeats.has(`${d.orderId}|${d.vendor}`) && { action: "hold", reason: "repeat", channel: null, contact: null, contactLabel: null },
+    at: new Date(Math.ceil((newest.get(d.vendor) + EXTRA_WAIT_MINUTES * 6e4) / TICK_MS) * TICK_MS)
+  })).filter((d) => stockholmDay(d.at) === today && now.getTime() < d.at.getTime() + STEP_GRACE_MINUTES * 6e4);
+}
 function lateAutoSends(input, opts) {
   const today = stockholmDay(opts.now);
   const tomorrow = addDays(today, 1);
   const byName = new Map(input.vendors.map((v) => [v.name, v]));
   const phase = (v) => vendorSendPhase(opts.settings, byName.get(v), opts.now, opts.ran, opts.timesChangedAt);
   const created = new Map(input.orders.map((o) => [o.id, new Date(o.created_at)]));
+  const extra = new Set((opts.extra ?? []).map((d) => `${d.orderId}|${d.vendor}`));
   return planAutoSend({
     ...input,
     since: (v) => autoSendWindowStart(opts.settings, today, byName.get(v)),
     include: (v) => phase(v) === "ran" || phase(v) === "passed"
-  }).filter((d) => d.action === "send").map((d) => ({
+  }).filter((d) => d.action === "send" && !extra.has(`${d.orderId}|${d.vendor}`)).map((d) => ({
     orderId: d.orderId,
     vendor: d.vendor,
     next: created.get(d.orderId) >= autoSendWindowStart(opts.settings, tomorrow, byName.get(d.vendor)) ? sendTimeFor(opts.settings, byName.get(d.vendor), tomorrow) : null
   }));
+}
+var ALWAYS_BY_HAND = /* @__PURE__ */ new Set(["sms", "no_email", "choose", "special"]);
+var holdsUnexpectedly = (reason) => !!reason && reason in AUTO_HOLD_TEXT && !ALWAYS_BY_HAND.has(reason);
+function extraSendSummary(results) {
+  const text = (r) => {
+    switch (r.status) {
+      case "sent":
+        return "skickad";
+      case "queued":
+        return "SMS väntar på Macen";
+      case "dry":
+        return "skulle ha skickats";
+      case "failed":
+        return "gick inte iväg, skicka för hand";
+      case "unclear":
+        return "oklart om den gick fram, kolla där innan du skickar igen";
+      case "held":
+        return holdsUnexpectedly(r.reason) ? `väntar på dig, ${AUTO_HOLD_TEXT[r.reason]}` : null;
+      default:
+        return null;
+    }
+  };
+  const told = results.map((r) => ({ r, text: text(r) })).filter((x) => x.text);
+  if (!told.length) return null;
+  const is = (...status) => told.some((x) => status.includes(x.r.status));
+  return {
+    title: is("failed", "unclear") ? "Extra beställning: något gick fel" : is("held") ? "Extra beställning väntar på dig" : is("dry") ? "Torrkörning: extra beställning skickades inte" : is("queued") ? "Extra beställning på väg" : "Extra beställning skickad",
+    body: told.map(({ r, text: text2 }) => {
+      const where = r.locations?.join(", ") || r.location;
+      return `${r.vendor}${where ? ` (${where})` : ""}: ${text2}`;
+    }).join("\n")
+  };
 }
 function autoSendSummary(c, dryRun, vendors = []) {
   const macOff = c.macOff ?? [];
@@ -1178,6 +1312,7 @@ export {
   AUTO_HOLD_TEXT,
   DEFAULT_FLOW_SETTINGS,
   EXPECT_DEFAULTS,
+  EXTRA_WAIT_MINUTES,
   HISTORY_SIZE,
   MONDAY_FIRST,
   SMS_AFTER_MINUTES,
@@ -1200,13 +1335,17 @@ export {
   duplicateKey,
   effectiveVendor,
   expectedVendors,
+  extraOrderNotes,
+  extraSendSummary,
   findByName,
   findDuplicates,
+  findRepeats,
   flagOrders,
   flowSteps,
   formatCountdown,
   formatWeekdays,
   groupAutoSends,
+  holdsUnexpectedly,
   inSendRun,
   isWeekend,
   joinSwedish,
@@ -1223,6 +1362,7 @@ export {
   planAutoSend,
   planDuplicateMerge,
   planDuplicateRemove,
+  planExtraSends,
   planReminderNotices,
   readChefsResponse,
   reminderMessage,

@@ -16,6 +16,7 @@
 
 import webpush from 'web-push'
 import { flowTick, sendReminder } from './_lib/orderFlowRoutes.js'
+import { orderNotes } from './_lib/extraOrder.js'
 
 const SUPABASE_URL     = process.env.SUPABASE_URL
 const SUPABASE_KEY     = process.env.SUPABASE_ANON_KEY
@@ -25,6 +26,7 @@ const WEBHOOK_SECRET   = process.env.WEBHOOK_SECRET
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY
 const NTFY_TOPIC       = process.env.NTFY_TOPIC || 'new_order_notification'
+const ITEMS_RETRY_MS   = 500
 
 async function db(path) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -104,13 +106,21 @@ export default async function handler(req, res) {
   try {
     const orderId = record.id
 
-    const [orders, items] = await Promise.all([
-      db(`orders?id=eq.${orderId}&select=id,created_at,note,no_order_vendor,locations(name),employees(name)&limit=1`),
-      db(`order_items?order_id=eq.${orderId}&select=quantity,unit_override,product:products(name,unit,vendor)`),
+    const loadItems = () => db(`order_items?order_id=eq.${orderId}&select=quantity,unit_override,product:products(name,unit,vendor)`)
+    const [orders, firstItems] = await Promise.all([
+      db(`orders?id=eq.${orderId}&select=id,created_at,note,no_order_vendor,is_merged,locations(name),employees(name)&limit=1`),
+      loadItems(),
     ])
 
     const order = orders[0]
     if (!order) return res.status(200).end()
+
+    // Appen sparar raderna strax efter ordern, så webhooken kan hinna före dem
+    let items = firstItems
+    for (let i = 0; i < 4 && !items.length && !order.no_order_vendor; i++) {
+      await new Promise(r => setTimeout(r, ITEMS_RETRY_MS))
+      items = await loadItems()
+    }
 
     const locationName = order.locations?.name || 'Okänd location'
     const employeeName = order.employees?.name || 'Okänd'
@@ -146,11 +156,21 @@ export default async function handler(req, res) {
       byVendor[v].push(`  • ${item.product?.name} — ${item.quantity} ${item.unit_override || item.product?.unit || ''}`)
     }
 
+    // Extra beställning: butiken har redan fått en order skickad till leverantören i dag, eller
+    // så har dagens utskick gått och ordern går för sig. Går det inte att läsa skickas notisen
+    // som vanligt.
+    const notes = order.is_merged ? [] : await orderNotes(orderId).catch(err => {
+      console.error('[new-order] orderNotes', err.message)
+      return []
+    })
+    const isExtra = notes.some(n => n.extra)
+    const notesFor = v => (notes.find(n => n.vendor === v)?.text ?? []).map(t => `⚠️ ${t}`)
+
     // Bygg meddelande
-    let text = `🆕 <b>Ny order — ${locationName}</b>\n`
+    let text = isExtra ? `⚠️ <b>Extra beställning — ${locationName}</b>\n` : `🆕 <b>Ny order — ${locationName}</b>\n`
     text += `👤 ${employeeName} · kl ${time}\n\n`
     for (const [v, lines] of Object.entries(byVendor)) {
-      text += `<b>${v}:</b>\n${lines.join('\n')}\n\n`
+      text += `<b>${v}:</b>\n${[...notesFor(v), ...lines].join('\n')}\n\n`
     }
     text += 'Tryck för att notifiera leverantör:'
 
@@ -170,20 +190,19 @@ export default async function handler(req, res) {
       .map(([v, lines]) => {
         const items = lines
           .map(l => l.replace(/^\s+•\s+/, '').replace(/\s+—\s+/, ' ').trim())
-          .join('\n')
-        return `📦 ${v.toUpperCase()}\n${items}`
+        return `📦 ${v.toUpperCase()}\n${[...notesFor(v), ...items].join('\n')}`
       })
       .join('\n\n')
 
     // ntfy: markdown med fet leverantör, en rad per produkt
     const ntfyBody = Object.entries(byVendor)
-      .map(([v, lines]) => `**${v}**\n${lines.map(l => l.replace(/^\s+•\s+/, '').replace(/\s+—\s+/, ' ').trim()).join('\n')}`)
+      .map(([v, lines]) => `**${v}**\n${[...notesFor(v), ...lines.map(l => l.replace(/^\s+•\s+/, '').replace(/\s+—\s+/, ' ').trim())].join('\n')}`)
       .join('\n\n')
     const ntfyNote = order.note ? `\n\n📝 ${order.note}` : ''
 
     // Skicka Telegram + web push + ntfy parallellt — en misslyckad kanal stoppar inte de andra
     const pushPayload = {
-      title: `${locationName} - ${employeeName} kl ${time}`,
+      title: `${isExtra ? 'Extra beställning · ' : ''}${locationName} - ${employeeName} kl ${time}`,
       body: pushBody,
       orderId,
     }
@@ -191,7 +210,7 @@ export default async function handler(req, res) {
     await Promise.allSettled([
       sendTelegram(text, { inline_keyboard: keyboard }),
       sendWebPush(pushPayload),
-      sendNtfy('New Order 🛒', `${locationName} · ${employeeName}\n\n${ntfyBody}${ntfyNote}`, ['shopping']),
+      sendNtfy(isExtra ? 'Extra beställning ⚠️' : 'New Order 🛒', `${locationName} · ${employeeName}\n\n${ntfyBody}${ntfyNote}`, ['shopping']),
     ])
 
     return res.status(200).end()

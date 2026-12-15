@@ -956,7 +956,7 @@ function OrderFlowTab() {
     if (!autoSend && !dryRun) {
       const ok = await confirmDialog({
         title: 'Slå på automatiskt utskick?',
-        message: `Öppna ordrar utan flagga skickas till leverantörerna ${weekday.send} (helg ${weekend.send}), ett meddelande per leverantör.${ownNote}`,
+        message: `Öppna ordrar utan flagga skickas till leverantörerna ${weekday.send} (helg ${weekend.send}), ett meddelande per leverantör.${ownNote} Ordrar som kommer senare samma dag skickas för sig, 10 minuter efter att de lagts.`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -1117,6 +1117,10 @@ function OrderFlowTab() {
                 beställt från samma leverantör går det ett meddelande med en del per butik, som Express.
                 Dubbletter och ovanliga antal hålls kvar tills du har valt. När leverantören är skickad blir den klar på
                 kortet, och kortet blir klart när alla leverantörer är det. Efteråt får backoffice en notis.
+              </p>
+              <p>
+                En order som kommer efter utskicket skickas för sig samma dag, 10 minuter efter att den lagts. Har
+                butiken redan fått någon av varorna skickad i dag hålls den kvar tills du har valt.
               </p>
             </MoreText>
           </SwitchRow>

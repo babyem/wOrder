@@ -15,6 +15,9 @@
 //     leverantör (mail, eller SMS från Macen), eller i torrkörning sparas vad som skulle ha skickats
 //     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice. Leverantörer med egen
 //     utskickstid (vendors.send_weekday/send_weekend) skickas på sin tid, som ett eget steg.
+//   - Varje anrop när ett utskick är gjort i dag: ordrar som kommit efteråt och väntat 10 minuter
+//     skickas för sig (runExtraSend), med en egen notis. Körs inte i samma anrop som ett vanligt
+//     utskick: funktionen har 60 sekunder på sig, och nästa anrop kommer om fem minuter.
 //   - Varje anrop när SMS via Macen är på: notis om SMS som Macen skickat efter sammanfattningen,
 //     och SMS som Macen aldrig hämtade markeras som misslyckade (macSmsFollowUp).
 //   Varje steg körs högst en gång per dag (order_flow_runs). ?dry=1 räknar ut allt men skickar
@@ -25,9 +28,9 @@
 
 import { requireAuth } from "./apiAuth.js";
 import {
-  loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun,
+  loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
-import { runAutoSend, notifyAdmins, macSmsFollowUp } from "./orderAutoSend.js";
+import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, macSmsFollowUp } from "./orderAutoSend.js";
 import { inSendRun, planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
@@ -38,7 +41,7 @@ export async function flowTick(req, res) {
   if (Number.isNaN(now.getTime())) return res.status(400).json({ error: "Ogiltig tid i now" });
 
   try {
-    // Tre små frågor avgör om något ska göras. De flesta anrop (var 5:e minut) slutar här.
+    // Några små frågor avgör om något ska göras. De flesta anrop (var 5:e minut) slutar här.
     const state = await loadFlowState(now);
     const { due } = state;
     const result = {
@@ -50,6 +53,7 @@ export async function flowTick(req, res) {
       notices: [],
       sms: [],
       send: null,
+      extra: null,
       macSms: null,
       idle: false,
     };
@@ -60,7 +64,19 @@ export async function flowTick(req, res) {
     }
 
     if (!dry) for (const step of due.skip) await claimRun(state.day, step, "skipped");
-    if (!due.run && !state.sms && !state.sendDue.steps.length) return res.status(200).json({ ...result, idle: true });
+    // Går det fel stoppar det inte påminnelserna. Nästa anrop försöker igen, med samma lås.
+    if (!state.sendDue.steps.length) {
+      try {
+        if (await extraSendDue(state)) {
+          result.extra = await runExtraSend(state, { preview: dry });
+          if (!dry) result.extra.notified = await notifyExtra(result.extra.results).catch(err => ({ sent: 0, error: err.message }));
+        }
+      } catch (err) {
+        console.error("[order-flow-tick] extra", err);
+        result.extra = { error: err.message };
+      }
+    }
+    if (!due.run && !state.sms && !state.sendDue.steps.length) return res.status(200).json({ ...result, idle: !result.extra });
 
     const ctx = await loadDay(now);
     result.schemaError = ctx.schemaError;

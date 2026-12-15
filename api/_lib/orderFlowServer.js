@@ -10,7 +10,7 @@ import { sendSms, smsConfigured } from "./elks.js";
 import {
   DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
   resolveRestaurant, reminderMessage, reminderSms, reminderPath, toE164, findByName, smsFallbackDue,
-  SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSends,
+  SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSends, planExtraSends, stockholmInstant,
 } from "./orderFlow.gen.js";
 
 const APP_URL = (process.env.PUBLIC_APP_URL || "https://worder.woso.se").replace(/\/$/, "");
@@ -48,7 +48,7 @@ export async function loadFlowState(now = new Date()) {
   const day = stockholmDay(now);
   const [settingsRows, runs, sendTimes] = await Promise.all([
     sbSelect("order_automation_settings", "select=*&id=eq.1"),
-    sbSelect("order_flow_runs", `select=step,status&day=eq.${day}`),
+    sbSelect("order_flow_runs", `select=step,status,started_at&day=eq.${day}`),
     sbSelect("vendors",
       "select=id,name,send_weekday,send_weekend,send_changed_at&or=(send_weekday.not.is.null,send_weekend.not.is.null)"),
   ]);
@@ -56,7 +56,31 @@ export async function loadFlowState(now = new Date()) {
   const handled = new Set(runs.map(r => r.step));
   const due = dueReminderStep(settings, now, handled, settings.timesChangedAt);
   const sendDue = dueSends(settings, now, handled, settings.timesChangedAt, sendTimes);
-  return { day, settings, runs, due, sendDue, sendTimes, sms: smsEnabled(settings) };
+  return { day, now, settings, runs: sendRuns(runs), due, sendDue, sendTimes, sms: smsEnabled(settings) };
+}
+
+/** Dagens gjorda utskick: steg → när det kördes. Ett utskick som avbröts räknas inte. */
+export const sendRuns = runs => new Map(
+  runs.filter(r => r.status === "done" && /^send(:|$)/.test(r.step)).map(r => [r.step, r.started_at ?? null]));
+
+/**
+ * Har det kommit en order efter leverantörens utskick som väntat klart? Två små frågor, och bara
+ * när något utskick är gjort i dag. Frågar inte om ordern får skickas: det avgör runExtraSend.
+ */
+export async function extraSendDue({ day, now, settings, runs, sendTimes }) {
+  if (!settings.autoSend || !runs.size) return false;
+  const dayStart = encodeURIComponent(stockholmInstant(day, "00:00").toISOString());
+  const [orders, rows] = await Promise.all([
+    sbSelect("orders",
+      "select=id,location_id,status,created_at,deleted_at,done_vendors,no_order_vendor,is_merged," +
+      "items:order_items(product_id,quantity,vendor_override,notify_excluded,product:products(vendor))" +
+      `&deleted_at=is.null&status=eq.pending&created_at=gte.${dayStart}`),
+    sbSelect("order_auto_sends", `select=order_id,vendor&day=eq.${day}`),
+  ]);
+  return planExtraSends({
+    orders, handled: new Set(rows.map(r => `${r.order_id}|${r.vendor}`)), vendors: sendTimes, lastSends: [],
+    duplicates: [], qtyFlagged: new Set(), repeats: new Set(), sent: new Set(),
+  }, { settings, now, runs }).some(d => d.at <= now);
 }
 
 // Schema-appen (PersonalKollen) läses bara, med anon-nyckeln: dagens pass, restaurangerna och

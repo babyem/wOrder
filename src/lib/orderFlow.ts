@@ -631,7 +631,7 @@ export interface BuildColumnsInput {
 
 /**
  * När en väntad beställning börjar saknas: den vanliga tiden (kontrolltiden om ingen finns), men
- * aldrig senare än leverantörens utskick. Efter det följer ordern ändå med först i morgon.
+ * aldrig senare än leverantörens utskick. Efter det går ordern som ett eget, extra utskick.
  */
 export const waitingDeadline = (expectation: Expectation | null, checkTime: string, sendTime: string | null): string =>
   [expectation?.usualTime ?? checkTime, sendTime].filter((t): t is string => !!t).sort()[0]
@@ -1092,6 +1092,7 @@ export { groupAutoSends, autoSendMessage } from './autoSendMessage'
 export { chefsErrorIsUnclear, chefsOrder, readChefsResponse } from './chefsOrder'
 export type { OrderEmail, EmailItem, EmailVendor } from './orderEmail'
 export { flagOrders, HISTORY_SIZE } from './qtyAnomaly'
+export { extraOrderNotes, findRepeats } from './repeatOrder'
 
 /** Ögonblicket då klockan i Stockholm visar `time` ('HH:MM') på `day` ('YYYY-MM-DD'). */
 export function stockholmInstant(day: string, time: string): Date {
@@ -1219,12 +1220,13 @@ export function dueSends(
 export const inSendRun = (steps: readonly string[], vendor: VendorSendTimes | null | undefined, day: string): boolean =>
   steps.includes(sendStepKey(vendor, day))
 
-export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off' | 'no_customer' | 'no_article' | 'no_time' | 'tried'
+export type AutoHoldReason = 'duplicate' | 'qty' | 'repeat' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off' | 'no_customer' | 'no_article' | 'no_time' | 'tried'
 
 /** Kort förklaring på kortet: "För hand: Kho (skickas via SMS)" */
 export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
   duplicate: 'dubblett',
   qty: 'ovanligt antal',
+  repeat: 'samma varor redan skickade i dag',
   sms: 'skickas via SMS',
   no_email: 'ingen e-post',
   choose: 'ingen tidigare e-post',
@@ -1257,7 +1259,7 @@ export type AutoRoute =
   | { kind: 'sms'; phone: string; label: string | null }
   /** Beställs hos Chefs Culinar på butikens kundnummer (bara när chefsAuto är på) */
   | { kind: 'chefs' }
-  | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty' | 'mac_off'> }
+  | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty' | 'repeat' | 'mac_off'> }
 
 const normEmail = (s: string) => s.trim().toLowerCase()
 
@@ -1384,10 +1386,75 @@ export function planAutoSend({
   return out
 }
 
+// ── Extra utskick: ordrar som kommer efter dagens utskick ────────────────────
+
+/** Så länge väntar en sen order, så att fler hinner med i samma utskick och du hinner stoppa den. */
+export const EXTRA_WAIT_MINUTES = 10
+/** Klockan (pg_cron) går var femte minut: tiden på kortet är när den faktiskt går */
+const TICK_MS = 5 * 60_000
+/** Raderna sparas strax efter ordern: en order lagd just före utskicket kan ha varit tom då */
+const JUST_BEFORE_MS = 60_000
+
+/** Dagens utskick som är gjorda: steget i order_flow_runs → när det kördes (null = okänt) */
+export type SendRuns = ReadonlyMap<string, Date | string | null>
+
+export interface ExtraSendInput extends Omit<AutoSendInput, 'since' | 'include'> {
+  /** `${orderId}|${vendor}` med varor som butiken redan fått skickade samma dag (findRepeats) */
+  repeats: ReadonlySet<string>
+  /** `${orderId}|${vendor}` som redan är skickade enligt loggen, t.ex. en order som öppnats igen */
+  sent: ReadonlySet<string>
+}
+
+export interface ExtraSend extends AutoSendDecision {
+  /** När den går (eller hålls kvar) */
+  at: Date
+}
+
 /**
- * Öppna ordrar vars leverantör redan har haft sitt utskick i dag (eller vars tid passerade utan
- * utskick). `next` = klockslaget i morgon om ordern följer med då, null = måste skickas för hand.
- * Leverantörer som ändå skickas för hand är inte med.
+ * Ordrar som kommit efter leverantörens utskick i dag: de skickas för sig, EXTRA_WAIT_MINUTES
+ * efter den senaste av dem, så att flera butiker blir ett meddelande. Samma regler som det
+ * vanliga utskicket, och dessutom hålls en order kvar om butiken redan fått någon av varorna
+ * skickad i dag. Bara ordrar som lagts efter utskicket räknas: det som lades före och ändå är öppet
+ * är något du har rört, och en ihopslagen order likaså. Det som inte hinner före midnatt, eller
+ * som klockan missat i STEP_GRACE_MINUTES, går med i nästa dags utskick (lateAutoSends).
+ */
+export function planExtraSends(input: ExtraSendInput, { settings, now, runs }: {
+  settings: FlowSettings
+  now: Date
+  runs: SendRuns
+}): ExtraSend[] {
+  if (!settings.autoSend) return []
+  const today = stockholmDay(now)
+  const byName = new Map(input.vendors.map(v => [v.name, v]))
+  const ranAt = (vendor: string): Date => {
+    const v = byName.get(vendor)
+    return new Date(runs.get(sendStepKey(v, today)) ?? stockholmInstant(today, sendTimeFor(settings, v, today)))
+  }
+  const created = new Map(input.orders.map(o => [o.id, new Date(o.created_at).getTime()]))
+  const plan = planAutoSend({
+    ...input,
+    orders: input.orders.filter(o => !o.is_merged),
+    handled: new Set([...(input.handled ?? []), ...input.sent]),
+    since: v => new Date(ranAt(v).getTime() - JUST_BEFORE_MS),
+    include: v => runs.has(sendStepKey(byName.get(v), today)),
+  })
+  const newest = new Map<string, number>()
+  for (const d of plan) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)!))
+  return plan
+    .map((d): ExtraSend => ({
+      ...d,
+      ...(d.action === 'send' && input.repeats.has(`${d.orderId}|${d.vendor}`)
+        && { action: 'hold', reason: 'repeat', channel: null, contact: null, contactLabel: null }),
+      at: new Date(Math.ceil((newest.get(d.vendor)! + EXTRA_WAIT_MINUTES * 60_000) / TICK_MS) * TICK_MS),
+    }))
+    .filter(d => stockholmDay(d.at) === today && now.getTime() < d.at.getTime() + STEP_GRACE_MINUTES * 60_000)
+}
+
+/**
+ * Öppna ordrar som missade dagens utskick och inte heller går som ett extra utskick (`extra`),
+ * t.ex. för att tiden passerade utan utskick eller för att ordern är ihopslagen. `next` =
+ * klockslaget i morgon om ordern följer med då, null = måste skickas för hand. Leverantörer som
+ * ändå skickas för hand är inte med.
  */
 export function lateAutoSends(input: Omit<AutoSendInput, 'since' | 'include'>, opts: {
   settings: FlowSettings
@@ -1395,23 +1462,74 @@ export function lateAutoSends(input: Omit<AutoSendInput, 'since' | 'include'>, o
   /** Stegen som körts i dag (order_flow_runs) */
   ran: ReadonlySet<string>
   timesChangedAt?: string | null
+  extra?: Pick<ExtraSend, 'orderId' | 'vendor'>[]
 }): { orderId: string; vendor: string; next: string | null }[] {
   const today = stockholmDay(opts.now)
   const tomorrow = addDays(today, 1)
   const byName = new Map(input.vendors.map(v => [v.name, v]))
   const phase = (v: string) => vendorSendPhase(opts.settings, byName.get(v), opts.now, opts.ran, opts.timesChangedAt)
   const created = new Map(input.orders.map(o => [o.id, new Date(o.created_at)]))
+  const extra = new Set((opts.extra ?? []).map(d => `${d.orderId}|${d.vendor}`))
   return planAutoSend({
     ...input,
     since: v => autoSendWindowStart(opts.settings, today, byName.get(v)),
     include: v => phase(v) === 'ran' || phase(v) === 'passed',
-  }).filter(d => d.action === 'send').map(d => ({
+  }).filter(d => d.action === 'send' && !extra.has(`${d.orderId}|${d.vendor}`)).map(d => ({
     orderId: d.orderId,
     vendor: d.vendor,
     next: created.get(d.orderId)! >= autoSendWindowStart(opts.settings, tomorrow, byName.get(d.vendor))
       ? sendTimeFor(opts.settings, byName.get(d.vendor), tomorrow)
       : null,
   }))
+}
+
+/** Skäl som gäller leverantören, inte ordern: den skickas alltid för hand och det vet du redan */
+const ALWAYS_BY_HAND: ReadonlySet<string> = new Set(['sms', 'no_email', 'choose', 'special'])
+
+/** Hålls ordern kvar fast leverantören annars skickas automatiskt? */
+export const holdsUnexpectedly = (reason: string | null | undefined): reason is AutoHoldReason =>
+  !!reason && reason in AUTO_HOLD_TEXT && !ALWAYS_BY_HAND.has(reason)
+
+/** En rad ur runAutoSend: ett meddelande, eller en order som hölls kvar */
+export interface SendResult {
+  vendor: string
+  status: 'sent' | 'failed' | 'unclear' | 'queued' | 'dry' | 'held' | 'already' | 'would_send' | string
+  reason?: string | null
+  /** Butikerna i meddelandet, eller butiken vars order hölls kvar */
+  locations?: string[]
+  location?: string
+}
+
+/**
+ * Pushen till backoffice efter ett extra utskick: "Kho (Woso Emporia): skickad". Null när det inte
+ * finns något att berätta, t.ex. att en order till Tingstad ligger för hand som alltid.
+ */
+export function extraSendSummary(results: SendResult[]): { title: string; body: string } | null {
+  const text = (r: SendResult): string | null => {
+    switch (r.status) {
+      case 'sent': return 'skickad'
+      case 'queued': return 'SMS väntar på Macen'
+      case 'dry': return 'skulle ha skickats'
+      case 'failed': return 'gick inte iväg, skicka för hand'
+      case 'unclear': return 'oklart om den gick fram, kolla där innan du skickar igen'
+      case 'held': return holdsUnexpectedly(r.reason) ? `väntar på dig, ${AUTO_HOLD_TEXT[r.reason]}` : null
+      default: return null
+    }
+  }
+  const told = results.map(r => ({ r, text: text(r) })).filter(x => x.text)
+  if (!told.length) return null
+  const is = (...status: string[]) => told.some(x => status.includes(x.r.status))
+  return {
+    title: is('failed', 'unclear') ? 'Extra beställning: något gick fel'
+      : is('held') ? 'Extra beställning väntar på dig'
+      : is('dry') ? 'Torrkörning: extra beställning skickades inte'
+      : is('queued') ? 'Extra beställning på väg'
+      : 'Extra beställning skickad',
+    body: told.map(({ r, text }) => {
+      const where = r.locations?.join(', ') || r.location
+      return `${r.vendor}${where ? ` (${where})` : ''}: ${text}`
+    }).join('\n'),
+  }
 }
 
 export interface AutoSendCounts {

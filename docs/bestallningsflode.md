@@ -152,6 +152,27 @@ butik/leverantör/dag (migration 030).
   N saknas", tryck öppnar /admin/orders.
 - `?dry=1` på klockan räknar ut utskicket utan att skriva något (felsökning).
 
+**Extra utskick** (ordrar som kommer efter leverantörens utskick) — byggt 2026-12-15
+- Ordern skickas för sig samma dag, 10 minuter efter att den lagts (`EXTRA_WAIT_MINUTES`), på hela
+  fem minuter eftersom klockan går var femte. Kommer fler ordrar till samma leverantör under tiden
+  räknas tiden från den senaste, och det blir ett meddelande. Gäller mail, SMS från Macen och Chefs
+  Culinar. Styrs av samma brytare och torrkörning som det vanliga utskicket.
+- Regler i `planExtraSends` (`src/lib/orderFlow.ts`), server i `runExtraSend`
+  (`api/_lib/orderAutoSend.js`). Varje anrop av klockan efter dagens första utskick ställer två små
+  frågor (`extraSendDue`); resten hämtas bara när en order har väntat klart.
+- **Hålls kvar:** allt som det vanliga utskicket håller kvar, och dessutom en order med en vara som
+  butiken redan fått skickad från leverantören samma dag (`repeat`): det kan vara samma beställning
+  en gång till. Notisen och kortet säger det.
+- **Går inte som extra utskick:** ordrar lagda före utskicket, ihopslagna ordrar, det som loggen
+  säger redan är skickat (t.ex. en order som öppnats igen), och det som inte hinner före midnatt
+  eller som klockan missat i 30 minuter. De följer reglerna nedan: i morgon, eller för hand.
+- Samma lås som det vanliga utskicket (`order_auto_sends`), så en order skickas aldrig två gånger.
+- **Kortet:** "SMS 14:05" som för det vanliga utskicket, och "Redan skickat samma dag (10:54): Lax
+  Bowl 2" när varor upprepas (`src/lib/repeatOrder.ts`).
+- **Notisen om en ny order** säger "Skickas automatiskt ca 14:05", eller att den inte går av sig
+  själv och varför. Har butiken redan fått en order skickad samma dag är rubriken "Extra
+  beställning" (`api/_lib/extraOrder.js`). När ordern har gått kommer en egen notis.
+
 ### Driftsättning fas 4 (görs av Tony)
 
 1. Gör driftsättningen för fas 3 nedan (klockan). Inga nya miljövariabler: servern använder

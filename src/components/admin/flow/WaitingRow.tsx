@@ -71,7 +71,7 @@ function WaitingItem({ status, locationId, locationName, orderer, sendTime }: It
         </p>
       )}
       {sendTime && e?.usualTime && sendTime < e.usualTime && (
-        <p className="text-xs text-orange-700 dark:text-orange-300">Utskicket går {sendTime}, före den vanliga tiden. Kommer ordern senare följer den med först i morgon.</p>
+        <p className="text-xs text-orange-700 dark:text-orange-300">Utskicket går {sendTime}, före den vanliga tiden. Kommer ordern senare skickas den för sig, 10 minuter efter att den lagts.</p>
       )}
       <div className="flex gap-1.5 pt-0.5">
         <button onClick={() => setReminding(true)} disabled={busy} className={btn}>Påminn</button>
@@ -92,7 +92,7 @@ interface Props {
   sendTimeFor: (vendor: string) => string | null
 }
 
-// En rad per butik för allt som väntas i dag. Grå tills en leverantör är sen, då orange. Tryck
+// En rad per butik för allt som väntas i dag. Grå tills en leverantör är sen, då helt orange. Tryck
 // för att se varför och för att påminna.
 export default function WaitingRow({ waiting, locationId, locationName, ordererFor, sendTimeFor }: Props) {
   const [open, setOpen] = useState(false)
@@ -102,26 +102,28 @@ export default function WaitingRow({ waiting, locationId, locationName, ordererF
   const items = [...waiting].sort((a, b) => Number(b.late) - Number(a.late))
   return (
     <div className={`rounded-xl border overflow-hidden ${late
-      ? 'border-orange-300 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/20'
+      ? 'border-orange-300 dark:border-orange-800 bg-orange-300 dark:bg-orange-800'
       : 'border-dashed border-slate-300 dark:border-zinc-700'}`}>
       <button
         onClick={() => setOpen(v => !v)}
         aria-expanded={open}
-        className="w-full min-h-9 [@media(hover:none)]:min-h-11 px-3 py-2 flex items-start gap-1.5 text-left text-xs leading-snug hover:bg-white/60 dark:hover:bg-zinc-900 transition-colors"
+        className={`w-full min-h-9 [@media(hover:none)]:min-h-11 px-3 py-2 flex items-start gap-1.5 text-left text-xs leading-snug transition-colors ${late
+          ? 'hover:bg-orange-400/50 dark:hover:bg-orange-700/60'
+          : 'hover:bg-white/60 dark:hover:bg-zinc-900'}`}
       >
         <span className="flex-1 min-w-0 space-y-1">
           {late && (
-            <span className="flex items-start gap-1.5 font-semibold text-orange-800 dark:text-orange-300">
+            <span className="flex items-start gap-1.5 font-semibold text-orange-950 dark:text-orange-50">
               <AlertCircle size={13} className="shrink-0 mt-px" aria-hidden /><span className="min-w-0">{late}</span>
             </span>
           )}
           {coming && (
-            <span className="flex items-start gap-1.5 text-slate-600 dark:text-zinc-400">
+            <span className={`flex items-start gap-1.5 ${late ? 'text-orange-950 dark:text-orange-100' : 'text-slate-600 dark:text-zinc-400'}`}>
               <CircleDashed size={13} className="shrink-0 mt-px" aria-hidden /><span className="min-w-0">{coming}</span>
             </span>
           )}
         </span>
-        <ChevronDown size={14} className={`shrink-0 mt-px text-slate-400 dark:text-zinc-500 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} aria-hidden />
+        <ChevronDown size={14} className={`shrink-0 mt-px ${late ? 'text-orange-950 dark:text-orange-100' : 'text-slate-400 dark:text-zinc-500'} transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
       <Collapse open={open}>
         <div className="border-t border-slate-200 dark:border-zinc-800 divide-y divide-slate-200 dark:divide-zinc-800 bg-white dark:bg-zinc-900">

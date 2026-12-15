@@ -19,6 +19,7 @@ import Collapse, { CollapseItem } from '../ui/Collapse'
 import SmoothSwap from '../ui/SmoothSwap'
 import { MOVE, SMOOTH } from '../../lib/motion'
 import { doneText, joinTimes, sendsLater, vendorSendStatus, type CardAutoSend } from '../../lib/autoSendCard'
+import { linesText, repeatKey, type Repeat } from '../../lib/repeatOrder'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
@@ -34,6 +35,7 @@ interface Props {
   highlight?: string              // normaliserad sökning — matchande rader markeras, hopfälld order vecklas ut
   qtyFlags?: Map<string, QtyFlag> // "Ovanligt antal" per orderrad (useQtyFlags)
   autoSend?: CardAutoSend         // automatiskt utskick (fas 4): plan eller resultat för ordern
+  repeats?: Map<string, Repeat>   // varor som butiken redan fått skickade samma dag (findRepeats)
 }
 
 interface TingstadList {
@@ -119,7 +121,7 @@ function dropPosFromEvent(e: React.MouseEvent, width: number, height: number): D
 
 // forwardRef: the column's <AnimatePresence mode="popLayout"> needs a DOM ref on each card
 // to pop it out of flow and run the exit animation. Without it a deleted card stayed on screen.
-const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '', qtyFlags, autoSend }, ref) {
+const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, selectedVendors, onToggle, showLocation = true, highlight = '', qtyFlags, autoSend, repeats }, ref) {
   const updateStatus = useUpdateOrderStatus()
   const deleteOrder = useDeleteOrder()
   const restoreOrder = useRestoreOrder()
@@ -1420,6 +1422,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     const labelShown = showVendorLabel(vendor)
     const status = isPending ? sendStatus(vendor) : null
     const isOpen = openVendors.has(vendor)
+    const repeat = isPending && !isVendorDone ? repeats?.get(repeatKey(order.id, vendor)) : undefined
     // Klar leverantör på ett öppet kort på tavlan: en rad, tryck för att se varorna
     const folded = isMultiVendor && isPending && !!autoSend && isVendorDone
     const afterFolded = folded && i > 0 && doneVendors.has(vendorEntries[i - 1][0])
@@ -1513,6 +1516,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             {status?.note && <p className={`text-xs leading-snug mb-1.5 [@media(hover:none)]:mt-2 ${status.tone === 'bad' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-400'}`}>{status.note}</p>}
           </>
         ) : null}
+        {repeat && (
+          <p className="text-xs leading-snug mb-1.5 text-amber-800 dark:text-amber-400">
+            <span className="font-semibold">Redan skickat samma dag ({repeat.at}):</span> {linesText(repeat.lines)}
+          </p>
+        )}
         <Collapse open={isMultiVendor && !!status && (status.needsYou || isOpen)}>{renderVendorActions(vendor, items)}</Collapse>
         <Collapse open={isMultiVendor && showNotifyVendor === vendor}>
           <div className="flex flex-wrap gap-1.5 pb-2">{renderNotifyActions(vendor)}</div>

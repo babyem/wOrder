@@ -32,12 +32,13 @@ import {
 } from '../../hooks/useOrderFlow'
 import {
   resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
-  effectiveVendor, planAutoSend, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
+  effectiveVendor, planAutoSend, planExtraSends, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
   ownSendTime, sendTimeFor, timesFor, vendorSendPhase, waitingDeadline, DEFAULT_FLOW_SETTINGS,
   type ColumnState, type OrdererPick,
 } from '../../lib/orderFlow'
 import { useSendLog } from '../../hooks/useSendLog'
 import { cardAutoSendMap } from '../../lib/autoSendCard'
+import { findRepeats } from '../../lib/repeatOrder'
 import DailyFlowBar, { type OwnSend } from '../../components/admin/flow/DailyFlowBar'
 import { useNow } from '../../hooks/useNow'
 import ColumnInfo, { HandledCount } from '../../components/admin/flow/ColumnInfo'
@@ -387,6 +388,7 @@ export default function OrdersPage() {
   const { data: activity } = useOrderActivity()
   const { data: hiddenGaps } = useHiddenGapsToday()
   const { data: flowRuns } = useFlowRunsToday()
+  const ranSteps = useMemo(() => new Set(flowRuns?.keys()), [flowRuns])
   const { data: dupDismissed } = useDuplicateDismissals()
   const { data: orderers } = useLocationOrderers()
   const { data: locFlow } = useLocationFlowSettings()
@@ -436,10 +438,12 @@ export default function OrdersPage() {
   const { data: lastSends } = useVendorLastSends()
   const { data: sendLog } = useSendLog({ enabled: overview, sinceHours: 72 })
   const sendPhaseOf = useCallback(
-    (vendor: string) => vendorSendPhase(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), now, flowRuns ?? new Set(), flow?.timesChangedAt),
-    [flow, vendorByName, now, flowRuns])
-  const { autoPlan, autoLate } = useMemo(() => {
-    if (!overview || !flow?.settings.autoSend) return { autoPlan: [], autoLate: [] }
+    (vendor: string) => vendorSendPhase(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), now, ranSteps, flow?.timesChangedAt),
+    [flow, vendorByName, now, ranSteps])
+  // Extra beställning: öppna ordrar med varor som redan är skickade samma dag (visas på kortet)
+  const repeats = useMemo(() => findRepeats(orders ?? []), [orders])
+  const { autoPlan, autoExtra, autoLate } = useMemo(() => {
+    if (!overview || !flow?.settings.autoSend) return { autoPlan: [], autoExtra: [], autoLate: [] }
     const input = {
       orders: orders ?? [],
       handled: new Set((sendRows ?? []).map(r => `${r.order_id}|${r.vendor}`)),
@@ -451,24 +455,32 @@ export default function OrdersPage() {
       chefs: flow.settings.chefsAuto,
       tried: new Set((sendLog ?? []).filter(e => e.channel === 'chefs' && !e.auto).flatMap(e => e.order_ids)),
     }
+    // Ordrar som kom efter leverantörens utskick i dag: går för sig, tio minuter senare
+    const autoExtra = planExtraSends({
+      ...input,
+      repeats: new Set(repeats.keys()),
+      sent: new Set((sendLog ?? []).filter(e => e.status === 'sent').flatMap(e => e.order_ids.map(id => `${id}|${e.vendor_name}`))),
+    }, { settings: flow.settings, now, runs: flowRuns ?? new Map() })
     return {
+      autoExtra,
       autoPlan: planAutoSend({
         ...input,
         since: v => autoSendWindowStart(flow.settings, today, vendorByName.get(v)),
         include: v => ['later', 'due'].includes(sendPhaseOf(v)),
       }),
-      autoLate: lateAutoSends(input, { settings: flow.settings, now, ran: flowRuns ?? new Set(), timesChangedAt: flow.timesChangedAt }),
+      autoLate: lateAutoSends(input, { settings: flow.settings, now, ran: ranSteps, timesChangedAt: flow.timesChangedAt, extra: autoExtra }),
     }
-  }, [overview, flow, orders, today, now, flowRuns, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendLog, sendPhaseOf])
+  }, [overview, flow, orders, today, now, flowRuns, ranSteps, repeats, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendLog, sendPhaseOf])
   const cardAuto = useMemo(() => cardAutoSendMap({
     timeOf: sendTime,
     dryRun: flow?.settings.dryRun ?? true,
     plan: autoPlan,
+    extra: autoExtra,
     late: flow?.settings.dryRun ? [] : autoLate,
     rows: (sendRows ?? []).filter(r => r.day === today),
     log: sendLog,
     today,
-  }), [sendTime, flow?.settings.dryRun, autoPlan, autoLate, sendRows, sendLog, today])
+  }), [sendTime, flow?.settings.dryRun, autoPlan, autoExtra, autoLate, sendRows, sendLog, today])
   // "Dagens flöde": leverantörer med egen tid i dag, en bricka per klockslag
   const ownSends = useMemo(() => {
     const groups = new Map<string, OwnSend>()
@@ -500,7 +512,10 @@ export default function OrdersPage() {
     if (!flow?.settings.autoSend) return ''
     const time = sendTime(vendor)
     const phase = sendPhaseOf(vendor)
-    if (phase === 'ran') return `Dagens utskick är gjort (${time})`
+    if (phase === 'ran') {
+      const extra = autoExtra.find(d => d.vendor === vendor && d.action === 'send')
+      return `Dagens utskick är gjort (${time})${extra ? ` · ny order skickas ${stockholmClock(extra.at)}` : ''}`
+    }
     if (phase === 'passed') return `Utskickstiden ${time} har passerat i dag`
     const decisions = autoPlan.filter(d => d.vendor === vendor)
     if (!decisions.length) return ''
@@ -559,6 +574,7 @@ export default function OrdersPage() {
         highlight={q}
         qtyFlags={qtyFlags.byItem}
         autoSend={cardAuto.get(order.id)}
+        repeats={repeats}
       />
     )
     const rendered = new Set<string>()
@@ -734,7 +750,7 @@ export default function OrdersPage() {
 
       {/* Dagens flöde: tider, räknare, "Ändra tider" och automatiskt utskick */}
       {overview && flow && (
-        <DailyFlowBar settings={flow.settings} missing={missingCount} waiting={waitingToday.length - missingCount} duplicates={duplicates.length} doneSteps={flowRuns} ownSends={ownSends} />
+        <DailyFlowBar settings={flow.settings} missing={missingCount} waiting={waitingToday.length - missingCount} duplicates={duplicates.length} doneSteps={ranSteps} ownSends={ownSends} />
       )}
 
       {/* Express — skicka alla väntande varor per leverantör. Granska — kort med ovanliga antal. */}
@@ -876,6 +892,7 @@ export default function OrdersPage() {
                               showLocation={false}
                               highlight={q}
                               qtyFlags={qtyFlags.byItem}
+                              repeats={repeats}
                             />
                             )
                           })

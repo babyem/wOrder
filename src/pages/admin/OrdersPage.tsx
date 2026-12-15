@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Search, RefreshCw, GitMerge, Bell, X, GripVertical, ZoomIn, ZoomOut, Trash2, Undo2, Ban, AlertTriangle } from 'lucide-react'
 import { useOrders, useMergeOrders, useMergeVendorCards, useDeletedOrders, useRestoreOrder } from '../../hooks/useOrders'
@@ -31,11 +31,12 @@ import {
 } from '../../hooks/useOrderFlow'
 import {
   resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
-  timesFor, effectiveVendor, DEFAULT_FLOW_SETTINGS, planAutoSend, autoSendWindowStart, AUTO_HOLD_TEXT,
+  effectiveVendor, planAutoSend, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
+  ownSendTime, sendTimeFor, vendorSendPhase, DEFAULT_FLOW_SETTINGS,
   type ColumnState, type OrdererPick,
 } from '../../lib/orderFlow'
-import { cardAutoSendMap } from '../../lib/autoSendCard'
-import DailyFlowBar from '../../components/admin/flow/DailyFlowBar'
+import { cardAutoSendMap, joinTimes } from '../../lib/autoSendCard'
+import DailyFlowBar, { type OwnSend } from '../../components/admin/flow/DailyFlowBar'
 import { useNow } from '../../hooks/useNow'
 import ColumnInfo, { HandledCount } from '../../components/admin/flow/ColumnInfo'
 import WaitingCard from '../../components/admin/flow/WaitingCard'
@@ -416,32 +417,60 @@ export default function OrdersPage() {
     ? (showEmptyColumns ? [...activeLocations, ...emptyLocations] : activeLocations)
     : sortedLocations
   const missingCount = [...columns.values()].reduce((n, c) => n + c.waiting.length, 0)
-  const flowTimes = timesFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, today)
   const autoSendLive = !!flow?.settings.autoSend && !flow.settings.dryRun
 
-  // Automatiskt utskick (fas 4): samma plan som servern kör vid utskickstiden, eller dagens resultat
-  const { data: autoRows } = useAutoSends({ enabled: overview })
+  // Automatiskt utskick (fas 4): samma plan som servern kör vid utskickstiden, och dagens resultat.
+  // Leverantörer kan ha egna tider (vendors.send_weekday/send_weekend): var och en har sitt läge.
+  const { data: sendRows } = useAutoSends({ enabled: overview, sinceHours: 72 })
   const { data: lastSends } = useVendorLastSends()
-  const sendRan = !!flowRuns?.has('send')
-  const autoPlan = useMemo(() => {
-    if (!overview || !flow?.settings.autoSend || sendRan) return []
-    return planAutoSend({
+  const vendorByName = useMemo(() => new Map((vendorList ?? []).map(v => [v.name, v])), [vendorList])
+  const sendTime = useCallback(
+    (vendor: string) => sendTimeFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), today),
+    [flow?.settings, vendorByName, today])
+  const sendPhaseOf = useCallback(
+    (vendor: string) => vendorSendPhase(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), now, flowRuns ?? new Set(), flow?.timesChangedAt),
+    [flow, vendorByName, now, flowRuns])
+  const { autoPlan, autoLate } = useMemo(() => {
+    if (!overview || !flow?.settings.autoSend) return { autoPlan: [], autoLate: [] }
+    const input = {
       orders: orders ?? [],
-      since: autoSendWindowStart(flow.settings, today),
+      handled: new Set((sendRows ?? []).map(r => `${r.order_id}|${r.vendor}`)),
       duplicates,
       qtyFlagged: new Set(qtyFlags.flags.map(f => `${f.orderId}|${f.vendor}`)),
       vendors: vendorList ?? [],
       lastSends: lastSends ?? [],
       macSms: flow.settings.macSms,
-    })
-  }, [overview, flow?.settings, sendRan, orders, today, duplicates, qtyFlags.flags, vendorList, lastSends])
+    }
+    return {
+      autoPlan: planAutoSend({
+        ...input,
+        since: v => autoSendWindowStart(flow.settings, today, vendorByName.get(v)),
+        include: v => ['later', 'due'].includes(sendPhaseOf(v)),
+      }),
+      autoLate: lateAutoSends(input, { settings: flow.settings, now, ran: flowRuns ?? new Set(), timesChangedAt: flow.timesChangedAt }),
+    }
+  }, [overview, flow, orders, today, now, flowRuns, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendPhaseOf])
   const cardAuto = useMemo(() => cardAutoSendMap({
-    time: flowTimes.send,
+    timeOf: sendTime,
     dryRun: flow?.settings.dryRun ?? true,
-    ran: sendRan,
     plan: autoPlan,
-    rows: autoRows ?? [],
-  }), [flowTimes.send, flow?.settings.dryRun, sendRan, autoPlan, autoRows])
+    late: flow?.settings.dryRun ? [] : autoLate,
+    rows: (sendRows ?? []).filter(r => r.day === today),
+  }), [sendTime, flow?.settings.dryRun, autoPlan, autoLate, sendRows, today])
+  // "Dagens flöde": leverantörer med egen tid i dag, en bricka per klockslag
+  const ownSends = useMemo(() => {
+    const groups = new Map<string, OwnSend>()
+    for (const v of vendorList ?? []) {
+      const time = ownSendTime(v, today)
+      if (!time) continue
+      const phase = sendPhaseOf(v.name)
+      const state = phase === 'due' ? 'later' : phase
+      const g = groups.get(`${time}|${state}`) ?? { time, state, vendors: [] }
+      g.vendors.push(v.name)
+      groups.set(`${time}|${state}`, g)
+    }
+    return [...groups.values()].sort((a, b) => a.time.localeCompare(b.time))
+  }, [vendorList, today, sendPhaseOf])
   const pendingOrderCount = (orders ?? []).filter(o => o.status === 'pending').length
 
   // Leverantörsknapparna: allt med öppna rader eller som väntas i dag
@@ -457,12 +486,15 @@ export default function OrdersPage() {
   // Vad det automatiska utskicket gör med leverantören i dag (samma plan som korten visar)
   const vendorSendNote = (vendor: string): string => {
     if (!flow?.settings.autoSend) return ''
-    if (sendRan) return 'Dagens utskick är gjort'
+    const time = sendTime(vendor)
+    const phase = sendPhaseOf(vendor)
+    if (phase === 'ran') return `Dagens utskick är gjort (${time})`
+    if (phase === 'passed') return `Utskickstiden ${time} har passerat i dag`
     const decisions = autoPlan.filter(d => d.vendor === vendor)
     if (!decisions.length) return ''
     const dry = flow.settings.dryRun ? ' · torrkörning' : ''
     const send = decisions.find(d => d.action === 'send')
-    if (send) return `${send.channel === 'sms' ? 'SMS från Macen' : 'Mailas automatiskt'} ${flowTimes.send}${dry}`
+    if (send) return `${send.channel === 'sms' ? 'SMS från Macen' : 'Mailas automatiskt'} ${time}${dry}`
     const reason = decisions[0].reason
     return `Skickas för hand${reason ? ` · ${AUTO_HOLD_TEXT[reason]}` : ''}`
   }
@@ -525,6 +557,8 @@ export default function OrdersPage() {
       return !i.notify_excluded && !!v && !(o.done_vendors ?? []).includes(v)
     }))
     const allIn = col.total > 0 && col.handled === col.total && col.duplicates.length === 0 && unsent
+    const sendTimes = joinTimes(col.open.flatMap(o => cardAuto.get(o.id)?.planned.map(p => p.time) ?? []))
+    const missedToday = [...new Set(col.open.flatMap(o => cardAuto.get(o.id)?.late.map(l => l.vendor) ?? []))]
     const isEmpty = col.duplicates.length === 0 && col.open.length === 0 && col.waiting.length === 0 && col.history.length === 0
     return (
       <>
@@ -543,7 +577,8 @@ export default function OrdersPage() {
         ))}
         {allIn && (
           <div className="rounded-xl bg-indigo-50 dark:bg-indigo-950/50 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-            {autoSendLive ? `Allt klart · skickas ${flowTimes.send}` : 'Allt inne · redo att skickas'}
+            {missedToday.length ? `Allt inne · ${missedToday.join(', ')} skickas inte automatiskt i dag`
+              : autoSendLive && sendTimes ? `Allt klart · skickas ${sendTimes}` : 'Allt inne · redo att skickas'}
           </div>
         )}
         {isEmpty && (
@@ -690,7 +725,7 @@ export default function OrdersPage() {
 
       {/* Dagens flöde: tider, räknare, "Ändra tider" och automatiskt utskick */}
       {overview && flow && (
-        <DailyFlowBar settings={flow.settings} missing={missingCount} duplicates={duplicates.length} doneSteps={flowRuns} />
+        <DailyFlowBar settings={flow.settings} missing={missingCount} duplicates={duplicates.length} doneSteps={flowRuns} ownSends={ownSends} />
       )}
 
       {/* Express — skicka alla väntande varor per leverantör. Granska — kort med ovanliga antal. */}

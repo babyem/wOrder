@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_FLOW_SETTINGS, autoSendMessage, autoSendRoute, autoSendSummary, autoSendWindowStart, dueSendStep,
-  findDuplicates, groupAutoSends, normPhone, orderEmail, planAutoSend, stockholmInstant,
+  DEFAULT_FLOW_SETTINGS, autoSendMessage, autoSendRoute, autoSendSummary, autoSendWindowStart, dueSendStep, dueSends,
+  findDuplicates, groupAutoSends, inSendRun, lateAutoSends, normPhone, orderEmail, ownTimesText, planAutoSend, sendTimeFor,
+  stockholmInstant, vendorSendPhase,
   type AutoSendDecision, type AutoVendorInfo, type FlowSettings, type LastSend, type StepKey,
 } from '../orderFlow'
 import { item, order, product } from './fixtures'
-import { cardAutoSendMap, replacesDone } from '../autoSendCard'
+import { cardAutoSendMap, joinTimes, replacesDone } from '../autoSendCard'
 
 const MONDAY = '2026-12-14'
 const ON: FlowSettings = { ...DEFAULT_FLOW_SETTINGS, autoSend: true }
@@ -61,6 +62,87 @@ describe('dueSendStep', () => {
   it('helg: 13:00', () => {
     expect(dueSendStep(ON, at('2026-12-13', '13:05'), none)).toBe(true)
     expect(dueSendStep(ON, at('2026-12-13', '20:35'), none)).toBe(false)
+  })
+})
+
+describe('egen utskickstid per leverantör', () => {
+  const TUESDAY = '2026-12-15'
+  const own: AutoVendorInfo = { ...VENDORS[0], id: 'g1', send_weekday: '14:00' }
+  const late: AutoVendorInfo = { ...VENDORS[4], id: 'f1', send_weekday: '22:00', send_weekend: '11:00' }
+  const all = [own, late, ...VENDORS.slice(1, 4)]
+  const garden = product({ name: 'Gurka', vendor: 'Gården Malmö' })
+  const fdc = product({ name: 'Mjölk', vendor: 'FDC' })
+  const nassim = product({ name: 'Linser', vendor: 'Nassim' })
+  const run = (hhmm: string, handled: string[] = [], vendors = all, day = TUESDAY) =>
+    dueSends(ON, at(day, hhmm), new Set(handled), null, vendors)
+
+  it('klockslaget: egen tid om den finns den dagen, annars den vanliga', () => {
+    expect(sendTimeFor(ON, own, TUESDAY)).toBe('14:00')
+    expect(sendTimeFor(ON, own, '2026-12-13')).toBe('13:00')
+    expect(sendTimeFor(ON, late, '2026-12-13')).toBe('11:00')
+    expect(sendTimeFor(ON, VENDORS[1], TUESDAY)).toBe('20:30')
+    expect(ownTimesText(own)).toBe('14:00 vardag')
+    expect(ownTimesText(late)).toBe('22:00 · helg 11:00')
+    expect(ownTimesText(VENDORS[1])).toBeNull()
+  })
+
+  it('varje leverantör har sitt steg, och det vanliga utskicket körs för sig', () => {
+    expect(run('13:59')).toEqual({ steps: [], vendors: [], main: false })
+    expect(run('14:05')).toEqual({ steps: ['send:g1'], vendors: ['Gården Malmö'], main: false })
+    expect(run('14:10', ['send:g1']).steps).toEqual([])
+    expect(run('20:30', ['send:g1'])).toEqual({ steps: ['send'], vendors: [], main: true })
+    expect(run('22:00', ['send:g1', 'send']).steps).toEqual(['send:f1'])
+    expect(dueSends({ ...ON, autoSend: false }, at(TUESDAY, '14:05'), none, null, all).steps).toEqual([])
+  })
+
+  it('samma klockslag som det vanliga: båda stegen körs ihop', () => {
+    expect(run('20:30', [], [{ ...own, send_weekday: '20:30' }]).steps).toEqual(['send', 'send:g1'])
+  })
+
+  it('en leverantör med egen tid går aldrig med i det vanliga utskicket', () => {
+    expect(inSendRun(['send'], own, TUESDAY)).toBe(false)
+    expect(inSendRun(['send:g1'], own, TUESDAY)).toBe(true)
+    expect(inSendRun(['send:g1'], VENDORS[1], TUESDAY)).toBe(false)
+    expect(inSendRun(['send'], undefined, TUESDAY)).toBe(true)
+    // Bara vardagstid satt: på helgen gäller det vanliga utskicket
+    expect(inSendRun(['send'], own, '2026-12-13')).toBe(true)
+  })
+
+  it('tiden flyttad i dag till ett klockslag som passerat: väntar till i morgon', () => {
+    const moved = { ...own, send_changed_at: at(TUESDAY, '14:10').toISOString() }
+    expect(run('14:15', [], [moved]).steps).toEqual([])
+    expect(vendorSendPhase(ON, moved, at(TUESDAY, '14:15'), none)).toBe('passed')
+    const before = { ...own, send_changed_at: at(TUESDAY, '13:50').toISOString() }
+    expect(run('14:15', [], [before]).steps).toEqual(['send:g1'])
+  })
+
+  it('fönstret: den tidigaste av egen och vanlig tid i går, så att inget faller bort', () => {
+    expect(autoSendWindowStart(ON, TUESDAY, own)).toEqual(at(MONDAY, '14:00'))
+    expect(autoSendWindowStart(ON, TUESDAY, late)).toEqual(at(MONDAY, '20:30'))
+  })
+
+  it('planen tar bara leverantörerna som är inne, och aldrig det som redan varit med', () => {
+    const o = order({ created_at: at(TUESDAY, '10:00').toISOString(), items: [item({ product: garden, quantity: 2 }), item({ product: fdc, quantity: 1 })] })
+    const old = order({ created_at: at(MONDAY, '15:00').toISOString(), items: [item({ product: garden, quantity: 9 })] })
+    const input = {
+      orders: [o, old], duplicates: [], qtyFlagged: new Set<string>(), vendors: all, lastSends: LAST,
+      since: (v: string) => autoSendWindowStart(ON, TUESDAY, all.find(x => x.name === v)),
+      include: (v: string) => inSendRun(['send:g1'], all.find(x => x.name === v), TUESDAY),
+    }
+    expect(planAutoSend(input).map(d => [d.orderId, d.vendor])).toEqual([[old.id, 'Gården Malmö'], [o.id, 'Gården Malmö']])
+    // Gårdagens order var med i gårdagens utskick, innan tiden flyttades
+    expect(planAutoSend({ ...input, handled: new Set([`${old.id}|Gården Malmö`]) }).map(d => d.orderId)).toEqual([o.id])
+  })
+
+  it('order efter utskicket: följer med i morgon; före en passerad tid: för hand', () => {
+    const after = order({ created_at: at(TUESDAY, '15:00').toISOString(), items: [item({ product: garden, quantity: 2 }), item({ product: nassim, quantity: 1 })] })
+    const before = order({ created_at: at(TUESDAY, '09:00').toISOString(), items: [item({ product: garden, quantity: 2 })] })
+    const input = { orders: [after, before], duplicates: [], qtyFlagged: new Set<string>(), vendors: all, lastSends: LAST }
+    const opts = { settings: ON, now: at(TUESDAY, '15:30'), ran: new Set<string>() }
+    expect(lateAutoSends(input, opts)).toEqual([
+      { orderId: before.id, vendor: 'Gården Malmö', next: null },
+      { orderId: after.id, vendor: 'Gården Malmö', next: '14:00' },
+    ])
   })
 })
 
@@ -205,6 +287,11 @@ describe('autoSendSummary', () => {
       .toEqual({ title: 'Torrkörning: inget skickades', body: '4 skulle ha skickats · 0 dubbletter väntar · 0 saknas · 2 för hand' })
   })
 
+  it('egen utskickstid: leverantörens namn först', () => {
+    expect(autoSendSummary({ sent: 1, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0 }, false, ['Gården Malmö']).body)
+      .toBe('Gården Malmö: 1 skickad · 0 dubbletter väntar · 0 saknas')
+  })
+
   it('Macen av: säger vilka som inte fick sitt SMS', () => {
     expect(autoSendSummary({ sent: 2, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, macOff: ['Kho', 'Gustav'] }, false))
       .toEqual({
@@ -217,6 +304,7 @@ describe('autoSendSummary', () => {
 })
 
 describe('kortet: Skickas 20:30 eller Done', () => {
+  const timeOf = () => '20:30'
   const plan: AutoSendDecision[] = [
     { orderId: 'a', locationId: 'L', vendor: 'FDC', action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null },
     { orderId: 'b', locationId: 'L', vendor: 'FDC', action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null },
@@ -224,11 +312,11 @@ describe('kortet: Skickas 20:30 eller Done', () => {
   ]
 
   it('"Skickas 20:30" bara när allt på ordern mailas på riktigt', () => {
-    const live = cardAutoSendMap({ time: '20:30', dryRun: false, ran: false, plan, rows: [] })
+    const live = cardAutoSendMap({ timeOf, dryRun: false, plan, rows: [] })
     expect(replacesDone(live.get('a')!)).toBe(true)
     expect(replacesDone(live.get('b')!)).toBe(false)
     expect(live.get('b')!.held).toEqual([{ vendor: 'Kho', reason: 'skickas via SMS' }])
-    const dry = cardAutoSendMap({ time: '20:30', dryRun: true, ran: false, plan, rows: [] })
+    const dry = cardAutoSendMap({ timeOf, dryRun: true, plan, rows: [] })
     expect(replacesDone(dry.get('a')!)).toBe(false)
   })
 
@@ -237,9 +325,34 @@ describe('kortet: Skickas 20:30 eller Done', () => {
       { order_id: 'a', vendor: 'FDC', status: 'sent' as const, reason: null, contact_value: 'x@y', error: null },
       { order_id: 'b', vendor: 'FDC', status: 'held' as const, reason: 'done', contact_value: null, error: null },
     ]
-    const after = cardAutoSendMap({ time: '20:30', dryRun: false, ran: true, plan, rows })
-    expect(after.get('a')!.results).toEqual([{ vendor: 'FDC', channel: 'email', status: 'sent', error: null, to: 'x@y' }])
+    const after = cardAutoSendMap({ timeOf, dryRun: false, plan: plan.filter(d => d.vendor === 'FDC'), rows })
+    expect(after.get('a')!.results).toEqual([{ vendor: 'FDC', channel: 'email', status: 'sent', error: null, to: 'x@y', time: '20:30' }])
+    expect(after.get('a')!.planned).toEqual([])
     expect(after.has('b')).toBe(false)
+  })
+})
+
+describe('kortet med olika utskickstider', () => {
+  const timeOf = (v: string) => (v === 'Gården Malmö' ? '14:00' : '20:30')
+  const send = (vendor: string): AutoSendDecision =>
+    ({ orderId: 'a', locationId: 'L', vendor, action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null })
+  const sent = { order_id: 'a', vendor: 'Gården Malmö', status: 'sent' as const, reason: null, contact_value: 'x@y', error: null }
+
+  it('en leverantör skickad, en väntar: knappen säger den återstående tiden', () => {
+    const card = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], rows: [sent] }).get('a')!
+    expect(card.results[0].time).toBe('14:00')
+    expect(joinTimes(card.planned.map(p => p.time))).toBe('20:30')
+    expect(replacesDone(card)).toBe(true)
+    const failed = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], rows: [{ ...sent, status: 'failed' }] }).get('a')!
+    expect(replacesDone(failed)).toBe(false)
+  })
+
+  it('två klockslag, och en leverantör som missade dagens utskick', () => {
+    const both = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC'), send('Gården Malmö')], rows: [] }).get('a')!
+    expect(joinTimes(both.planned.map(p => p.time))).toBe('14:00 och 20:30')
+    const late = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], late: [{ orderId: 'a', vendor: 'Gården Malmö', next: '14:00' }], rows: [] }).get('a')!
+    expect(late.late).toEqual([{ vendor: 'Gården Malmö', time: '14:00', next: '14:00' }])
+    expect(replacesDone(late)).toBe(false)
   })
 })
 

@@ -766,7 +766,7 @@ export interface FlowStep {
   minutesLeft: number | null
 }
 
-export function flowSteps(settings: FlowSettings, now: Date, doneKeys: ReadonlySet<StepKey> = new Set()): FlowStep[] {
+export function flowSteps(settings: FlowSettings, now: Date, doneKeys: ReadonlySet<string> = new Set()): FlowStep[] {
   const times = timesFor(settings, stockholmDay(now))
   const nowMin = toMinutes(stockholmClock(now))
   let nextFound = false
@@ -1074,27 +1074,116 @@ export function stockholmInstant(day: string, time: string): Date {
   return new Date(t)
 }
 
-/** Dagens utskick tar ordrar lagda sedan gårdagens utskickstid. */
-export function autoSendWindowStart(settings: FlowSettings, day: string): Date {
+/** Leverantörens egna utskickstider (vendors, migration 048). Tom = den vanliga tiden. */
+export interface VendorSendTimes {
+  id?: string
+  name: string
+  send_weekday?: string | null
+  send_weekend?: string | null
+  /** När tiden senast ändrades (sätts av databasen) */
+  send_changed_at?: string | null
+}
+
+/** Leverantörens egen utskickstid den dagen, eller null om den vanliga gäller. */
+export const ownSendTime = (vendor: VendorSendTimes | null | undefined, day: string): string | null =>
+  (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null
+
+/** "14:00 · helg 11:00", "14:00 vardag", eller null när den vanliga tiden gäller alla dagar. */
+export function ownTimesText(v: VendorSendTimes): string | null {
+  if (v.send_weekday && v.send_weekend) return v.send_weekday === v.send_weekend ? v.send_weekday : `${v.send_weekday} · helg ${v.send_weekend}`
+  if (v.send_weekday) return `${v.send_weekday} vardag`
+  if (v.send_weekend) return `${v.send_weekend} helg`
+  return null
+}
+
+/** Klockslaget då leverantörens ordrar skickas den dagen. */
+export const sendTimeFor = (settings: FlowSettings, vendor: VendorSendTimes | null | undefined, day: string): string =>
+  ownSendTime(vendor, day) ?? timesFor(settings, day).send
+
+/**
+ * Steget i order_flow_runs som skickar leverantören den dagen: 'send' för alla med vanlig tid,
+ * 'send:<id>' för den som har en egen. Varje steg körs högst en gång per dag.
+ */
+export const sendStepKey = (vendor: VendorSendTimes | null | undefined, day: string): string =>
+  vendor?.id && ownSendTime(vendor, day) ? `send:${vendor.id}` : 'send'
+
+/**
+ * Dagens utskick tar ordrar lagda sedan gårdagens utskickstid. Har leverantören en egen tid gäller
+ * den tidigaste av den egna och den vanliga: då faller inget bort dagen efter att tiden flyttats.
+ * (Det som redan var med i gårdagens utskick sorteras bort med `handled` i planAutoSend.)
+ */
+export function autoSendWindowStart(settings: FlowSettings, day: string, vendor?: VendorSendTimes | null): Date {
   const prev = addDays(day, -1)
-  return stockholmInstant(prev, timesFor(settings, prev).send)
+  const usual = timesFor(settings, prev).send
+  const own = ownSendTime(vendor, prev)
+  return stockholmInstant(prev, own && own < usual ? own : usual)
 }
 
 /**
- * Ska utskicket köras nu? Samma regler som påminnelserna: från utskickstiden och
- * STEP_GRACE_MINUTES framåt, högst en gång per dag, och inte om tiden flyttades i dag efter
- * att den passerat.
+ * Läget för ett utskick i dag. 'due' = ska köras nu: från utskickstiden och STEP_GRACE_MINUTES
+ * framåt, högst en gång per dag. 'passed' = tiden gick förbi utan utskick, t.ex. för att den
+ * flyttades i dag till ett klockslag som redan passerat; då väntar utskicket till i morgon.
  */
-export function dueSendStep(
-  settings: FlowSettings, now: Date, handled: ReadonlySet<StepKey>, timesChangedAt: Date | string | null = null,
-): boolean {
-  if (!settings.autoSend || handled.has('send')) return false
-  const today = stockholmDay(now)
+export type SendPhase = 'later' | 'due' | 'passed' | 'ran'
+
+function sendPhase(time: string, now: Date, ran: boolean, changedAt: Date | string | null | undefined): SendPhase {
+  if (ran) return 'ran'
   const nowMin = toMinutes(stockholmClock(now))
-  const t = toMinutes(timesFor(settings, today).send)
-  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1
-  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t
+  const t = toMinutes(time)
+  if (nowMin < t) return 'later'
+  const changedMin = changedAt && stockholmDay(changedAt) === stockholmDay(now) ? toMinutes(stockholmClock(changedAt)) : -1
+  return nowMin < t + STEP_GRACE_MINUTES && changedMin < t ? 'due' : 'passed'
 }
+
+/** Läget för leverantörens utskick i dag (eget steg eller det vanliga). */
+export function vendorSendPhase(
+  settings: FlowSettings, vendor: VendorSendTimes | null | undefined, now: Date, handled: ReadonlySet<string>,
+  timesChangedAt: Date | string | null = null,
+): SendPhase {
+  const today = stockholmDay(now)
+  const own = ownSendTime(vendor, today)
+  return sendPhase(own ?? timesFor(settings, today).send, now, handled.has(sendStepKey(vendor, today)),
+    own ? vendor?.send_changed_at : timesChangedAt)
+}
+
+/** Ska det vanliga utskicket (alla utan egen tid) köras nu? */
+export function dueSendStep(
+  settings: FlowSettings, now: Date, handled: ReadonlySet<string>, timesChangedAt: Date | string | null = null,
+): boolean {
+  return settings.autoSend && vendorSendPhase(settings, null, now, handled, timesChangedAt) === 'due'
+}
+
+export interface DueSends {
+  /** Stegen att markera i order_flow_runs: 'send' och/eller 'send:<id>' */
+  steps: string[]
+  /** Leverantörer vars egen tid är inne */
+  vendors: string[]
+  /** Det vanliga utskicket är inne */
+  main: boolean
+}
+
+/** Alla utskick som ska köras nu: det vanliga och leverantörer med egen tid. */
+export function dueSends(
+  settings: FlowSettings, now: Date, handled: ReadonlySet<string>, timesChangedAt: Date | string | null,
+  vendors: VendorSendTimes[],
+): DueSends {
+  if (!settings.autoSend) return { steps: [], vendors: [], main: false }
+  const today = stockholmDay(now)
+  const own = vendors.filter(v => v.id && ownSendTime(v, today) && vendorSendPhase(settings, v, now, handled) === 'due')
+  const main = dueSendStep(settings, now, handled, timesChangedAt)
+  return {
+    steps: [...(main ? ['send'] : []), ...own.map(v => sendStepKey(v, today))],
+    vendors: own.map(v => v.name),
+    main,
+  }
+}
+
+/**
+ * Är leverantören med i utskicket som körs nu? `steps` är stegen som det här anropet fick låsa.
+ * En leverantör med egen tid i dag går aldrig med i det vanliga utskicket.
+ */
+export const inSendRun = (steps: readonly string[], vendor: VendorSendTimes | null | undefined, day: string): boolean =>
+  steps.includes(sendStepKey(vendor, day))
 
 export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off'
 
@@ -1109,8 +1198,7 @@ export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
   mac_off: 'Macen var av, SMS:et skickades inte',
 }
 
-export interface AutoVendorInfo {
-  name: string
+export interface AutoVendorInfo extends VendorSendTimes {
   contacts?: { type: string; value: string; label?: string | null }[] | null
   email?: string | null
   phone?: string | null
@@ -1190,8 +1278,12 @@ export interface AutoSendDecision {
 
 export interface AutoSendInput {
   orders: OrderWithDetails[]
-  /** Ordrar lagda före det här ögonblicket är inte med (autoSendWindowStart) */
-  since: Date
+  /** Ordrar lagda före det här ögonblicket är inte med (autoSendWindowStart), per leverantör */
+  since: Date | ((vendor: string) => Date)
+  /** Bara de här leverantörerna (egna utskickstider). Utelämnad = alla. */
+  include?: (vendor: string) => boolean
+  /** `${orderId}|${vendor}` som redan varit med i ett utskick: skickas aldrig en gång till */
+  handled?: ReadonlySet<string>
   duplicates: DuplicateGroup[]
   /** `${orderId}|${vendor}` med varningen "Ovanligt antal" */
   qtyFlagged: ReadonlySet<string>
@@ -1207,23 +1299,25 @@ export interface AutoSendInput {
  * Dubbletter och "Ovanligt antal" hålls alltid kvar tills någon har valt. Flera ordrar till samma
  * leverantör blir ett meddelande (groupAutoSends).
  */
-export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends, macSms = false }: AutoSendInput): AutoSendDecision[] {
+export function planAutoSend({
+  orders, since, include, handled, duplicates, qtyFlagged, vendors, lastSends, macSms = false,
+}: AutoSendInput): AutoSendDecision[] {
   const vendorByName = new Map(vendors.map(v => [v.name, v]))
   const lastByVendor = new Map(lastSends.map(l => [l.vendor_name, l]))
   const dup = new Set(duplicates.flatMap(g => g.orderIds.map(id => `${id}|${g.vendor}`)))
-  const sinceIso = since.toISOString()
+  const sinceOf = typeof since === 'function' ? since : () => since
 
   const out: AutoSendDecision[] = []
-  const open = orders
-    .filter(o => isOpenOrder(o) && new Date(o.created_at).toISOString() >= sinceIso)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+  const open = orders.filter(isOpenOrder).sort((a, b) => a.created_at.localeCompare(b.created_at))
   for (const order of open) {
     const done = new Set(order.done_vendors ?? [])
     const names = [...new Set(order.items.map(effectiveVendor).filter((v): v is string => !!v && !done.has(v)))].sort()
     for (const vendor of names) {
+      const key = `${order.id}|${vendor}`
+      if (include && !include(vendor)) continue
+      if (handled?.has(key) || new Date(order.created_at) < sinceOf(vendor)) continue
       if (vendorLines(order, vendor).size === 0) continue
       const base = { orderId: order.id, locationId: order.location_id, vendor }
-      const key = `${order.id}|${vendor}`
       const hold = (reason: AutoHoldReason): AutoSendDecision =>
         ({ ...base, action: 'hold', reason, channel: null, contact: null, contactLabel: null })
       if (dup.has(key)) { out.push(hold('duplicate')); continue }
@@ -1235,6 +1329,36 @@ export function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, l
     }
   }
   return out
+}
+
+/**
+ * Öppna ordrar vars leverantör redan har haft sitt utskick i dag (eller vars tid passerade utan
+ * utskick). `next` = klockslaget i morgon om ordern följer med då, null = måste skickas för hand.
+ * Leverantörer som ändå skickas för hand är inte med.
+ */
+export function lateAutoSends(input: Omit<AutoSendInput, 'since' | 'include'>, opts: {
+  settings: FlowSettings
+  now: Date
+  /** Stegen som körts i dag (order_flow_runs) */
+  ran: ReadonlySet<string>
+  timesChangedAt?: string | null
+}): { orderId: string; vendor: string; next: string | null }[] {
+  const today = stockholmDay(opts.now)
+  const tomorrow = addDays(today, 1)
+  const byName = new Map(input.vendors.map(v => [v.name, v]))
+  const phase = (v: string) => vendorSendPhase(opts.settings, byName.get(v), opts.now, opts.ran, opts.timesChangedAt)
+  const created = new Map(input.orders.map(o => [o.id, new Date(o.created_at)]))
+  return planAutoSend({
+    ...input,
+    since: v => autoSendWindowStart(opts.settings, today, byName.get(v)),
+    include: v => phase(v) === 'ran' || phase(v) === 'passed',
+  }).filter(d => d.action === 'send').map(d => ({
+    orderId: d.orderId,
+    vendor: d.vendor,
+    next: created.get(d.orderId)! >= autoSendWindowStart(opts.settings, tomorrow, byName.get(d.vendor))
+      ? sendTimeFor(opts.settings, byName.get(d.vendor), tomorrow)
+      : null,
+  }))
 }
 
 export interface AutoSendCounts {
@@ -1255,8 +1379,11 @@ export interface AutoSendCounts {
   macOff?: string[]
 }
 
-/** Pushen till backoffice efter utskicket: "3 skickade · 1 dubblett väntar · 2 saknas". */
-export function autoSendSummary(c: AutoSendCounts, dryRun: boolean): { title: string; body: string } {
+/**
+ * Pushen till backoffice efter utskicket: "3 skickade · 1 dubblett väntar · 2 saknas".
+ * `vendors` = leverantörerna när utskicket bara gällde dem med egen tid; namnen står då först.
+ */
+export function autoSendSummary(c: AutoSendCounts, dryRun: boolean, vendors: string[] = []): { title: string; body: string } {
   const macOff = c.macOff ?? []
   const waiting = c.smsWaiting ?? 0
   const parts = [
@@ -1273,6 +1400,6 @@ export function autoSendSummary(c: AutoSendCounts, dryRun: boolean): { title: st
       : c.failed > 0 ? 'Utskick klart, men något misslyckades'
       : macOff.length > 0 ? 'Utskick klart, men Macen var av'
       : 'Beställningarna är skickade',
-    body: parts.join(' · '),
+    body: `${vendors.length ? `${vendors.join(', ')}: ` : ''}${parts.join(' · ')}`,
   }
 }

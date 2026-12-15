@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNow } from '../../../hooks/useNow'
-import { Check, ArrowRight } from 'lucide-react'
+import { Check, ArrowRight, Clock } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { confirmDialog } from '../../../store/confirmStore'
 import { useUpdateFlowSettings } from '../../../hooks/useOrderFlow'
@@ -36,17 +36,21 @@ function StepPill({ step, settings }: { step: FlowStep; settings: FlowSettings }
   )
 }
 
+export interface OwnSend { time: string; vendors: string[]; state: 'later' | 'passed' | 'ran' }
+
 interface Props {
   settings: FlowSettings
   missing: number
   duplicates: number
   /** Steg som redan körts i dag (påminnelser/utskick loggas från fas 3) */
-  doneSteps?: ReadonlySet<StepKey>
+  doneSteps?: ReadonlySet<string>
+  /** Leverantörer med egen utskickstid i dag, en grupp per klockslag */
+  ownSends?: OwnSend[]
 }
 
 // Raden "Dagens flöde" överst på /admin/orders: tiderna för påminnelse, kontroll och
 // utskick, räknaren för det som behöver göras, "Ändra tider" och reglaget för automatiskt utskick.
-export default function DailyFlowBar({ settings, missing, duplicates, doneSteps }: Props) {
+export default function DailyFlowBar({ settings, missing, duplicates, doneSteps, ownSends = [] }: Props) {
   const now = useNow()
   const steps = flowSteps(settings, now, doneSteps)
   const update = useUpdateFlowSettings()
@@ -57,7 +61,7 @@ export default function DailyFlowBar({ settings, missing, duplicates, doneSteps 
     if (turningOn && !settings.dryRun) {
       const ok = await confirmDialog({
         title: 'Slå på automatiskt utskick?',
-        message: 'Öppna ordrar utan flagga skickas till leverantörerna vid utskickstiden.',
+        message: 'Öppna ordrar utan flagga skickas till leverantörerna vid utskickstiden, eller leverantörens egen tid.',
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -82,6 +86,20 @@ export default function DailyFlowBar({ settings, missing, duplicates, doneSteps 
         <span key={step.key} className="inline-flex items-center gap-2">
           {i > 0 && <ArrowRight size={12} className="text-slate-300 dark:text-zinc-600" aria-hidden />}
           <StepPill step={step} settings={settings} />
+        </span>
+      ))}
+      {settings.autoSend && ownSends.map(o => (
+        <span
+          key={`${o.time}-${o.state}`}
+          title={o.state === 'ran' ? 'Egen utskickstid: skickat i dag' : o.state === 'passed' ? 'Egen utskickstid: har passerat i dag, gäller från i morgon' : 'Egen utskickstid i dag'}
+          className={`inline-flex items-center gap-1 max-w-full rounded-lg px-2.5 py-1 text-xs font-semibold ${o.state === 'ran'
+            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+            : o.state === 'passed'
+              ? 'bg-slate-50 text-slate-400 dark:bg-zinc-800/60 dark:text-zinc-500'
+              : 'bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200'}`}
+        >
+          {o.state === 'ran' ? <Check size={12} aria-label="Klart" /> : <Clock size={12} aria-hidden />}
+          <span className="truncate">{o.time} {o.vendors.join(', ')}</span>
         </span>
       ))}
       <div className="flex-1" />

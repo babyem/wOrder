@@ -20,7 +20,8 @@
 //
 // Aldrig två gånger: varje order × leverantör får en rad i order_auto_sends (unik per dag) INNAN
 // något skickas. Finns raden redan är ordern inte med. Går något fel mitt i blir raden kvar som
-// "sending": hellre ett missat utskick (syns på tavlan) än en dubbelbeställning.
+// "sending": hellre ett missat utskick (syns på tavlan) än en dubbelbeställning. En order som
+// fick en rad en tidigare dag är inte heller med, även om leverantörens utskickstid flyttats.
 
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
 import { pushTo } from "./orderFlowServer.js";
@@ -78,13 +79,16 @@ const num = v => Number(v);
 
 /** Allt utskicket behöver utöver dagens läge: hela ordrarna, leverantörerna, historiken. */
 async function loadSendData(ctx) {
-  const since = autoSendWindowStart(ctx.settings, ctx.day);
   const tenDaysAgo = new Date(ctx.now.getTime() - 10 * 86_400_000).toISOString();
-  const [orders, vendors, lastSends, dismissed] = await Promise.all([
+  // Fönstret börjar vid gårdagens utskick, och det kan ha varit olika för olika leverantörer
+  const vendors = await sbSelect("vendors", "select=*");
+  const vendorByName = new Map(vendors.map(v => [v.name, v]));
+  const since = vendor => autoSendWindowStart(ctx.settings, ctx.day, vendorByName.get(vendor));
+  const earliest = new Date(Math.min(since(null).getTime(), ...vendors.map(v => since(v.name).getTime())));
+  const [orders, lastSends, dismissed] = await Promise.all([
     sbSelect("orders",
       "select=*,location:locations(id,name),items:order_items(*,product:products(*))" +
-      `&deleted_at=is.null&status=eq.pending&created_at=gte.${encodeURIComponent(since.toISOString())}`),
-    sbSelect("vendors", "select=*"),
+      `&deleted_at=is.null&status=eq.pending&created_at=gte.${encodeURIComponent(earliest.toISOString())}`),
     sbRpc("vendor_last_sends"),
     sbSelect("order_duplicate_dismissals", `select=group_key&created_at=gte.${encodeURIComponent(tenDaysAgo)}`),
   ]);
@@ -101,7 +105,12 @@ async function loadSendData(ctx) {
     : [];
   const qtyFlagged = new Set(flagOrders(orders, history, "normal").map(f => `${f.orderId}|${f.vendor}`));
   const duplicates = findDuplicates(orders, new Set(dismissed.map(d => d.group_key)));
-  return { since, orders, vendors, lastSends, duplicates, qtyFlagged };
+  // Var ordern med i ett utskick en tidigare dag (även kvarhållen eller oklar) skickas den inte nu
+  const earlier = orders.length
+    ? await sbSelect("order_auto_sends", `select=order_id,vendor&day=lt.${ctx.day}&order_id=in.(${orders.map(o => o.id).join(",")})`)
+    : [];
+  const handled = new Set(earlier.map(r => `${r.order_id}|${r.vendor}`));
+  return { since, earliest, handled, orders, vendors, lastSends, duplicates, qtyFlagged };
 }
 
 /** Ordern kan ha skickats för hand medan klockan räknade. Då rör vi den inte. */
@@ -124,12 +133,13 @@ async function waitForMac(jobIds, waitMs) {
 /**
  * Kör utskicket. `preview` (?dry=1 på klockan) räknar bara ut och skriver ingenting alls.
  * `missing` = butik × leverantör som väntas men saknas (till sammanfattningen).
+ * `include` = vilka leverantörer utskicket gäller (egna utskickstider); utelämnad = alla.
  * Returnerar ett resultat per meddelande (och per kvarhållen order) och räknarna till sammanfattningen.
  */
-export async function runAutoSend(ctx, { preview = false, missing = 0, macWaitMs = MAC_WAIT_MS } = {}) {
+export async function runAutoSend(ctx, { preview = false, missing = 0, include, macWaitMs = MAC_WAIT_MS } = {}) {
   const dryRun = !!ctx.settings.dryRun;
   const data = await loadSendData(ctx);
-  const plan = planAutoSend({ ...data, macSms: !!ctx.settings.macSms });
+  const plan = planAutoSend({ ...data, include, macSms: !!ctx.settings.macSms });
   const orderById = new Map(data.orders.map(o => [o.id, o]));
   const vendorByName = new Map(data.vendors.map(v => [v.name, v]));
   // Butikerna i texten i samma ordning som kolumnerna på tavlan (bokstavsordning)
@@ -138,7 +148,10 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, macWaitMs
   );
 
   const results = [];
-  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: data.duplicates.length, missing, smsWaiting: 0, macOff: [] };
+  // Dubblettgrupper som hålls kvar i just det här utskicket
+  const heldDup = new Set(plan.filter(d => d.reason === "duplicate").map(d => `${d.orderId}|${d.vendor}`));
+  const duplicates = data.duplicates.filter(g => g.orderIds.some(id => heldDup.has(`${id}|${g.vendor}`))).length;
+  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates, missing, smsWaiting: 0, macOff: [] };
   const where = d => orderById.get(d.orderId)?.location?.name ?? "";
   const base = d => ({ day: ctx.day, order_id: d.orderId, location_id: d.locationId, vendor: d.vendor });
 
@@ -269,15 +282,25 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, macWaitMs
     if (reported.length) await sbUpdate("mac_sms_jobs", idIn(reported), { notified_at: isoNow() }).catch(() => {});
   }
 
-  return { dryRun, since: data.since.toISOString(), counts, results };
+  return { dryRun, since: data.earliest.toISOString(), counts, results };
 }
 
-/** Sammanfattningen till backoffice (alla enheter som har notiser på): länkar till tavlan. */
-export async function notifyAdmins(counts, dryRun) {
+/**
+ * Sammanfattningen till backoffice (alla enheter som har notiser på): länkar till tavlan.
+ * `vendors` = utskicket gällde bara de här leverantörerna (egen tid). Hände ingenting och saknas
+ * ingenting skickas då ingen notis.
+ */
+export async function notifyAdmins(counts, dryRun, vendors = []) {
+  const { sent, failed, dry, manual, duplicates, missing, smsWaiting, macOff } = counts;
+  if (vendors.length && !(sent + failed + dry + manual + duplicates + missing + smsWaiting + macOff.length)) {
+    return { sent: 0, skipped: true };
+  }
   const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
   if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
-  const { title, body } = autoSendSummary(counts, dryRun);
-  return pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag: "auto-send" }, "push_subscriptions");
+  const { title, body } = autoSendSummary(counts, dryRun, vendors);
+  // Egen tagg per leverantör: kvällens notis ska inte ersätta en tidigare
+  const tag = vendors.length ? `auto-send-${vendors.join("-")}` : "auto-send";
+  return pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag }, "push_subscriptions");
 }
 
 /**

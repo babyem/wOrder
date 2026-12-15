@@ -15,7 +15,7 @@ import { formatSplitText } from '../../lib/vendorSplit'
 import { sendLocationName } from '../../lib/vendorMerge'
 import { orderEmail } from '../../lib/orderEmail'
 import AutoSendLine from './flow/AutoSendLine'
-import { replacesDone, type CardAutoSend } from '../../lib/autoSendCard'
+import { joinTimes, replacesDone, type CardAutoSend } from '../../lib/autoSendCard'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
@@ -1263,7 +1263,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           {showLocation && <span className="text-xs text-slate-400 dark:text-zinc-500 truncate">· {locationName}</span>}
           {order.admin_note && <AlertCircle size={12} className="text-red-400 shrink-0" aria-label="Har anteckning" />}
           <span className="ml-auto text-[11px] text-slate-400 dark:text-zinc-500 truncate max-w-[45%] pl-2">
-            {autoSend?.results.some(r => r.status === 'sent') ? `Skickad automatiskt ${autoSend.time}` : vendorsText}
+            {autoSend?.results.some(r => r.status === 'sent') ? `Skickad automatiskt ${joinTimes(autoSend.results.filter(r => r.status === 'sent').map(r => r.time))}` : vendorsText}
           </span>
           <ChevronRight size={13} className="text-slate-300 dark:text-zinc-600 shrink-0" />
         </button>
@@ -1539,11 +1539,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
           </AnimatePresence>
           {isPending && autoSend && replacesDone(autoSend) ? (
             <div className="w-full flex items-stretch rounded-b-2xl bg-indigo-600 text-white text-xs font-semibold border-t border-black/5 dark:border-transparent overflow-hidden">
-              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Skickas automatiskt till ${autoSend.planned.join(', ')}`}>
-                <Clock size={12} /> Skickas {autoSend.time}
+              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Skickas automatiskt till ${autoSend.planned.map(p => p.vendor).join(', ')}`}>
+                <Clock size={12} className="shrink-0" /> Skickas {joinTimes(autoSend.planned.map(p => p.time), ' / ')}
               </span>
               <button
-                onClick={() => setShowNotifyVendor(autoSend.planned[0])}
+                onClick={() => setShowNotifyVendor(autoSend.planned[0].vendor)}
                 className="px-4 py-2 border-l border-white/20 hover:bg-indigo-700 transition-colors"
               >
                 Skicka nu

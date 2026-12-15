@@ -10,7 +10,7 @@ import { sendSms, smsConfigured } from "./elks.js";
 import {
   DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
   resolveRestaurant, reminderMessage, reminderSms, reminderPath, toE164, findByName, smsFallbackDue,
-  SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSendStep,
+  SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSends,
 } from "./orderFlow.gen.js";
 
 const APP_URL = (process.env.PUBLIC_APP_URL || "https://worder.woso.se").replace(/\/$/, "");
@@ -38,20 +38,24 @@ export function smsEnabled(settings) {
 }
 
 /**
- * Det lilla som behövs för att avgöra om klockan har något att göra: inställningarna och dagens
- * körda steg (två små frågor). Resten (loadDay) hämtas bara när ett steg faktiskt ska köras.
+ * Det lilla som behövs för att avgöra om klockan har något att göra: inställningarna, dagens
+ * körda steg och leverantörerna med egen utskickstid (tre små frågor). Resten (loadDay) hämtas
+ * bara när ett steg faktiskt ska köras. Går tiderna inte att läsa avbryts anropet: annars hade
+ * en leverantör med egen tid kunnat följa med i det vanliga utskicket.
  */
 export async function loadFlowState(now = new Date()) {
   const day = stockholmDay(now);
-  const [settingsRows, runs] = await Promise.all([
+  const [settingsRows, runs, sendTimes] = await Promise.all([
     sbSelect("order_automation_settings", "select=*&id=eq.1"),
     sbSelect("order_flow_runs", `select=step,status&day=eq.${day}`),
+    sbSelect("vendors",
+      "select=id,name,send_weekday,send_weekend,send_changed_at&or=(send_weekday.not.is.null,send_weekend.not.is.null)"),
   ]);
   const settings = settingsFromRow(settingsRows[0]);
   const handled = new Set(runs.map(r => r.step));
   const due = dueReminderStep(settings, now, handled, settings.timesChangedAt);
-  const sendDue = dueSendStep(settings, now, handled, settings.timesChangedAt);
-  return { day, settings, runs, due, sendDue, sms: smsEnabled(settings) };
+  const sendDue = dueSends(settings, now, handled, settings.timesChangedAt, sendTimes);
+  return { day, settings, runs, due, sendDue, sendTimes, sms: smsEnabled(settings) };
 }
 
 // Schema-appen (PersonalKollen) läses bara, med anon-nyckeln: dagens pass, restaurangerna och

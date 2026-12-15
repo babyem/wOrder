@@ -21,9 +21,10 @@ import {
   useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
   useVendorLastSends, useMacHelperStatus, usePairMacHelper, useUnpairMacHelper, macIsOnline, type MacHelperStatus,
 } from '../../hooks/useOrderFlow'
-import { toE164, SMS_FALLBACK_AVAILABLE, autoSendRoute, AUTO_HOLD_TEXT, type AutoRoute } from '../../lib/orderFlow'
+import { toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT, type AutoRoute, type FlowSettings } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
+import VendorTimeModal from '../../components/admin/flow/VendorTimeModal'
 import {
   useAdminLocations, useAdminEmployees,
   useCreateLocation, useCreateEmployee, useUpdateEmployee, useDeleteEmployee, useDeleteLocation,
@@ -352,8 +353,9 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
   )
 }
 
-function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, onDelete }: {
-  id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]; route: AutoRoute; onDelete: () => void
+function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_weekday, send_weekend, flow, route, onDelete }: {
+  id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]
+  send_weekday?: string | null; send_weekend?: string | null; flow: FlowSettings; route: AutoRoute; onDelete: () => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.5 : 1 }
@@ -365,6 +367,9 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, 
   const [editing, setEditing] = useState<string | null>(null)   // kontakt-id som redigeras
   const [adding, setAdding] = useState<ContactType | null>(null)
   const [splitOpen, setSplitOpen] = useState(false)
+  const [timeOpen, setTimeOpen] = useState(false)
+  const times = { id, name, send_weekday, send_weekend }
+  const ownTimes = ownTimesText(times)
 
   const saveName = () => {
     const trimmed = nameVal.trim()
@@ -487,6 +492,18 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, route, 
             {split_rules.length ? `Delas: ${split_rules.map(r => r.label).join(', ')}` : 'Dela upp'}
           </button>
           <SplitRulesModal open={splitOpen} onClose={() => setSplitOpen(false)} vendorId={id} vendorName={name} rules={split_rules} />
+          {/* Utskickstiden betyder bara något när leverantören skickas automatiskt */}
+          {(route.kind !== 'hold' || ownTimes) && (
+            <button
+              onClick={() => setTimeOpen(true)}
+              title="Egen tid för det automatiska utskicket"
+              className={ownTimes ? pillOnCls : pillCls}
+            >
+              <Clock size={13} />
+              Skickas: {ownTimes ?? 'vanlig tid'}
+            </button>
+          )}
+          <VendorTimeModal vendor={timeOpen ? times : null} onClose={() => setTimeOpen(false)} settings={flow} />
         </div>
       </div>
       <button onClick={onDelete} aria-label={`Ta bort ${name}`} title="Ta bort leverantör" className={`${iconBtnDangerCls} mt-0.5`}>
@@ -566,6 +583,9 @@ function VendorsTab() {
                       contacts={vendorContacts(v)}
                       hide_unit={v.hide_unit}
                       split_rules={v.split_rules ?? []}
+                      send_weekday={v.send_weekday}
+                      send_weekend={v.send_weekend}
+                      flow={flow?.settings ?? DEFAULT_FLOW_SETTINGS}
                       route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), macSms)}
                       onDelete={() => { void handleDelete(v.id, v.name) }}
                     />
@@ -901,6 +921,7 @@ function OrderFlowTab() {
   const { data: lastSends } = useVendorLastSends()
   const { data: macStatus } = useMacHelperStatus()
   const [editingTimes, setEditingTimes] = useState(false)
+  const [timeVendorId, setTimeVendorId] = useState<string | null>(null)
   if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
   if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
@@ -924,7 +945,7 @@ function OrderFlowTab() {
     if (!autoSend && !dryRun) {
       const ok = await confirmDialog({
         title: 'Slå på automatiskt utskick?',
-        message: `Öppna ordrar utan flagga skickas till leverantörerna ${weekday.send} (helg ${weekend.send}), ett meddelande per leverantör.`,
+        message: `Öppna ordrar utan flagga skickas till leverantörerna ${weekday.send} (helg ${weekend.send}), ett meddelande per leverantör.${ownNote}`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -936,7 +957,7 @@ function OrderFlowTab() {
     if (dryRun) {
       const ok = await confirmDialog({
         title: 'Stäng av torrkörningen?',
-        message: `Från nästa utskick mailas ordrarna på riktigt till leverantörerna${autoSend ? `, ${weekday.send} (helg ${weekend.send})` : ' när automatiskt utskick är på'}. Kolla gärna Logg först: där står vad torrkörningen skulle ha skickat.`,
+        message: `Från nästa utskick mailas ordrarna på riktigt till leverantörerna${autoSend ? `, ${weekday.send} (helg ${weekend.send})` : ' när automatiskt utskick är på'}. Kolla gärna Logg först: där står vad torrkörningen skulle ha skickat.${ownNote}`,
         confirmLabel: 'Skicka på riktigt',
         danger: true,
       })
@@ -959,11 +980,15 @@ function OrderFlowTab() {
 
   // Vilka leverantörer som kan mailas automatiskt: samma bedömning som utskicket gör
   const lastByVendor = new Map((lastSends ?? []).map(l => [l.vendor_name, l]))
-  const allRoutes = (vendors ?? []).map(v => ({ name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
+  const allRoutes = (vendors ?? []).map(v => ({ vendor: v, name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
   const routes = allRoutes.map(r => ({ ...r, route: shownRoute(r.route, macSms) }))
   const autoVendors = routes.filter(r => r.route.kind === 'email')
   const smsVendors = routes.filter(r => r.route.kind === 'sms')
   const manualVendors = routes.filter(r => r.route.kind === 'hold')
+  // Egen utskickstid kan väljas för allt som skickas automatiskt (och visas om den redan är vald)
+  const timed = routes.filter(r => r.route.kind !== 'hold' || ownTimesText(r.vendor))
+  const timeVendor = timed.find(r => r.vendor.id === timeVendorId)?.vendor ?? null
+  const ownNote = timed.some(r => ownTimesText(r.vendor)) ? ' Leverantörer med egen utskickstid skickas på sin tid.' : ''
   // Leverantörerna som skulle få SMS om brytaren slogs på
   const smsCandidates = allRoutes.filter(r => r.route.kind === 'sms')
   const macOnline = macIsOnline(macStatus)
@@ -1105,6 +1130,30 @@ function OrderFlowTab() {
         </div>
       </Section>
 
+      {timed.length > 0 && (
+        <Section title="Utskickstid per leverantör">
+          <p className={`${hintCls} px-1 -mt-1 mb-2`}>
+            Vanlig tid är {weekday.send} (helg {weekend.send}). Tryck på en leverantör för att ge den en egen tid.
+          </p>
+          <div className={`${cardCls} ${rowsCls} overflow-hidden`}>
+            {timed.map(r => {
+              const own = ownTimesText(r.vendor)
+              return (
+                <button key={r.vendor.id} onClick={() => setTimeVendorId(r.vendor.id)}
+                  className="w-full min-h-[52px] px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors">
+                  <span className={`${titleCls} flex-1 min-w-0 truncate`}>{r.name}</span>
+                  <span className={own ? pillOnCls : hintCls}>
+                    {own && <Clock size={13} />}
+                    {own ?? 'Vanlig tid'}
+                  </span>
+                  <ChevronRight size={16} className="shrink-0 text-slate-500 dark:text-zinc-400" />
+                </button>
+              )
+            })}
+          </div>
+        </Section>
+      )}
+
       <Section title="Butiker · vem beställer och när leverantörer väntas">
         <p className={`${hintCls} px-1 -mt-1 mb-2`}>Utan inställning räknas det ur historiken.</p>
         <div className={`${cardCls} overflow-hidden`}>
@@ -1113,6 +1162,7 @@ function OrderFlowTab() {
       </Section>
 
       <TimesModal open={editingTimes} onClose={() => setEditingTimes(false)} settings={data.settings} />
+      <VendorTimeModal vendor={timeVendor} onClose={() => setTimeVendorId(null)} settings={data.settings} />
     </div>
   )
 }

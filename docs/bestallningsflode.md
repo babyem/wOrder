@@ -106,6 +106,13 @@ butik/leverantör/dag (migration 030).
 - Samma klocka (`/api/order-flow-tick`) vid utskickstiden, upp till 30 min efter. Steget `send` i
   `order_flow_runs` körs en gång per dag. Logik i `planAutoSend` (`src/lib/orderFlow.ts`), server i
   `api/_lib/orderAutoSend.js`. Tavlan räknar samma plan i webbläsaren och visar den på korten.
+- **Egen utskickstid per leverantör** (2026-12-15, migration 048): `vendors.send_weekday` och
+  `send_weekend` ('HH:MM', tom = den vanliga tiden). Leverantören körs då som ett eget steg,
+  `send:<vendor-id>` i `order_flow_runs`, och är aldrig med i det vanliga steget `send` den dagen.
+  Flyttas tiden i dag till ett klockslag som passerat gäller den från nästa dag (`send_changed_at`).
+  Fönstret börjar vid den tidigaste av egen och vanlig tid i går, och en order × leverantör med en
+  rad i `order_auto_sends` från en tidigare dag skickas aldrig igen. Ställs in i Settings
+  (Beställningsflöde → Utskickstid per leverantör, eller på leverantören).
 - **Vad som skickas:** öppna ordrar skapade sedan gårdagens utskickstid, per order × leverantör, som
   inte redan är klara. **Bara e-post**, via edge-funktionen `send-email` som Order-knappen. Texten
   byggs av `orderEmail` (`src/lib/orderEmail.ts`), samma funktion som kortet använder: Kho-

@@ -4,13 +4,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // och att samma order aldrig mailas två gånger till samma leverantör.
 
 const SB = "https://sb.test";
-let runAutoSend, macSmsFollowUp, DEFAULT_FLOW_SETTINGS;
+let runAutoSend, macSmsFollowUp, notifyAdmins, flowTick, DEFAULT_FLOW_SETTINGS;
 
 beforeAll(async () => {
   process.env.SUPABASE_URL = SB;
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-key";
   process.env.SUPABASE_ANON_KEY = "anon-key";
-  ({ runAutoSend, macSmsFollowUp } = await import("../orderAutoSend.js"));
+  process.env.CRON_SECRET = "cron-test";
+  ({ runAutoSend, macSmsFollowUp, notifyAdmins } = await import("../orderAutoSend.js"));
+  ({ flowTick } = await import("../orderFlowRoutes.js"));
   ({ DEFAULT_FLOW_SETTINGS } = await import("../orderFlow.gen.js"));
 });
 
@@ -44,7 +46,8 @@ const LAST = [
  * Låtsad Supabase med en riktig unik nyckel på order_auto_sends (day, order_id, vendor), så att
  * två körningar i rad beter sig som mot databasen.
  */
-function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [] } = {}) {
+function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [], vendors = VENDORS, earlier = [], settingsRow = null } = {}) {
+  const runs = new Map();
   const autoRows = new Map();
   const macJobs = new Map(jobs.map(j => [j.id, { ...j }]));
   const calls = [];
@@ -69,7 +72,20 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
     const path = u.slice(`${SB}/rest/v1/`.length);
     if (path.startsWith("orders?select=status")) return json([{ status: "pending", deleted_at: null, done_vendors: doneVendors }]);
     if (path.startsWith("orders?")) return json(orders);
-    if (path.startsWith("vendors?")) return json(VENDORS);
+    if (path.startsWith("vendors?")) return json(path.includes("&or=") ? vendors.filter(v => v.send_weekday || v.send_weekend) : vendors);
+    if (path.startsWith("order_automation_settings")) return json(settingsRow ? [settingsRow] : []);
+    if (path.startsWith("order_flow_runs?on_conflict")) {
+      const fresh = body.filter(r => !runs.has(r.step));
+      for (const r of fresh) runs.set(r.step, { ...r });
+      return json(fresh, 201);
+    }
+    if (path.startsWith("order_flow_runs?select")) return json([...runs.values()]);
+    if (path.startsWith("order_flow_runs?")) {
+      const step = decodeURIComponent(path.match(/step=eq\.([^&]+)/)[1]);
+      Object.assign(runs.get(step), body);
+      return json([runs.get(step)]);
+    }
+    if (path.startsWith("order_auto_sends?select=order_id")) return json(earlier);
     if (path === "rpc/vendor_last_sends") return json(LAST);
     if (path === "rpc/order_item_history") return json([]);
     if (path.startsWith("order_duplicate_dismissals")) return json([]);
@@ -103,7 +119,7 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
     if (path === "rpc/mark_vendor_sent") return json(null);
     return json([]);
   }));
-  return { calls, autoRows, macJobs, emails: () => calls.filter(c => c.url.endsWith("/send-email")) };
+  return { calls, autoRows, macJobs, runs, emails: () => calls.filter(c => c.url.endsWith("/send-email")) };
 }
 
 const ctx = (dryRun, extra = {}) => ({
@@ -232,6 +248,69 @@ describe("runAutoSend", () => {
     expect(db.macJobs.size).toBe(0);
     expect(r.counts.dry).toBe(2);
     expect([...db.autoRows.values()].find(x => x.vendor === "Kho")).toMatchObject({ status: "dry", channel: "sms", body: "Woso Triangeln\n\nRis: 1 st" });
+  });
+});
+
+describe("egen utskickstid per leverantör", () => {
+  const GARDEN_ID = "11111111-1111-4111-8111-111111111111";
+  const EARLY = [{ ...VENDORS[0], id: GARDEN_ID, send_weekday: "14:00", send_weekend: null }, VENDORS[1]];
+  const SETTINGS = {
+    weekday_remind: "10:00", weekday_check: "13:00", weekday_send: "20:30",
+    weekend_remind: "10:00", weekend_check: "11:30", weekend_send: "13:00",
+    board_overview: true, reminders_enabled: false, auto_send: true, dry_run: false, mac_sms: false,
+  };
+  const tick = async clock => {
+    vi.useFakeTimers({ now: new Date(clock), toFake: ["Date"] });
+    const res = { code: 0, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    try { await flowTick({ query: {}, method: "POST", headers: { authorization: "Bearer cron-test" } }, res); }
+    finally { vi.useRealTimers(); }
+    return res;
+  };
+
+  it("leverantören skickas 14:00, resten 20:30, och ingen två gånger", async () => {
+    const db = fakeDb({ vendors: EARLY, settingsRow: SETTINGS });
+    expect((await tick("2026-12-14T12:55:00Z")).body.idle).toBe(true);
+
+    const first = await tick("2026-12-14T13:00:00Z");
+    expect(first.code).toBe(200);
+    expect(db.emails()).toHaveLength(1);
+    expect(first.body.send.counts).toMatchObject({ sent: 1, manual: 0 });
+    expect([...db.autoRows.values()].map(r => r.vendor)).toEqual(["Gården Malmö"]);
+    expect(db.runs.get(`send:${GARDEN_ID}`)).toMatchObject({ status: "done" });
+    expect(db.runs.has("send")).toBe(false);
+
+    expect((await tick("2026-12-14T13:05:00Z")).body.idle).toBe(true);
+
+    const evening = await tick("2026-12-14T19:30:00Z");
+    expect(db.emails()).toHaveLength(1);
+    expect(evening.body.send.counts).toMatchObject({ sent: 0, manual: 1 });
+    expect(db.runs.get("send")).toMatchObject({ status: "done" });
+    expect([...db.autoRows.values()].map(r => r.vendor)).toEqual(["Gården Malmö", "Kho"]);
+  });
+
+  it("går tiderna inte att läsa skickas ingenting", async () => {
+    const db = fakeDb({ vendors: EARLY, settingsRow: SETTINGS });
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((url, opts) => (String(url).includes("/vendors?")
+      ? Promise.resolve(new Response(JSON.stringify({ message: "nere" }), { status: 500 }))
+      : inner(url, opts))));
+    expect((await tick("2026-12-14T19:30:00Z")).code).toBe(500);
+    expect(db.emails()).toHaveLength(0);
+    expect(db.runs.size).toBe(0);
+  });
+
+  it("order som var med i ett tidigare utskick skickas inte när tiden flyttas", async () => {
+    const db = fakeDb({ vendors: EARLY, earlier: [{ order_id: "o-1", vendor: "Gården Malmö" }] });
+    const r = await runAutoSend(ctx(false), { include: v => v === "Gården Malmö" });
+    expect(db.emails()).toHaveLength(0);
+    expect(r.results).toEqual([]);
+  });
+
+  it("ingen notis när leverantörens utskick var tomt och inget saknas", async () => {
+    const db = fakeDb();
+    const zero = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, smsWaiting: 0, macOff: [] };
+    expect(await notifyAdmins(zero, false, ["Gården Malmö"])).toMatchObject({ skipped: true });
+    expect(db.calls).toHaveLength(0);
   });
 });
 

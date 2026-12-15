@@ -936,18 +936,54 @@ function stockholmInstant(day, time) {
   }
   return new Date(t);
 }
-function autoSendWindowStart(settings, day) {
+var ownSendTime = (vendor, day) => (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null;
+function ownTimesText(v) {
+  if (v.send_weekday && v.send_weekend) return v.send_weekday === v.send_weekend ? v.send_weekday : `${v.send_weekday} · helg ${v.send_weekend}`;
+  if (v.send_weekday) return `${v.send_weekday} vardag`;
+  if (v.send_weekend) return `${v.send_weekend} helg`;
+  return null;
+}
+var sendTimeFor = (settings, vendor, day) => ownSendTime(vendor, day) ?? timesFor(settings, day).send;
+var sendStepKey = (vendor, day) => vendor?.id && ownSendTime(vendor, day) ? `send:${vendor.id}` : "send";
+function autoSendWindowStart(settings, day, vendor) {
   const prev = addDays(day, -1);
-  return stockholmInstant(prev, timesFor(settings, prev).send);
+  const usual = timesFor(settings, prev).send;
+  const own = ownSendTime(vendor, prev);
+  return stockholmInstant(prev, own && own < usual ? own : usual);
+}
+function sendPhase(time, now, ran, changedAt) {
+  if (ran) return "ran";
+  const nowMin = toMinutes(stockholmClock(now));
+  const t = toMinutes(time);
+  if (nowMin < t) return "later";
+  const changedMin = changedAt && stockholmDay(changedAt) === stockholmDay(now) ? toMinutes(stockholmClock(changedAt)) : -1;
+  return nowMin < t + STEP_GRACE_MINUTES && changedMin < t ? "due" : "passed";
+}
+function vendorSendPhase(settings, vendor, now, handled, timesChangedAt = null) {
+  const today = stockholmDay(now);
+  const own = ownSendTime(vendor, today);
+  return sendPhase(
+    own ?? timesFor(settings, today).send,
+    now,
+    handled.has(sendStepKey(vendor, today)),
+    own ? vendor?.send_changed_at : timesChangedAt
+  );
 }
 function dueSendStep(settings, now, handled, timesChangedAt = null) {
-  if (!settings.autoSend || handled.has("send")) return false;
-  const today = stockholmDay(now);
-  const nowMin = toMinutes(stockholmClock(now));
-  const t = toMinutes(timesFor(settings, today).send);
-  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1;
-  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t;
+  return settings.autoSend && vendorSendPhase(settings, null, now, handled, timesChangedAt) === "due";
 }
+function dueSends(settings, now, handled, timesChangedAt, vendors) {
+  if (!settings.autoSend) return { steps: [], vendors: [], main: false };
+  const today = stockholmDay(now);
+  const own = vendors.filter((v) => v.id && ownSendTime(v, today) && vendorSendPhase(settings, v, now, handled) === "due");
+  const main = dueSendStep(settings, now, handled, timesChangedAt);
+  return {
+    steps: [...main ? ["send"] : [], ...own.map((v) => sendStepKey(v, today))],
+    vendors: own.map((v) => v.name),
+    main
+  };
+}
+var inSendRun = (steps, vendor, day) => steps.includes(sendStepKey(vendor, day));
 var AUTO_HOLD_TEXT = {
   duplicate: "dubblett",
   qty: "ovanligt antal",
@@ -989,20 +1025,32 @@ function autoSendRoute(vendor, last) {
   }
   return { kind: "hold", reason: "choose" };
 }
-function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSends, macSms = false }) {
+function planAutoSend({
+  orders,
+  since,
+  include,
+  handled,
+  duplicates,
+  qtyFlagged,
+  vendors,
+  lastSends,
+  macSms = false
+}) {
   const vendorByName = new Map(vendors.map((v) => [v.name, v]));
   const lastByVendor = new Map(lastSends.map((l) => [l.vendor_name, l]));
   const dup = new Set(duplicates.flatMap((g) => g.orderIds.map((id) => `${id}|${g.vendor}`)));
-  const sinceIso = since.toISOString();
+  const sinceOf = typeof since === "function" ? since : () => since;
   const out = [];
-  const open = orders.filter((o) => isOpenOrder(o) && new Date(o.created_at).toISOString() >= sinceIso).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const open = orders.filter(isOpenOrder).sort((a, b) => a.created_at.localeCompare(b.created_at));
   for (const order of open) {
     const done = new Set(order.done_vendors ?? []);
     const names = [...new Set(order.items.map(effectiveVendor).filter((v) => !!v && !done.has(v)))].sort();
     for (const vendor of names) {
+      const key = `${order.id}|${vendor}`;
+      if (include && !include(vendor)) continue;
+      if (handled?.has(key) || new Date(order.created_at) < sinceOf(vendor)) continue;
       if (vendorLines(order, vendor).size === 0) continue;
       const base = { orderId: order.id, locationId: order.location_id, vendor };
-      const key = `${order.id}|${vendor}`;
       const hold = (reason) => ({ ...base, action: "hold", reason, channel: null, contact: null, contactLabel: null });
       if (dup.has(key)) {
         out.push(hold("duplicate"));
@@ -1020,7 +1068,23 @@ function planAutoSend({ orders, since, duplicates, qtyFlagged, vendors, lastSend
   }
   return out;
 }
-function autoSendSummary(c, dryRun) {
+function lateAutoSends(input, opts) {
+  const today = stockholmDay(opts.now);
+  const tomorrow = addDays(today, 1);
+  const byName = new Map(input.vendors.map((v) => [v.name, v]));
+  const phase = (v) => vendorSendPhase(opts.settings, byName.get(v), opts.now, opts.ran, opts.timesChangedAt);
+  const created = new Map(input.orders.map((o) => [o.id, new Date(o.created_at)]));
+  return planAutoSend({
+    ...input,
+    since: (v) => autoSendWindowStart(opts.settings, today, byName.get(v)),
+    include: (v) => phase(v) === "ran" || phase(v) === "passed"
+  }).filter((d) => d.action === "send").map((d) => ({
+    orderId: d.orderId,
+    vendor: d.vendor,
+    next: created.get(d.orderId) >= autoSendWindowStart(opts.settings, tomorrow, byName.get(d.vendor)) ? sendTimeFor(opts.settings, byName.get(d.vendor), tomorrow) : null
+  }));
+}
+function autoSendSummary(c, dryRun, vendors = []) {
   const macOff = c.macOff ?? [];
   const waiting = c.smsWaiting ?? 0;
   const parts = [
@@ -1034,7 +1098,7 @@ function autoSendSummary(c, dryRun) {
   ].filter(Boolean);
   return {
     title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 ? "Utskick klart, men något misslyckades" : macOff.length > 0 ? "Utskick klart, men Macen var av" : "Beställningarna är skickade",
-    body: parts.join(" · ")
+    body: `${vendors.length ? `${vendors.join(", ")}: ` : ""}${parts.join(" · ")}`
   };
 }
 export {
@@ -1057,6 +1121,7 @@ export {
   buildColumns,
   dueReminderStep,
   dueSendStep,
+  dueSends,
   duplicateKey,
   effectiveVendor,
   expectedVendors,
@@ -1067,12 +1132,16 @@ export {
   formatCountdown,
   formatWeekdays,
   groupAutoSends,
+  inSendRun,
   isWeekend,
   joinSwedish,
+  lateAutoSends,
   matchRestaurant,
   normPhone,
   normalizeName,
   orderEmail,
+  ownSendTime,
+  ownTimesText,
   pairStats,
   parseReminderParams,
   pickOrderer,
@@ -1088,6 +1157,8 @@ export {
   resolveRestaurant,
   responsibleFor,
   sameName,
+  sendStepKey,
+  sendTimeFor,
   smsFallbackDue,
   sortColumns,
   stockholmClock,
@@ -1097,6 +1168,7 @@ export {
   toE164,
   toMinutes,
   validateTimes,
+  vendorSendPhase,
   weekdayOf,
   weekdayStats
 };

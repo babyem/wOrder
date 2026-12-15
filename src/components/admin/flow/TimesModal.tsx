@@ -66,7 +66,8 @@ export default function TimesModal({ open, onClose, settings }: { open: boolean;
           <p role="alert" className="rounded-lg bg-red-50 dark:bg-red-950/50 px-3 py-2 text-sm text-red-700 dark:text-red-300">{error}</p>
         )}
         <p className="text-xs text-slate-500 dark:text-zinc-400">
-          En tid som inte har passerat gäller redan i dag. Steg som redan körts i dag körs inte om. Tidszon Europe/Stockholm.
+          En tid som inte har passerat gäller redan i dag. Steg som redan körts i dag körs inte om.
+          En leverantör kan ha en egen utskickstid: Settings → Beställningsflöde. Tidszon Europe/Stockholm.
         </p>
 
         <div className="flex justify-end gap-2">

@@ -13,7 +13,8 @@
 //     bara om SMS är påslaget, se SMS_FALLBACK_AVAILABLE).
 //   - Vid utskickstiden (fas 4): öppna ordrar skickas till leverantören, ett meddelande per
 //     leverantör (mail, eller SMS från Macen), eller i torrkörning sparas vad som skulle ha skickats
-//     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice.
+//     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice. Leverantörer med egen
+//     utskickstid (vendors.send_weekday/send_weekend) skickas på sin tid, som ett eget steg.
 //   - Varje anrop när SMS via Macen är på: notis om SMS som Macen skickat efter sammanfattningen,
 //     och SMS som Macen aldrig hämtade markeras som misslyckade (macSmsFollowUp).
 //   Varje steg körs högst en gång per dag (order_flow_runs). ?dry=1 räknar ut allt men skickar
@@ -27,7 +28,7 @@ import {
   loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun,
 } from "./orderFlowServer.js";
 import { runAutoSend, notifyAdmins, macSmsFollowUp } from "./orderAutoSend.js";
-import { planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
+import { inSendRun, planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -37,7 +38,7 @@ export async function flowTick(req, res) {
   if (Number.isNaN(now.getTime())) return res.status(400).json({ error: "Ogiltig tid i now" });
 
   try {
-    // Två små frågor avgör om något ska göras. De flesta anrop (var 5:e minut) slutar här.
+    // Tre små frågor avgör om något ska göras. De flesta anrop (var 5:e minut) slutar här.
     const state = await loadFlowState(now);
     const { due } = state;
     const result = {
@@ -59,7 +60,7 @@ export async function flowTick(req, res) {
     }
 
     if (!dry) for (const step of due.skip) await claimRun(state.day, step, "skipped");
-    if (!due.run && !state.sms && !state.sendDue) return res.status(200).json({ ...result, idle: true });
+    if (!due.run && !state.sms && !state.sendDue.steps.length) return res.status(200).json({ ...result, idle: true });
 
     const ctx = await loadDay(now);
     result.schemaError = ctx.schemaError;
@@ -84,17 +85,27 @@ export async function flowTick(req, res) {
 
     result.sms = await smsSweep(ctx, { dry });
 
-    // Utskicket: en gång per dag (order_flow_runs) och per order × leverantör (order_auto_sends)
-    if (state.sendDue && (dry || await claimRun(ctx.day, "send"))) {
+    // Utskicket: varje steg ('send', och 'send:<id>' per leverantör med egen tid) en gång per dag
+    // (order_flow_runs), och varje order × leverantör en gång (order_auto_sends). Är flera steg inne
+    // samtidigt blir det ett utskick och en sammanfattning.
+    const steps = [];
+    for (const step of state.sendDue.steps) if (dry || await claimRun(ctx.day, step)) steps.push(step);
+    if (steps.length) {
+      const timeOf = new Map(state.sendTimes.map(v => [v.name, v]));
+      const include = vendor => inSendRun(steps, timeOf.get(vendor), ctx.day);
+      // Bara leverantörer med egen tid: notisen säger vilka den gäller
+      const only = steps.includes("send") ? [] : state.sendDue.vendors.filter(include);
+      const finish = (status, summary) => Promise.all(steps.map(step => finishRun(ctx.day, step, status, summary)));
       try {
-        result.send = await runAutoSend(ctx, { preview: dry, missing: waitingPairs(ctx).length });
+        const missing = waitingPairs(ctx).filter(w => include(w.vendor)).length;
+        result.send = await runAutoSend(ctx, { preview: dry, missing, include });
         if (!dry) {
-          result.send.notified = await notifyAdmins(result.send.counts, result.send.dryRun)
+          result.send.notified = await notifyAdmins(result.send.counts, result.send.dryRun, only)
             .catch(err => ({ sent: 0, error: err.message }));
-          await finishRun(ctx.day, "send", "done", { dryRun: result.send.dryRun, ...result.send.counts });
+          await finish("done", { dryRun: result.send.dryRun, ...result.send.counts });
         }
       } catch (err) {
-        if (!dry) await finishRun(ctx.day, "send", "failed", { error: err.message }).catch(() => {});
+        if (!dry) await finish("failed", { error: err.message }).catch(() => {});
         throw err;
       }
     }

@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase'
 import {
   DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
-  type FlowSettings, type SchemaMode, type ShiftInfo, type StepKey,
+  type FlowSettings, type SchemaMode, type ShiftInfo,
   type LastSend,
 } from '../lib/orderFlow'
 import { schemaSupabase } from '../plugins/schema/schemaClient'
@@ -59,6 +59,8 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
 
 export interface FlowSettingsResult {
   settings: FlowSettings
+  /** När tiderna senast ändrades (avgör om dagens utskick hinner gälla, se vendorSendPhase) */
+  timesChangedAt: string | null
   /** false = tabellen saknas (migration 042 inte körd) */
   available: boolean
 }
@@ -68,8 +70,9 @@ export function useFlowSettings() {
     queryKey: FLOW_SETTINGS_KEY,
     queryFn: async (): Promise<FlowSettingsResult> => {
       const { data, error } = await supabase.from('order_automation_settings').select('*').eq('id', 1).maybeSingle()
-      if (error || !data) return { settings: DEFAULT_FLOW_SETTINGS, available: false }
-      return { settings: fromRow(data as SettingsRow), available: true }
+      if (error || !data) return { settings: DEFAULT_FLOW_SETTINGS, timesChangedAt: null, available: false }
+      const row = data as SettingsRow
+      return { settings: fromRow(row), timesChangedAt: row.times_changed_at ?? null, available: true }
     },
     staleTime: 60_000,
   })
@@ -388,15 +391,15 @@ export function useReminderLog({ sinceHours, limit = 200, enabled = true }: { si
   })
 }
 
-/** Dagens körda steg (order_flow_runs): ✓ på raden "Dagens flöde". */
+/** Dagens körda steg (order_flow_runs): remind, check, send och 'send:<id>' för leverantörer med egen tid. */
 export function useFlowRunsToday() {
   const today = stockholmDay(new Date())
   return useQuery({
     queryKey: ['order-flow-runs', today],
-    queryFn: async (): Promise<Set<StepKey>> => {
+    queryFn: async (): Promise<Set<string>> => {
       const { data, error } = await supabase.from('order_flow_runs').select('step, status').eq('day', today)
       if (error) return new Set()
-      return new Set((data ?? []).filter(r => r.status === 'done').map(r => r.step as StepKey))
+      return new Set((data ?? []).filter(r => r.status === 'done').map(r => r.step as string))
     },
     refetchInterval: 60_000,
   })

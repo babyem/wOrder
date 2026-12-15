@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Mail, MessageSquare, ScrollText, CheckCircle2, XCircle, ChevronRight, Clock, Bell, Smartphone, Zap, FlaskConical } from 'lucide-react'
+import { Mail, MessageSquare, ScrollText, CheckCircle2, XCircle, ChevronRight, Clock, Bell, Smartphone, Zap, FlaskConical, ShoppingBag } from 'lucide-react'
 import Modal from '../ui/Modal'
 import Spinner from '../ui/Spinner'
 import { useSendLog } from '../../hooks/useSendLog'
@@ -41,6 +41,12 @@ function dayHeading(day: string): string {
   if (day === todayKey()) return 'Idag'
   if (day === yesterdayKey()) return 'Igår'
   return new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(`${day}T12:00:00`))
+}
+
+const VIA: Record<SendLogEntry['channel'], { icon: typeof Mail; to: string; tone: string }> = {
+  email: { icon: Mail, to: 'Mail till', tone: 'text-indigo-500 dark:text-indigo-400' },
+  sms: { icon: MessageSquare, to: 'SMS till', tone: 'text-emerald-500 dark:text-emerald-400' },
+  chefs: { icon: ShoppingBag, to: 'Beställt på kundnummer', tone: 'text-blue-500 dark:text-blue-400' },
 }
 
 function recipient(e: SendLogEntry): string {
@@ -102,11 +108,11 @@ function useLocationNames(): (id: string) => string {
 }
 
 function StatusIcons({ e, size = 11 }: { e: SendLogEntry; size?: number }) {
-  const Icon = e.channel === 'email' ? Mail : MessageSquare
+  const { icon: Icon, tone } = VIA[e.channel]
   return (
     <>
       {e.auto && <Zap size={size} className="shrink-0 text-indigo-500 dark:text-indigo-400" aria-label="Automatiskt utskick" />}
-      <Icon size={size} className={`shrink-0 ${e.channel === 'email' ? 'text-indigo-500 dark:text-indigo-400' : 'text-emerald-500 dark:text-emerald-400'}`} />
+      <Icon size={size} className={`shrink-0 ${tone}`} />
       {e.status === 'dry'
         ? <FlaskConical size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label="Torrkörning: inte skickat" />
         : e.status === 'failed'
@@ -215,7 +221,7 @@ export function SendLogWidget() {
               <li key={itemKey(item)}>
                 <button
                   onClick={() => setSelected(e)}
-                  title={`${where ? `${where} · ` : ''}${e.channel === 'email' ? 'Mail' : 'SMS'} till ${recipient(e)}${sendNote(e)}${failed && e.error ? ` · ${e.error}` : ''}`}
+                  title={`${where ? `${where} · ` : ''}${VIA[e.channel].to} ${recipient(e)}${sendNote(e)}${failed && e.error ? ` · ${e.error}` : ''}`}
                   className="w-full text-left text-xs leading-tight px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-700/60 transition-colors"
                 >
                   <div className="flex items-center gap-1.5">
@@ -355,7 +361,7 @@ function SendLogDetailModal({ entry, onClose }: { entry: SendLogEntry | null; on
                 : entry.status === 'failed'
                 ? <><XCircle size={12} /> Misslyckades</>
                 : entry.status === 'pending'
-                  ? <><Clock size={12} /> Inte bekräftat av genvägen</>
+                  ? <><Clock size={12} /> {entry.channel === 'chefs' ? 'Inget svar än' : 'Inte bekräftat av genvägen'}</>
                   : <><CheckCircle2 size={12} /> Skickat</>}
             </dd>
             {entry.error && (
@@ -370,7 +376,7 @@ function SendLogDetailModal({ entry, onClose }: { entry: SendLogEntry | null; on
                 <dd className="text-slate-700 dark:text-zinc-200">{entry.location_names.join(', ')}</dd>
               </>
             )}
-            <dt className="text-slate-400 dark:text-zinc-500">{entry.channel === 'email' ? 'Mail till' : 'SMS till'}</dt>
+            <dt className="text-slate-400 dark:text-zinc-500">{VIA[entry.channel].to}</dt>
             <dd className="text-slate-700 dark:text-zinc-200">
               {entry.contact_label
                 ? <>{entry.contact_label} <span className="text-slate-400 dark:text-zinc-500">· {entry.contact_value}</span></>

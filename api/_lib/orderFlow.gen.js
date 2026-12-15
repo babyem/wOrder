@@ -1,5 +1,52 @@
 // GENERERAD FIL — ändra inte här. Källa: src/lib/orderFlow.ts. Bygg om: npm run gen:server
 
+// src/lib/chefsOrder.ts
+var isChefsVendor = (name) => name.toLowerCase().replace(/[\s-]/g, "").includes("chefsculinar");
+var linesFor = (order, vendorName) => order.items.filter((i) => !i.notify_excluded && (i.vendor_override ?? i.product?.vendor) === vendorName);
+function chefsHoldReason(order, vendorName) {
+  if (!order.location?.chefsculinar_customer_id) return "no_customer";
+  return linesFor(order, vendorName).some((i) => !i.product?.chefsculinar_id) ? "no_article" : null;
+}
+function chefsOrder(vendorName, orders) {
+  const products = /* @__PURE__ */ new Map();
+  for (const i of orders.flatMap((o) => linesFor(o, vendorName))) {
+    if (!i.product?.chefsculinar_id) continue;
+    const unit = i.product.chefsculinar_unit ?? "st";
+    const unitQty = i.product.chefsculinar_unit_qty ?? 1;
+    const key = `${i.product.chefsculinar_id}|${unit}|${unitQty}`;
+    const row = products.get(key);
+    if (row) row.quantity += i.quantity;
+    else products.set(key, { chefsculinar_id: i.product.chefsculinar_id, quantity: i.quantity, unit, unit_qty: unitQty, name: i.product.name });
+  }
+  const rows = [...products.values()];
+  const locations = [...new Set(orders.map((o) => o.location?.name ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b, "sv"));
+  return {
+    payload: {
+      location_id: orders[0].location_id,
+      location_name: orders[0].location?.name ?? "",
+      customer_id: orders[0].location?.chefsculinar_customer_id ?? "",
+      products: rows.map(({ chefsculinar_id, quantity, unit, unit_qty }) => ({ chefsculinar_id, quantity, unit, unit_qty }))
+    },
+    subject: `Order – ${locations.join(", ")}`,
+    body: rows.map((r) => `${r.name}: ${r.quantity} ${r.unit}${r.unit_qty !== 1 ? ` (×${r.unit_qty})` : ""} · art.nr ${r.chefsculinar_id}`).join("\n"),
+    lines: rows.length,
+    locations
+  };
+}
+var chefsErrorIsUnclear = (error) => /time[ds]?[ -]?out|ETIMEDOUT|ECONN|EPIPE|socket hang up|aborted|gateway|service was not able|status(?: code)?:? ?5\d\d|^5\d\d\b/i.test(error);
+function readChefsResponse(body) {
+  const first = Array.isArray(body) ? body[0] : body;
+  const rec = first && typeof first === "object" ? first : {};
+  const b = rec.json && typeof rec.json === "object" ? rec.json : rec;
+  const text = (v) => v === null || v === void 0 || v === "" ? null : typeof v === "object" ? JSON.stringify(v) : String(v);
+  const failed = "success" in b && !b.success;
+  return {
+    orderNumber: text(b.OrderNumber),
+    total: text(b.Total),
+    error: text(b.error) ?? (failed ? "Beställningen gick inte igenom" : null)
+  };
+}
+
 // src/lib/slug.ts
 function toSlug(name) {
   return name.toLowerCase().replace(/[åä]/g, "a").replace(/ö/g, "o").replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
@@ -677,7 +724,18 @@ function matchRestaurant(locationName, restaurants) {
   return partial.length === 1 ? partial[0] : null;
 }
 var STATE_RANK = { ordered: 0, no_order: 1, waiting: 2 };
-function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today }) {
+var waitingDeadline = (expectation, checkTime, sendTime) => [expectation?.usualTime ?? checkTime, sendTime].filter((t) => !!t).sort()[0];
+function waitingText(waiting) {
+  const late = waiting.filter((w) => w.late).map((w) => w.vendor);
+  const coming = waiting.filter((w) => !w.late);
+  const times = new Set(coming.map((w) => w.expectation?.usualTime ?? ""));
+  const [only] = times;
+  return {
+    late: late.length ? `Saknas: ${late.join(", ")}` : "",
+    coming: !coming.length ? "" : times.size === 1 ? `Väntas${only ? ` ca ${only}` : ""}: ${coming.map((w) => w.vendor).join(", ")}` : `Väntas: ${coming.map((w) => `${w.vendor}${w.expectation?.usualTime ? ` ${w.expectation.usualTime}` : ""}`).join(", ")}`
+  };
+}
+function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today, isLate = () => true }) {
   const columns = /* @__PURE__ */ new Map();
   const inDuplicate = new Set(duplicates.flatMap((d) => d.orderIds));
   for (const locationId of locationIds) {
@@ -687,7 +745,7 @@ function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicate
     const status = (vendor) => {
       let s = statuses.get(vendor);
       if (!s) {
-        s = { vendor, state: "waiting", expectation: null, orderIds: [], noOrder: null };
+        s = { vendor, state: "waiting", expectation: null, orderIds: [], noOrder: null, late: false };
         statuses.set(vendor, s);
       }
       return s;
@@ -713,12 +771,13 @@ function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicate
         }
       }
     }
+    for (const s of statuses.values()) s.late = s.state === "waiting" && isLate(s.vendor, s.expectation);
     const vendors = [...statuses.values()].sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || (a.expectation?.usualTime ?? "99").localeCompare(b.expectation?.usualTime ?? "99") || a.vendor.localeCompare(b.vendor, "sv"));
     const waiting = vendors.filter((v) => v.state === "waiting");
     const colDuplicates = duplicates.filter((d) => d.locationId === locationId);
     const open = locOrders.filter((o) => o.status === "pending" && !inDuplicate.has(o.id)).sort((a, b) => b.created_at.localeCompare(a.created_at));
     const history = locOrders.filter((o) => o.status !== "pending").sort((a, b) => b.created_at.localeCompare(a.created_at));
-    const bucket = colDuplicates.length > 0 || waiting.length > 0 ? "attention" : open.length > 0 ? "open" : todays.length > 0 ? "done" : "empty";
+    const bucket = colDuplicates.length > 0 || waiting.some((w) => w.late) ? "attention" : open.length > 0 ? "open" : waiting.length > 0 ? "waiting" : todays.length > 0 ? "done" : "empty";
     columns.set(locationId, {
       locationId,
       vendors,
@@ -733,7 +792,7 @@ function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicate
   }
   return columns;
 }
-var BUCKET_RANK = { attention: 0, open: 1, done: 2, empty: 3 };
+var BUCKET_RANK = { attention: 0, open: 1, waiting: 2, done: 3, empty: 4 };
 function sortColumns(locations, columns) {
   const rank = (l) => BUCKET_RANK[columns.get(l.id)?.bucket ?? "empty"];
   const sorted = locations.map((l, i) => ({ l, i })).sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i).map((x) => x.l);
@@ -750,7 +809,8 @@ var DEFAULT_FLOW_SETTINGS = {
   autoSend: false,
   dryRun: true,
   smsFallback: false,
-  macSms: false
+  macSms: false,
+  chefsAuto: false
 };
 var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validateTimes(t) {
@@ -991,7 +1051,11 @@ var AUTO_HOLD_TEXT = {
   no_email: "ingen e-post",
   choose: "ingen tidigare e-post",
   special: "egen beställningsväg",
-  mac_off: "Macen var av, SMS:et skickades inte"
+  mac_off: "Macen var av, SMS:et skickades inte",
+  no_customer: "butiken saknar kundnummer",
+  no_article: "en vara saknar artikelnummer",
+  no_time: "hann inte skickas",
+  tried: "redan provad för hand, kolla hos leverantören"
 };
 var normEmail = (s) => s.trim().toLowerCase();
 function normPhone(s) {
@@ -1003,7 +1067,8 @@ function normPhone(s) {
 }
 function autoSendRoute(vendor, last) {
   const name = (vendor?.name ?? last?.vendor_name ?? "").toLowerCase().replace(/[\s-]/g, "");
-  if (name.includes("tingstad") || name.includes("chefsculinar") || vendor?.use_chefsculinar) return { kind: "hold", reason: "special" };
+  if (isChefsVendor(name)) return { kind: "chefs" };
+  if (name.includes("tingstad") || vendor?.use_chefsculinar) return { kind: "hold", reason: "special" };
   const contacts = Array.isArray(vendor?.contacts) && vendor.contacts.length ? vendor.contacts.filter((c) => c && typeof c.value === "string" && c.value.trim()) : [
     ...vendor?.email ? [{ type: "email", value: vendor.email, label: null }] : [],
     ...vendor?.phone ? [{ type: "phone", value: vendor.phone, label: null }] : []
@@ -1034,7 +1099,9 @@ function planAutoSend({
   qtyFlagged,
   vendors,
   lastSends,
-  macSms = false
+  macSms = false,
+  chefs = false,
+  tried
 }) {
   const vendorByName = new Map(vendors.map((v) => [v.name, v]));
   const lastByVendor = new Map(lastSends.map((l) => [l.vendor_name, l]));
@@ -1063,7 +1130,11 @@ function planAutoSend({
       const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor));
       if (route.kind === "email") out.push({ ...base, action: "send", reason: null, channel: "email", contact: route.email, contactLabel: route.label });
       else if (route.kind === "sms" && macSms) out.push({ ...base, action: "send", reason: null, channel: "sms", contact: route.phone, contactLabel: route.label });
-      else out.push(hold(route.kind === "hold" ? route.reason : "sms"));
+      else if (route.kind === "chefs") {
+        const reason = !chefs ? "special" : tried?.has(order.id) ? "tried" : chefsHoldReason(order, vendor);
+        if (reason) out.push(hold(reason));
+        else out.push({ ...base, action: "send", reason: null, channel: "chefs", contact: order.location.chefsculinar_customer_id, contactLabel: null });
+      } else out.push(hold(route.kind === "hold" ? route.reason : "sms"));
     }
   }
   return out;
@@ -1087,9 +1158,11 @@ function lateAutoSends(input, opts) {
 function autoSendSummary(c, dryRun, vendors = []) {
   const macOff = c.macOff ?? [];
   const waiting = c.smsWaiting ?? 0;
+  const unclear = c.unclear ?? [];
   const parts = [
     dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? "skickad" : "skickade"}`,
     c.failed > 0 && `${c.failed} misslyckades`,
+    unclear.length > 0 && `Oklart om ordern gick fram till ${unclear.join(", ")}, kolla där innan du skickar igen`,
     macOff.length > 0 && `Macen är av, SMS skickades inte till ${macOff.join(", ")}`,
     waiting > 0 && `${waiting} SMS väntar på Macen`,
     `${c.duplicates} ${c.duplicates === 1 ? "dubblett" : "dubbletter"} väntar`,
@@ -1097,7 +1170,7 @@ function autoSendSummary(c, dryRun, vendors = []) {
     c.manual > 0 && `${c.manual} för hand`
   ].filter(Boolean);
   return {
-    title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 ? "Utskick klart, men något misslyckades" : macOff.length > 0 ? "Utskick klart, men Macen var av" : "Beställningarna är skickade",
+    title: dryRun ? "Torrkörning: inget skickades" : c.failed > 0 || unclear.length > 0 ? "Utskick klart, men något misslyckades" : macOff.length > 0 ? "Utskick klart, men Macen var av" : "Beställningarna är skickade",
     body: `${vendors.length ? `${vendors.join(", ")}: ` : ""}${parts.join(" · ")}`
   };
 }
@@ -1119,6 +1192,8 @@ export {
   autoSendSummary,
   autoSendWindowStart,
   buildColumns,
+  chefsErrorIsUnclear,
+  chefsOrder,
   dueReminderStep,
   dueSendStep,
   dueSends,
@@ -1149,6 +1224,7 @@ export {
   planDuplicateMerge,
   planDuplicateRemove,
   planReminderNotices,
+  readChefsResponse,
   reminderMessage,
   reminderPath,
   reminderRecipients,
@@ -1169,6 +1245,8 @@ export {
   toMinutes,
   validateTimes,
   vendorSendPhase,
+  waitingDeadline,
+  waitingText,
   weekdayOf,
   weekdayStats
 };

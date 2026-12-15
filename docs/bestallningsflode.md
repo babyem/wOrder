@@ -61,7 +61,7 @@ butik/leverantör/dag (migration 030).
   RPC `order_activity(weeks)` för historiken.
 - Ren logik i `src/lib/orderFlow.ts` (testad): förväntade leverantörer, dubbletter, status per
   kolumn, sortering, vem som beställer, tider och nedräkning.
-- UI: "Dagens flöde", nya kolumnrubriker, streckade "Väntar"-kort, gula dubblettrutor,
+- UI: "Dagens flöde", nya kolumnrubriker, en "Väntas"-rad per butik, gula dubblettrutor,
   ihopfälld historik, "Inget i dag", leverantörsvy med sammanställning.
 
 **Fas 2 – förväntat, ansvar, tider** (klar, migration 043)
@@ -123,6 +123,14 @@ butik/leverantör/dag (migration 030).
 - **Hålls kvar (för hand):** dubbletter, "Ovanligt antal" (standardkänslighet på servern), SMS-
   leverantörer (Kho, Easy Asia, Gustav …), Tingstad, Chefs Culinar och leverantörer med
   Chefs Culinar-flödet (Svensk Cater).
+- **Chefs Culinar** (2026-12-15, migration 049): egen brytare `chefs_auto`, av som standard. Servern
+  lägger ordern via samma n8n-webhook som knappen på kortet (`src/lib/chefsOrder.ts`), en per
+  kundnummer och en i taget. Saknas butikens kundnummer eller en varas artikelnummer hålls hela
+  ordern kvar. Svarar de inte tydligt (timeout, inget ordernummer) står raden kvar som `sending` =
+  "oklart", och läggs aldrig om automatiskt. Knappen på kortet skriver en rad i `order_send_log`
+  (kanal `chefs`) innan den beställer, och en order med en sådan rad lämnas för hand (`tried`):
+  den kan vara lagd även om svaret uteblev. Webhooken läses ur `N8N_CHEFSCULINAR_WEBHOOK`, annars
+  `VITE_N8N_CHEFSCULINAR_WEBHOOK`. Svensk Cater (`use_chefsculinar`) och Tingstad är kvar för hand.
 - **Aldrig två gånger:** en rad i `order_auto_sends` (unik på dag, order, leverantör) skrivs INNAN
   mailet går. Finns raden redan skickas inget. Ordern läses om precis före utskick; har den skickats
   för hand under tiden rörs den inte. Fastnar en rad i `sending` (krasch mitt i) skickas den aldrig om:
@@ -130,9 +138,16 @@ butik/leverantör/dag (migration 030).
 - **Torrkörning** (`dry_run`, på som standard): raderna sparas som `dry` med mottagare, ämne och
   text. Inget mail, ingen klarmarkering. Syns på korten ("Torrkörning 20:30: … skulle mailas") och i
   Logg. Tony stänger av den själv i Settings.
-- **Korten:** allt på ordern mailas automatiskt och torrkörning av → "Skickas 20:30 · Skicka nu"
-  i stället för Done. Efter utskicket "Skickad automatiskt 20:30". Leverantörer som skickas för hand
-  står som "För hand: Kho (skickas via SMS)".
+- **Korten:** varje leverantör har en egen etikett (`vendorSendStatus` i `src/lib/autoSendCard.ts`,
+  `SendPill.tsx`): "mail 20:30", "SMS 13:30", "beställs 20:30", "för hand", "i morgon 13:30",
+  "gick inte iväg". Det som väntar på en människa ligger först med knapparna framme, det som går av
+  sig självt visar dem när man trycker på etiketten, och klara leverantörer fälls ihop till en rad
+  ("skickad 12:35"). Så länge något på kortet skickas senare finns ingen Done, för den hade stoppat
+  utskicket. Varje leverantör har sin egen Klar.
+- **Väntas eller saknas:** en rad per butik (`WaitingRow.tsx`). Grå "Väntas ca 14:21" tills den
+  vanliga tiden har passerat, eller leverantörens utskick om det går tidigare (`waitingDeadline`),
+  sedan orange "Saknas". Utan känd vanlig tid gäller kontrolltiden. Servern räknar som förut: allt
+  som inte kommit in när kontrollen eller utskicket körs saknas.
 - **Sammanfattning:** push till backoffice (`push_subscriptions`): "N skickade · N dubbletter väntar ·
   N saknas", tryck öppnar /admin/orders.
 - `?dry=1` på klockan räknar ut utskicket utan att skriva något (felsökning).

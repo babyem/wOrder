@@ -15,6 +15,11 @@
 //         Utskicket väntar en stund på Macen så att sammanfattningen kan säga hur det gick;
 //         det som inte hunnit bli klart berättar macSmsFollowUp om senare.
 //
+//   Chefs Culinar: bara om brytaren är på (chefs_auto). Ordern läggs via samma n8n-webhook som
+//         knappen på kortet, en per kundnummer och en i taget (n8n håller en inloggning). Svarar
+//         de med ordernummer är den lagd, svarar de med fel är den inte det. Kommer inget tydligt
+//         svar står raden kvar som "sending" (oklart) och skickas aldrig om av sig själv.
+//
 // Torrkörning (order_automation_settings.dry_run): inget skickas, men allt som SKULLE ha skickats
 // sparas i order_auto_sends med ämne och text, och visas på tavlan och i Logg.
 //
@@ -26,7 +31,7 @@
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
 import { pushTo } from "./orderFlowServer.js";
 import {
-  autoSendMessage, autoSendWindowStart, autoSendSummary, findDuplicates, flagOrders, groupAutoSends, planAutoSend,
+  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, findDuplicates, flagOrders, groupAutoSends, planAutoSend,
   HISTORY_SIZE,
 } from "./orderFlow.gen.js";
 
@@ -38,6 +43,11 @@ const MAC_POLL_MS = 3_000;
 /** Köat men aldrig hämtat (Macen somnade), eller hämtat men aldrig rapporterat (hjälparen kraschade) */
 const QUEUED_EXPIRE_MS = 15 * 60_000;
 const SENDING_EXPIRE_MS = 10 * 60_000;
+
+/** Väntan på Chefs Culinar per order, och senast så här långt in i utskicket börjas en ny. Hela
+ *  funktionen har 60 s hos Vercel: hellre kvar för hand än avbruten mitt i en beställning. */
+const CHEFS_TIMEOUT_MS = 22_000;
+const CHEFS_START_LIMIT_MS = 25_000;
 
 const KEY = "day,order_id,vendor";
 const isoNow = () => new Date().toISOString();
@@ -68,6 +78,40 @@ export async function sendOrderEmail({ to, subject, text, bccSubject }) {
   }
 }
 
+/**
+ * Lägger en order hos Chefs Culinar via n8n. `state`: 'sent' = de gav ett ordernummer,
+ * 'failed' = säkert inte lagd, 'unclear' = inget tydligt svar, ordern kan vara lagd.
+ */
+export async function placeChefsOrder(payload, timeoutMs = CHEFS_TIMEOUT_MS) {
+  const url = process.env.N8N_CHEFSCULINAR_WEBHOOK || process.env.VITE_N8N_CHEFSCULINAR_WEBHOOK;
+  if (!url) return { state: "failed", error: "Webhooken till Chefs Culinar saknas på servern" };
+  let res, body;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    body = await res.json().catch(() => null);
+  } catch (err) {
+    const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+    return { state: "unclear", error: timedOut ? "Chefs Culinar svarade inte i tid" : `Ingen kontakt med Chefs Culinar: ${err?.message ?? err}` };
+  }
+  const { orderNumber, total, error } = readChefsResponse(body);
+  if (error) return { state: chefsErrorIsUnclear(error) ? "unclear" : "failed", error: error.slice(0, 300) };
+  if (orderNumber) return { state: "sent", orderNumber, total };
+  // 404 = webhooken är inte påslagen i n8n: inget har körts
+  if (res.status === 404) return { state: "failed", error: "Webhooken till Chefs Culinar är inte påslagen i n8n" };
+  return { state: "unclear", error: `Inget ordernummer från Chefs Culinar (svar ${res.status})` };
+}
+
+/** Ordrar som någon försökt lägga hos Chefs Culinar för hand: de kan vara lagda, så rör dem inte. */
+async function chefsTried(filter) {
+  const rows = await sbSelect("order_send_log", `select=order_ids&channel=eq.chefs&auto=is.false&${filter}`);
+  return new Set(rows.flatMap(r => r.order_ids));
+}
+
 /** Är Macen kopplad och har den hämtat från kön nyligen? */
 export async function macHelperOnline(now = Date.now()) {
   const [m] = await sbSelect("mac_helper", "select=token_hash,last_seen&id=eq.1").catch(() => []);
@@ -87,7 +131,7 @@ async function loadSendData(ctx) {
   const earliest = new Date(Math.min(since(null).getTime(), ...vendors.map(v => since(v.name).getTime())));
   const [orders, lastSends, dismissed] = await Promise.all([
     sbSelect("orders",
-      "select=*,location:locations(id,name),items:order_items(*,product:products(*))" +
+      "select=*,location:locations(id,name,chefsculinar_customer_id),items:order_items(*,product:products(*))" +
       `&deleted_at=is.null&status=eq.pending&created_at=gte.${encodeURIComponent(earliest.toISOString())}`),
     sbRpc("vendor_last_sends"),
     sbSelect("order_duplicate_dismissals", `select=group_key&created_at=gte.${encodeURIComponent(tenDaysAgo)}`),
@@ -110,7 +154,11 @@ async function loadSendData(ctx) {
     ? await sbSelect("order_auto_sends", `select=order_id,vendor&day=lt.${ctx.day}&order_id=in.(${orders.map(o => o.id).join(",")})`)
     : [];
   const handled = new Set(earlier.map(r => `${r.order_id}|${r.vendor}`));
-  return { since, earliest, handled, orders, vendors, lastSends, duplicates, qtyFlagged };
+  // Går det inte att läsa vilka som provats för hand (null) beställs inget från Chefs Culinar nu
+  const tried = ctx.settings.chefsAuto
+    ? await chefsTried(`sent_at=gte.${encodeURIComponent(earliest.toISOString())}`).catch(() => null)
+    : null;
+  return { since, earliest, handled, orders, vendors, lastSends, duplicates, qtyFlagged, tried };
 }
 
 /** Ordern kan ha skickats för hand medan klockan räknade. Då rör vi den inte. */
@@ -139,7 +187,8 @@ async function waitForMac(jobIds, waitMs) {
 export async function runAutoSend(ctx, { preview = false, missing = 0, include, macWaitMs = MAC_WAIT_MS } = {}) {
   const dryRun = !!ctx.settings.dryRun;
   const data = await loadSendData(ctx);
-  const plan = planAutoSend({ ...data, include, macSms: !!ctx.settings.macSms });
+  const started = Date.now();
+  const plan = planAutoSend({ ...data, include, macSms: !!ctx.settings.macSms, chefs: !!ctx.settings.chefsAuto && !!data.tried });
   const orderById = new Map(data.orders.map(o => [o.id, o]));
   const vendorByName = new Map(data.vendors.map(v => [v.name, v]));
   // Butikerna i texten i samma ordning som kolumnerna på tavlan (bokstavsordning)
@@ -151,7 +200,7 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
   // Dubblettgrupper som hålls kvar i just det här utskicket
   const heldDup = new Set(plan.filter(d => d.reason === "duplicate").map(d => `${d.orderId}|${d.vendor}`));
   const duplicates = data.duplicates.filter(g => g.orderIds.some(id => heldDup.has(`${id}|${g.vendor}`))).length;
-  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates, missing, smsWaiting: 0, macOff: [] };
+  const counts = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates, missing, smsWaiting: 0, macOff: [], unclear: [] };
   const where = d => orderById.get(d.orderId)?.location?.name ?? "";
   const base = d => ({ day: ctx.day, order_id: d.orderId, location_id: d.locationId, vendor: d.vendor });
 
@@ -162,9 +211,15 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
     if (!preview) await sbInsertIgnore("order_auto_sends", { ...base(d), status: "held", reason: d.reason }, KEY);
   }
 
-  const groups = groupAutoSends(plan);
+  // Chefs Culinar sist: mailen är iväg och Macen hämtar sina SMS medan de svarar
+  const groups = groupAutoSends(plan).sort((a, b) => Number(a.channel === "chefs") - Number(b.channel === "chefs"));
+  const compose = (g, ids) => {
+    const orders = ids.map(id => orderById.get(id));
+    return g.channel === "chefs" ? chefsOrder(g.vendor, orders) : autoSendMessage(g.vendor, orders, vendorByName.get(g.vendor), rank);
+  };
   const macOnline = groups.some(g => g.channel === "sms") ? await macHelperOnline() : false;
   const queued = [];
+  let queuedAt = 0;
 
   for (const g of groups) {
     const out = { vendor: g.vendor, channel: g.channel, to: g.contact };
@@ -183,10 +238,20 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
     }
 
     if (preview) {
-      const msg = autoSendMessage(g.vendor, g.decisions.map(d => orderById.get(d.orderId)), vendorByName.get(g.vendor), rank);
+      const msg = compose(g, g.decisions.map(d => d.orderId));
       if (!msg.lines) continue;
       results.push({ ...out, orderIds: g.decisions.map(d => d.orderId), status: dryRun ? "dry" : "would_send", subject: msg.subject });
       if (dryRun) counts.dry++;
+      continue;
+    }
+
+    if (g.channel === "chefs" && !dryRun && Date.now() - started > CHEFS_START_LIMIT_MS) {
+      for (const d of g.decisions) {
+        counts.manual++;
+        results.push({ ...out, orderIds: [d.orderId], location: where(d), status: "held", reason: "no_time" });
+        await sbInsertIgnore("order_auto_sends",
+          { ...base(d), channel: "chefs", contact_value: g.contact, status: "held", reason: "no_time" }, KEY);
+      }
       continue;
     }
 
@@ -208,7 +273,7 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
 
     const rowIds = claimed.map(c => c.id);
     const orderIds = claimed.map(c => c.d.orderId);
-    const msg = autoSendMessage(g.vendor, orderIds.map(id => orderById.get(id)), vendorByName.get(g.vendor), rank);
+    const msg = compose(g, orderIds);
     const sentOut = { ...out, orderIds, locations: msg.locations, subject: msg.subject };
 
     if (dryRun) {
@@ -231,6 +296,43 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
         auto_send_ids: rowIds,
       });
       queued.push({ id: job.id, out: sentOut });
+      queuedAt ||= Date.now();
+      continue;
+    }
+
+    if (g.channel === "chefs") {
+      await sbUpdate("order_auto_sends", idIn(rowIds), { subject: msg.subject, body: msg.body });
+      // Någon tryckte på knappen medan mailen gick i väg: låt den beställningen gälla
+      const busy = await chefsTried(`order_ids=ov.{${orderIds.join(",")}}`).catch(() => new Set(orderIds));
+      if (busy.size) {
+        await sbUpdate("order_auto_sends", idIn(rowIds), { status: "held", reason: "tried", finished_at: isoNow() });
+        counts.manual += orderIds.length;
+        results.push({ ...sentOut, status: "held", reason: "tried" });
+        continue;
+      }
+      const placed = await placeChefsOrder(msg.payload);
+      const ok = placed.state === "sent";
+      const subject = ok ? `Order #${placed.orderNumber}${placed.total ? ` · ${placed.total} kr` : ""}` : msg.subject;
+      const error = ok ? null : placed.state === "unclear" ? `Oklart om ordern är lagd. ${placed.error}` : placed.error;
+      await sbUpdate("order_auto_sends", idIn(rowIds), {
+        // Oklart: raden står kvar som "sending", kortet säger att man ska kolla hos leverantören
+        status: placed.state === "unclear" ? "sending" : placed.state,
+        subject, error, finished_at: isoNow(),
+      });
+      await sbInsert("order_send_log", {
+        vendor_name: g.vendor, location_names: msg.locations, channel: "chefs", contact_value: g.contact,
+        contact_label: null, order_ids: orderIds, subject, body: msg.body,
+        status: ok ? "sent" : "failed", error, auto: true,
+      }).catch(err => console.error("[auto-send] order_send_log", err.message));
+      if (ok) {
+        counts.sent++;
+        for (const orderId of orderIds) {
+          await sbRpc("mark_vendor_sent", { p_order_id: orderId, p_vendor: g.vendor })
+            .catch(err => console.error("[auto-send] mark_vendor_sent", err.message));
+        }
+      } else if (placed.state === "unclear") counts.unclear.push(g.vendor);
+      else counts.failed++;
+      results.push({ ...sentOut, subject, status: placed.state, error });
       continue;
     }
 
@@ -269,7 +371,7 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
 
   // SMS:en: vänta en stund på Macen så att sammanfattningen kan säga hur det gick
   if (queued.length) {
-    const jobs = await waitForMac(queued.map(q => q.id), macWaitMs).catch(() => []);
+    const jobs = await waitForMac(queued.map(q => q.id), macWaitMs - (Date.now() - queuedAt)).catch(() => []);
     const byId = new Map(jobs.map(j => [j.id, j]));
     const reported = [];
     for (const q of queued) {
@@ -291,8 +393,8 @@ export async function runAutoSend(ctx, { preview = false, missing = 0, include, 
  * ingenting skickas då ingen notis.
  */
 export async function notifyAdmins(counts, dryRun, vendors = []) {
-  const { sent, failed, dry, manual, duplicates, missing, smsWaiting, macOff } = counts;
-  if (vendors.length && !(sent + failed + dry + manual + duplicates + missing + smsWaiting + macOff.length)) {
+  const { sent, failed, dry, manual, duplicates, missing, smsWaiting, macOff, unclear } = counts;
+  if (vendors.length && !(sent + failed + dry + manual + duplicates + missing + smsWaiting + macOff.length + unclear.length)) {
     return { sent: 0, skipped: true };
   }
   const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");

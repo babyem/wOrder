@@ -40,7 +40,9 @@ export interface OwnSend { time: string; vendors: string[]; state: 'later' | 'pa
 
 interface Props {
   settings: FlowSettings
+  /** Sena beställningar, och de som väntas senare i dag */
   missing: number
+  waiting: number
   duplicates: number
   /** Steg som redan körts i dag (påminnelser/utskick loggas från fas 3) */
   doneSteps?: ReadonlySet<string>
@@ -50,7 +52,7 @@ interface Props {
 
 // Raden "Dagens flöde" överst på /admin/orders: tiderna för påminnelse, kontroll och
 // utskick, räknaren för det som behöver göras, "Ändra tider" och reglaget för automatiskt utskick.
-export default function DailyFlowBar({ settings, missing, duplicates, doneSteps, ownSends = [] }: Props) {
+export default function DailyFlowBar({ settings, missing, waiting, duplicates, doneSteps, ownSends = [] }: Props) {
   const now = useNow()
   const steps = flowSteps(settings, now, doneSteps)
   const update = useUpdateFlowSettings()
@@ -77,6 +79,7 @@ export default function DailyFlowBar({ settings, missing, duplicates, doneSteps,
   const counter = [
     missing > 0 && `${missing} saknas`,
     duplicates > 0 && `${duplicates} ${duplicates === 1 ? 'dubblett' : 'dubbletter'}`,
+    waiting > 0 && `${waiting} väntas`,
   ].filter(Boolean).join(' · ')
 
   return (
@@ -103,7 +106,7 @@ export default function DailyFlowBar({ settings, missing, duplicates, doneSteps,
         </span>
       ))}
       <div className="flex-1" />
-      <span className={`text-xs font-semibold whitespace-nowrap ${counter ? 'text-orange-700 dark:text-orange-300' : 'text-emerald-700 dark:text-emerald-400'}`}>
+      <span className={`text-xs font-semibold whitespace-nowrap ${missing + duplicates > 0 ? 'text-orange-700 dark:text-orange-300' : waiting > 0 ? 'text-slate-600 dark:text-zinc-300' : 'text-emerald-700 dark:text-emerald-400'}`}>
         {counter || 'Inget saknas'}
       </span>
       <button

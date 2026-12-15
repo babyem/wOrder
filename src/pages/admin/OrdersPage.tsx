@@ -32,14 +32,15 @@ import {
 import {
   resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
   effectiveVendor, planAutoSend, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
-  ownSendTime, sendTimeFor, vendorSendPhase, DEFAULT_FLOW_SETTINGS,
+  ownSendTime, sendTimeFor, timesFor, vendorSendPhase, waitingDeadline, DEFAULT_FLOW_SETTINGS,
   type ColumnState, type OrdererPick,
 } from '../../lib/orderFlow'
-import { cardAutoSendMap, joinTimes } from '../../lib/autoSendCard'
+import { useSendLog } from '../../hooks/useSendLog'
+import { cardAutoSendMap } from '../../lib/autoSendCard'
 import DailyFlowBar, { type OwnSend } from '../../components/admin/flow/DailyFlowBar'
 import { useNow } from '../../hooks/useNow'
 import ColumnInfo, { HandledCount } from '../../components/admin/flow/ColumnInfo'
-import WaitingCard from '../../components/admin/flow/WaitingCard'
+import WaitingRow from '../../components/admin/flow/WaitingRow'
 import DuplicateBox from '../../components/admin/flow/DuplicateBox'
 import NothingToday from '../../components/admin/flow/NothingToday'
 import VendorView, { type StoreRow } from '../../components/admin/flow/VendorView'
@@ -393,6 +394,14 @@ export default function OrdersPage() {
   const shifts = useTodayShifts(sortedLocations, locFlow)
   const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? []), [activity, today, expectConfigs])
   const duplicates = useMemo(() => (overview ? findDuplicates(orders ?? [], dupDismissed) : []), [overview, orders, dupDismissed])
+  const vendorByName = useMemo(() => new Map((vendorList ?? []).map(v => [v.name, v])), [vendorList])
+  const sendTime = useCallback(
+    (vendor: string) => sendTimeFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), today),
+    [flow?.settings, vendorByName, today])
+  /** Leverantörens utskickstid i dag, null när automatiken är av */
+  const autoSendTime = useCallback((vendor: string) => (flow?.settings.autoSend ? sendTime(vendor) : null), [flow?.settings.autoSend, sendTime])
+  // Det som väntas är lugnt till den vanliga tiden (eller utskicket), sedan "saknas"
+  const clock = stockholmClock(now)
   const columns = useMemo(() => buildColumns({
     locationIds: sortedLocations.map(l => l.id),
     orders: orders ?? [],
@@ -400,7 +409,8 @@ export default function OrdersPage() {
     hiddenGaps: hiddenGaps ?? new Set(),
     duplicates,
     today,
-  }), [sortedLocations, orders, expectations, hiddenGaps, duplicates, today])
+    isLate: (vendor, e) => clock > waitingDeadline(e, timesFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, today).check, autoSendTime(vendor)),
+  }), [sortedLocations, orders, expectations, hiddenGaps, duplicates, today, clock, flow?.settings, autoSendTime])
   const employeeName = useMemo(() => new Map((allEmployees ?? []).map(e => [e.id, e.name])), [allEmployees])
   const configByPair = useMemo(() => new Map((expectConfigs ?? []).map(c => [`${c.locationId}|${c.vendor}`, c])), [expectConfigs])
   // Ansvarig/reserv från inställningarna (leverantörens egen vinner), annars historiken; sedan schemat
@@ -416,17 +426,14 @@ export default function OrdersPage() {
   const boardLocations = todo && !q && !reviewing
     ? (showEmptyColumns ? [...activeLocations, ...emptyLocations] : activeLocations)
     : sortedLocations
-  const missingCount = [...columns.values()].reduce((n, c) => n + c.waiting.length, 0)
-  const autoSendLive = !!flow?.settings.autoSend && !flow.settings.dryRun
+  const waitingToday = [...columns.values()].flatMap(c => c.waiting)
+  const missingCount = waitingToday.filter(w => w.late).length
 
   // Automatiskt utskick (fas 4): samma plan som servern kör vid utskickstiden, och dagens resultat.
   // Leverantörer kan ha egna tider (vendors.send_weekday/send_weekend): var och en har sitt läge.
   const { data: sendRows } = useAutoSends({ enabled: overview, sinceHours: 72 })
   const { data: lastSends } = useVendorLastSends()
-  const vendorByName = useMemo(() => new Map((vendorList ?? []).map(v => [v.name, v])), [vendorList])
-  const sendTime = useCallback(
-    (vendor: string) => sendTimeFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), today),
-    [flow?.settings, vendorByName, today])
+  const { data: sendLog } = useSendLog({ enabled: overview, sinceHours: 72 })
   const sendPhaseOf = useCallback(
     (vendor: string) => vendorSendPhase(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), now, flowRuns ?? new Set(), flow?.timesChangedAt),
     [flow, vendorByName, now, flowRuns])
@@ -440,6 +447,8 @@ export default function OrdersPage() {
       vendors: vendorList ?? [],
       lastSends: lastSends ?? [],
       macSms: flow.settings.macSms,
+      chefs: flow.settings.chefsAuto,
+      tried: new Set((sendLog ?? []).filter(e => e.channel === 'chefs' && !e.auto).flatMap(e => e.order_ids)),
     }
     return {
       autoPlan: planAutoSend({
@@ -449,14 +458,16 @@ export default function OrdersPage() {
       }),
       autoLate: lateAutoSends(input, { settings: flow.settings, now, ran: flowRuns ?? new Set(), timesChangedAt: flow.timesChangedAt }),
     }
-  }, [overview, flow, orders, today, now, flowRuns, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendPhaseOf])
+  }, [overview, flow, orders, today, now, flowRuns, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendLog, sendPhaseOf])
   const cardAuto = useMemo(() => cardAutoSendMap({
     timeOf: sendTime,
     dryRun: flow?.settings.dryRun ?? true,
     plan: autoPlan,
     late: flow?.settings.dryRun ? [] : autoLate,
     rows: (sendRows ?? []).filter(r => r.day === today),
-  }), [sendTime, flow?.settings.dryRun, autoPlan, autoLate, sendRows, today])
+    log: sendLog,
+    today,
+  }), [sendTime, flow?.settings.dryRun, autoPlan, autoLate, sendRows, sendLog, today])
   // "Dagens flöde": leverantörer med egen tid i dag, en bricka per klockslag
   const ownSends = useMemo(() => {
     const groups = new Map<string, OwnSend>()
@@ -494,7 +505,7 @@ export default function OrdersPage() {
     if (!decisions.length) return ''
     const dry = flow.settings.dryRun ? ' · torrkörning' : ''
     const send = decisions.find(d => d.action === 'send')
-    if (send) return `${send.channel === 'sms' ? 'SMS från Macen' : 'Mailas automatiskt'} ${time}${dry}`
+    if (send) return `${send.channel === 'sms' ? 'SMS från Macen' : send.channel === 'chefs' ? 'Beställs automatiskt' : 'Mailas automatiskt'} ${time}${dry}`
     const reason = decisions[0].reason
     return `Skickas för hand${reason ? ` · ${AUTO_HOLD_TEXT[reason]}` : ''}`
   }
@@ -530,7 +541,7 @@ export default function OrdersPage() {
       } else if (status?.noOrder) {
         detail = `Kvitterad ${stockholmClock(status.noOrder.created_at)} · ${status.noOrder.employee?.name ?? 'Backoffice'}`
       }
-      stores.push({ locationId: loc.id, name: loc.name, state, detail, orderer })
+      stores.push({ locationId: loc.id, name: loc.name, state, late: state === 'waiting' && !!status?.late, detail, orderer })
     }
     return { name: v, locations, storeItems: rawLocMap, contacts, orderIds, stores, body: buildBatchBody({ name: v, contacts, locations }) }
   })()
@@ -551,14 +562,6 @@ export default function OrdersPage() {
     )
     const rendered = new Set<string>()
     const historyOpen = openHistory.has(loc.id)
-    // Allt som väntas är inne och det finns rader kvar att skicka
-    const unsent = col.open.some(o => !o.no_order_vendor && o.items.some(i => {
-      const v = effectiveVendor(i)
-      return !i.notify_excluded && !!v && !(o.done_vendors ?? []).includes(v)
-    }))
-    const allIn = col.total > 0 && col.handled === col.total && col.duplicates.length === 0 && unsent
-    const sendTimes = joinTimes(col.open.flatMap(o => cardAuto.get(o.id)?.planned.map(p => p.time) ?? []))
-    const missedToday = [...new Set(col.open.flatMap(o => cardAuto.get(o.id)?.late.map(l => l.vendor) ?? []))]
     const isEmpty = col.duplicates.length === 0 && col.open.length === 0 && col.waiting.length === 0 && col.history.length === 0
     return (
       <>
@@ -572,15 +575,13 @@ export default function OrdersPage() {
           )
         })}
         <AnimatePresence mode="popLayout">{col.open.map(card)}</AnimatePresence>
-        {col.waiting.map(w => (
-          <WaitingCard key={`wait-${w.vendor}`} status={w} locationId={loc.id} locationName={loc.name} orderer={ordererFor(loc.id, w.vendor).name ?? ordererFor(loc.id, w.vendor).regular} />
-        ))}
-        {allIn && (
-          <div className="rounded-xl bg-indigo-50 dark:bg-indigo-950/50 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-            {missedToday.length ? `Allt inne · ${missedToday.join(', ')} skickas inte automatiskt i dag`
-              : autoSendLive && sendTimes ? `Allt klart · skickas ${sendTimes}` : 'Allt inne · redo att skickas'}
-          </div>
-        )}
+        <WaitingRow
+          waiting={col.waiting}
+          locationId={loc.id}
+          locationName={loc.name}
+          ordererFor={v => { const pick = ordererFor(loc.id, v); return pick.name ?? pick.regular }}
+          sendTimeFor={autoSendTime}
+        />
         {isEmpty && (
           <div className="rounded-2xl border-2 border-dashed border-slate-100 dark:border-zinc-800 h-20 flex items-center justify-center">
             <span className="text-xs text-slate-300 dark:text-zinc-600">Inget i dag</span>
@@ -725,7 +726,7 @@ export default function OrdersPage() {
 
       {/* Dagens flöde: tider, räknare, "Ändra tider" och automatiskt utskick */}
       {overview && flow && (
-        <DailyFlowBar settings={flow.settings} missing={missingCount} duplicates={duplicates.length} doneSteps={flowRuns} ownSends={ownSends} />
+        <DailyFlowBar settings={flow.settings} missing={missingCount} waiting={waitingToday.length - missingCount} duplicates={duplicates.length} doneSteps={flowRuns} ownSends={ownSends} />
       )}
 
       {/* Express — skicka alla väntande varor per leverantör. Granska — kort med ovanliga antal. */}
@@ -827,7 +828,7 @@ export default function OrdersPage() {
                 {boardLocations.map(loc => {
                   const colOrders = ordersByLocation[loc.id] ?? []
                   // Spökkorten säger inget om sökningen eller granskningen — dölj dem då.
-                  // Med dagens flöde ersätts de av "Väntar"-korten.
+                  // Med dagens flöde ersätts de av raden "Väntas".
                   const colGaps = q || reviewing || overview ? [] : gapsByLocation[loc.id] ?? []
                   const col = overview ? columns.get(loc.id) : undefined
                   const flowBody = todo && col && !q && !reviewing
@@ -839,7 +840,7 @@ export default function OrdersPage() {
                       pendingCount={colOrders.filter(o => o.status === 'pending').length}
                       qtyFlags={qtyFlags.byLocation.get(loc.id) ?? []}
                       headerRight={col ? <HandledCount column={col} /> : undefined}
-                      info={col && !q && !reviewing ? <ColumnInfo column={col} orderer={ordererFor(loc.id)} /> : undefined}
+                      info={col && !q && !reviewing ? <ColumnInfo orderer={ordererFor(loc.id)} /> : undefined}
                     >
                       {flowBody ? renderColumnBody(loc, col) : (<>
                       {/* Saknas idag: leverantörer som brukar beställas den här veckodagen */}

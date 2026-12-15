@@ -14,6 +14,8 @@ export interface StoreRow {
   locationId: string
   name: string
   state: StoreState
+  /** Väntas, men den vanliga tiden har passerat */
+  late?: boolean
   detail: string
   /** Den som beställer i dag (för "Påminn") */
   orderer: string | null
@@ -38,9 +40,10 @@ interface Props {
 
 const STATE: Record<StoreState, { label: string; tone: string }> = {
   ordered: { label: 'Beställd', tone: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' },
-  waiting: { label: 'Väntar', tone: 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300' },
+  waiting: { label: 'Väntas', tone: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300' },
   no_order: { label: 'Ingen beställning', tone: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300' },
 }
+const LATE = { label: 'Saknas', tone: 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300' }
 
 // Vy per leverantör: status per butik och det som skickas, en del per butik, med utskicket.
 // Sammanställningen visar samma block som texten till leverantören (vendorSendLocations):
@@ -57,7 +60,7 @@ export default function VendorView({ vendor, onClose, dayLabel, stores, location
   }
   const summary = [
     counts.ordered && `${counts.ordered} ${counts.ordered === 1 ? 'butik har' : 'butiker har'} beställt`,
-    counts.waiting && `${counts.waiting} väntar`,
+    counts.waiting && `${counts.waiting} väntas`,
     counts.no_order && `${counts.no_order} ingen beställning`,
   ].filter(Boolean).join(' · ') || 'Inget beställt i dag'
 
@@ -117,10 +120,12 @@ export default function VendorView({ vendor, onClose, dayLabel, stores, location
                     <tr><th scope="col" className={th}>BUTIK</th><th scope="col" className={th}>STATUS</th><th scope="col" className={th}>DETALJ</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {stores.map(s => (
+                    {stores.map(s => {
+                      const look = s.late ? LATE : STATE[s.state]
+                      return (
                       <tr key={s.locationId}>
                         <th scope="row" className={`${cell} text-left font-medium text-slate-700 dark:text-zinc-200`}>{s.name}</th>
-                        <td className={cell}><span className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${STATE[s.state].tone}`}>{STATE[s.state].label}</span></td>
+                        <td className={cell}><span className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${look.tone}`}>{look.label}</span></td>
                         <td className={`${cell} text-xs text-slate-500 dark:text-zinc-400`}>
                           <div className="flex items-center gap-2">
                             <span className="flex-1">{s.detail}</span>
@@ -133,7 +138,8 @@ export default function VendorView({ vendor, onClose, dayLabel, stores, location
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>

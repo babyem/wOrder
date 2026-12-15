@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_FLOW_SETTINGS, autoSendMessage, autoSendRoute, autoSendSummary, autoSendWindowStart, dueSendStep, dueSends,
-  findDuplicates, groupAutoSends, inSendRun, lateAutoSends, normPhone, orderEmail, ownTimesText, planAutoSend, sendTimeFor,
+  DEFAULT_FLOW_SETTINGS, autoSendMessage, autoSendRoute, autoSendSummary, autoSendWindowStart, chefsOrder, dueSendStep, dueSends,
+  findDuplicates, groupAutoSends, inSendRun, lateAutoSends, normPhone, orderEmail, ownTimesText, planAutoSend, readChefsResponse, sendTimeFor,
   stockholmInstant, vendorSendPhase,
   type AutoSendDecision, type AutoVendorInfo, type FlowSettings, type LastSend, type StepKey,
 } from '../orderFlow'
 import { item, order, product } from './fixtures'
-import { cardAutoSendMap, joinTimes, replacesDone } from '../autoSendCard'
+import { cardAutoSendMap, doneText, joinTimes, sendsLater, vendorSendStatus } from '../autoSendCard'
 
 const MONDAY = '2026-12-14'
 const ON: FlowSettings = { ...DEFAULT_FLOW_SETTINGS, autoSend: true }
@@ -170,9 +170,10 @@ describe('autoSendRoute', () => {
     expect(normPhone('0046701234567')).toBe('+46701234567')
   })
 
-  it('Tingstad och Chefs Culinar: alltid för hand', () => {
+  it('Tingstad: alltid för hand. Chefs Culinar: beställs hos dem', () => {
     expect(route('Tingstad')).toEqual({ kind: 'hold', reason: 'special' })
-    expect(autoSendRoute({ name: 'Chefs Culinar', contacts: [{ type: 'email', value: 'x@y' }] }, null).kind).toBe('hold')
+    expect(autoSendRoute({ name: 'Chefs Culinar', contacts: [{ type: 'email', value: 'x@y' }] }, null)).toEqual({ kind: 'chefs' })
+    expect(autoSendRoute({ name: 'Svensk Cater', use_chefsculinar: true, email: 'a@b' }, null)).toEqual({ kind: 'hold', reason: 'special' })
   })
 
   it('utan historik: bara en ensam e-postadress utan telefon', () => {
@@ -303,7 +304,7 @@ describe('autoSendSummary', () => {
   })
 })
 
-describe('kortet: Skickas 20:30 eller Done', () => {
+describe('kortet: status per leverantör', () => {
   const timeOf = () => '20:30'
   const plan: AutoSendDecision[] = [
     { orderId: 'a', locationId: 'L', vendor: 'FDC', action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null },
@@ -311,13 +312,45 @@ describe('kortet: Skickas 20:30 eller Done', () => {
     { orderId: 'b', locationId: 'L', vendor: 'Kho', action: 'hold', reason: 'sms', channel: null, contact: null, contactLabel: null },
   ]
 
-  it('"Skickas 20:30" bara när allt på ordern mailas på riktigt', () => {
-    const live = cardAutoSendMap({ timeOf, dryRun: false, plan, rows: [] })
-    expect(replacesDone(live.get('a')!)).toBe(true)
-    expect(replacesDone(live.get('b')!)).toBe(false)
-    expect(live.get('b')!.held).toEqual([{ vendor: 'Kho', reason: 'skickas via SMS' }])
-    const dry = cardAutoSendMap({ timeOf, dryRun: true, plan, rows: [] })
-    expect(replacesDone(dry.get('a')!)).toBe(false)
+  it('tid på den som går av sig själv, "för hand" på den andra', () => {
+    const live = cardAutoSendMap({ timeOf, dryRun: false, plan, rows: [] }).get('b')!
+    expect(vendorSendStatus(live, 'FDC')).toMatchObject({ tone: 'plan', text: 'mail 20:30', needsYou: false })
+    expect(vendorSendStatus(live, 'Kho')).toMatchObject({ tone: 'hand', text: 'för hand', note: null, needsYou: true })
+    expect(vendorSendStatus(live, 'Nassim')).toBeNull()
+  })
+
+  it('Done försvinner så länge något skickas av sig självt', () => {
+    expect(sendsLater(cardAutoSendMap({ timeOf, dryRun: false, plan, rows: [] }).get('b')!)).toBe(true)
+    const dry = cardAutoSendMap({ timeOf, dryRun: true, plan, rows: [] }).get('b')!
+    expect(sendsLater(dry)).toBe(false)
+    expect(vendorSendStatus(dry, 'FDC')).toMatchObject({ tone: 'muted', text: 'torrkörning 20:30' })
+  })
+
+  it('skälet visas när det säger något mer än "för hand"', () => {
+    const held = (reason: AutoSendDecision['reason']) => vendorSendStatus(cardAutoSendMap({
+      timeOf, dryRun: false, plan: [{ ...plan[2], reason }], rows: [],
+    }).get('b')!, 'Kho')!.note
+    expect(held('special')).toBeNull()
+    expect(held('no_article')).toBe('En vara saknar artikelnummer')
+  })
+
+  it('fel och oklart kräver dig, och säger vad som gäller', () => {
+    const row = (status: 'failed' | 'sending' | 'queued', channel: 'sms' | 'chefs') => vendorSendStatus(cardAutoSendMap({
+      timeOf, dryRun: false, plan: [], rows: [{ order_id: 'a', vendor: 'Kho', status, channel, reason: null, contact_value: null, error: status === 'failed' ? 'nere' : null }],
+    }).get('a')!, 'Kho')!
+    expect(row('failed', 'sms')).toMatchObject({ tone: 'bad', needsYou: true, note: 'SMS:et gick inte iväg 20:30 (nere). Skicka för hand.' })
+    expect(row('sending', 'chefs').note).toBe('Oklart om beställningen gick iväg 20:30. Kolla med leverantören innan du skickar igen.')
+    expect(row('sending', 'sms').note).toContain('Oklart om SMS:et gick')
+    expect(row('queued', 'sms')).toMatchObject({ tone: 'plan', text: 'väntar på Macen', needsYou: false })
+  })
+
+  it('klar leverantör: klockslaget ur loggen, bara dagens lyckade', () => {
+    const entry = { vendor_name: 'Nassim', order_ids: ['a'], status: 'sent', sent_at: at(MONDAY, '12:35').toISOString() }
+    const card = (log: typeof entry[]) => cardAutoSendMap({ timeOf, dryRun: false, plan: [plan[0]], rows: [], log, today: MONDAY }).get('a')
+    expect(doneText(card([entry]), 'Nassim')).toBe('skickad 12:35')
+    expect(doneText(card([{ ...entry, status: 'failed' }]), 'Nassim')).toBe('klar')
+    expect(doneText(card([{ ...entry, sent_at: at('2026-12-01', '12:35').toISOString() }]), 'Nassim')).toBe('klar')
+    expect(doneText(undefined, 'Nassim')).toBe('klar')
   })
 
   it('efter utskicket: resultatet, inte planen; för hand skickade syns inte', () => {
@@ -332,19 +365,76 @@ describe('kortet: Skickas 20:30 eller Done', () => {
   })
 })
 
+describe('Chefs Culinar', () => {
+  const CC = 'Chefs Culinar'
+  const bo = product({ name: 'Bo', vendor: CC, chefsculinar_id: '158', chefsculinar_unit: 'st', chefsculinar_unit_qty: 2.5 })
+  const chevre = product({ name: 'Chevre', vendor: CC, chefsculinar_id: '168' })
+  const rodbetor = product({ name: 'Rodbetor', vendor: CC })
+  const store = (name: string, customer: string | null) => ({ id: `loc-${name}`, name, created_at: '', chefsculinar_customer_id: customer, sort_order: 0 })
+  const cc = (name: string, customer: string | null, items: ReturnType<typeof item>[]) =>
+    order({ created_at: at(MONDAY, '11:00').toISOString(), location_id: `loc-${name}`, location: store(name, customer), items })
+  const plan = (orders: ReturnType<typeof order>[], chefs = true) => planAutoSend({
+    orders, since: autoSendWindowStart(ON, MONDAY), duplicates: [], qtyFlagged: new Set(), vendors: [{ name: CC }], lastSends: [], chefs,
+  })
+
+  it('av: för hand som förut. på: beställs på butikens kundnummer', () => {
+    const o = cc('Lets Grab', '4659', [item({ product: bo, quantity: 2 })])
+    expect(plan([o], false)[0]).toMatchObject({ action: 'hold', reason: 'special' })
+    expect(plan([o])[0]).toMatchObject({ action: 'send', channel: 'chefs', contact: '4659' })
+  })
+
+  it('kundnummer eller artikelnummer saknas: hela ordern hålls kvar', () => {
+    expect(plan([cc('Chao', null, [item({ product: bo, quantity: 1 })])])[0]).toMatchObject({ action: 'hold', reason: 'no_customer' })
+    const mixed = cc('Lets Grab', '4659', [item({ product: bo, quantity: 1 }), item({ product: rodbetor, quantity: 1 })])
+    expect(plan([mixed])[0]).toMatchObject({ action: 'hold', reason: 'no_article' })
+    const struck = cc('Lets Grab', '4659', [item({ product: bo, quantity: 1 }), item({ product: rodbetor, quantity: 1, notify_excluded: true })])
+    expect(plan([struck])[0]).toMatchObject({ action: 'send' })
+  })
+
+  it('samma kundnummer blir en beställning, artiklarna summeras; annat kundnummer en egen', () => {
+    const a = cc('Woso Emporia', '6133', [item({ product: bo, quantity: 2 }), item({ product: chevre, quantity: 1 })])
+    const b = cc('Izakai Emporia', '6133', [item({ product: bo, quantity: 1 })])
+    const c = cc('Lets Grab', '4659', [item({ product: chevre, quantity: 4 })])
+    expect(groupAutoSends(plan([a, b, c])).map(g => [g.contact, g.decisions.length])).toEqual([['6133', 2], ['4659', 1]])
+    const o = chefsOrder(CC, [a, b])
+    expect(o.payload).toEqual({
+      location_id: 'loc-Woso Emporia', location_name: 'Woso Emporia', customer_id: '6133',
+      products: [
+        { chefsculinar_id: '158', quantity: 3, unit: 'st', unit_qty: 2.5 },
+        { chefsculinar_id: '168', quantity: 1, unit: 'st', unit_qty: 1 },
+      ],
+    })
+    expect(o.locations).toEqual(['Izakai Emporia', 'Woso Emporia'])
+    expect(o.body).toContain('Bo: 3 st (×2.5) · art.nr 158')
+  })
+
+  it('läser webhookens svar i alla former', () => {
+    expect(readChefsResponse([{ json: { OrderNumber: 12, Total: 99.5 } }])).toEqual({ orderNumber: '12', total: '99.5', error: null })
+    expect(readChefsResponse({ OrderNumber: 'A1' }).orderNumber).toBe('A1')
+    expect(readChefsResponse([{ error: 'Product X is not available' }]).error).toBe('Product X is not available')
+    expect(readChefsResponse({ success: false }).error).not.toBeNull()
+    expect(readChefsResponse(null)).toEqual({ orderNumber: null, total: null, error: null })
+  })
+
+  it('oklart svar: notisen säger att man ska kolla först', () => {
+    const s = autoSendSummary({ sent: 0, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, unclear: [CC] }, false)
+    expect(s.title).toBe('Utskick klart, men något misslyckades')
+    expect(s.body).toContain('Oklart om ordern gick fram till Chefs Culinar')
+  })
+})
+
 describe('kortet med olika utskickstider', () => {
   const timeOf = (v: string) => (v === 'Gården Malmö' ? '14:00' : '20:30')
   const send = (vendor: string): AutoSendDecision =>
     ({ orderId: 'a', locationId: 'L', vendor, action: 'send', reason: null, channel: 'email', contact: 'x@y', contactLabel: null })
   const sent = { order_id: 'a', vendor: 'Gården Malmö', status: 'sent' as const, reason: null, contact_value: 'x@y', error: null }
 
-  it('en leverantör skickad, en väntar: knappen säger den återstående tiden', () => {
+  it('en leverantör skickad, en väntar', () => {
     const card = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], rows: [sent] }).get('a')!
     expect(card.results[0].time).toBe('14:00')
-    expect(joinTimes(card.planned.map(p => p.time))).toBe('20:30')
-    expect(replacesDone(card)).toBe(true)
-    const failed = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], rows: [{ ...sent, status: 'failed' }] }).get('a')!
-    expect(replacesDone(failed)).toBe(false)
+    expect(vendorSendStatus(card, 'Gården Malmö')).toMatchObject({ tone: 'ok', text: 'skickad 14:00' })
+    expect(doneText(card, 'Gården Malmö')).toBe('skickad 14:00')
+    expect(vendorSendStatus(card, 'FDC')!.text).toBe('mail 20:30')
   })
 
   it('två klockslag, och en leverantör som missade dagens utskick', () => {
@@ -352,7 +442,9 @@ describe('kortet med olika utskickstider', () => {
     expect(joinTimes(both.planned.map(p => p.time))).toBe('14:00 och 20:30')
     const late = cardAutoSendMap({ timeOf, dryRun: false, plan: [send('FDC')], late: [{ orderId: 'a', vendor: 'Gården Malmö', next: '14:00' }], rows: [] }).get('a')!
     expect(late.late).toEqual([{ vendor: 'Gården Malmö', time: '14:00', next: '14:00' }])
-    expect(replacesDone(late)).toBe(false)
+    expect(vendorSendStatus(late, 'Gården Malmö')).toMatchObject({ text: 'i morgon 14:00', needsYou: true })
+    const missed = cardAutoSendMap({ timeOf, dryRun: false, plan: [], late: [{ orderId: 'a', vendor: 'Gården Malmö', next: null }], rows: [] }).get('a')!
+    expect(vendorSendStatus(missed, 'Gården Malmö')).toMatchObject({ text: 'för hand', note: 'Utskickstiden 14:00 har passerat i dag.' })
   })
 })
 

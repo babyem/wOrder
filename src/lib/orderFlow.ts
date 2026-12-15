@@ -2,6 +2,7 @@
 // dubbletter, vem som beställer, kolumnernas status och tiderna. Ingen React och inga
 // nätverksanrop här — testas i src/lib/__tests__/orderFlow.test.ts.
 
+import { chefsHoldReason, isChefsVendor } from './chefsOrder'
 import type { OrderWithDetails } from '../types'
 import type { LocationItems } from './express'
 import { toSlug } from './slug'
@@ -593,9 +594,12 @@ export interface VendorStatus {
   orderIds: string[]
   /** Dagens "ingen beställning"-besked, om det finns */
   noOrder: OrderWithDetails | null
+  /** Väntas, och tiden den borde ha kommit har passerat ("saknas"). Annars är det bara "väntas". */
+  late: boolean
 }
 
-export type ColumnBucket = 'attention' | 'open' | 'done' | 'empty'
+/** 'waiting' = inget öppet, men en leverantör väntas senare i dag */
+export type ColumnBucket = 'attention' | 'open' | 'waiting' | 'done' | 'empty'
 
 export interface ColumnState {
   locationId: string
@@ -621,9 +625,32 @@ export interface BuildColumnsInput {
   hiddenGaps: ReadonlySet<string>
   duplicates: DuplicateGroup[]
   today: string
+  /** Har beställningen dröjt för länge? (waitingDeadline) Utelämnad = allt som väntas räknas som sent. */
+  isLate?: (vendor: string, expectation: Expectation | null) => boolean
 }
 
-export function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today }: BuildColumnsInput): Map<string, ColumnState> {
+/**
+ * När en väntad beställning börjar saknas: den vanliga tiden (kontrolltiden om ingen finns), men
+ * aldrig senare än leverantörens utskick. Efter det följer ordern ändå med först i morgon.
+ */
+export const waitingDeadline = (expectation: Expectation | null, checkTime: string, sendTime: string | null): string =>
+  [expectation?.usualTime ?? checkTime, sendTime].filter((t): t is string => !!t).sort()[0]
+
+/** Raden under kolumnens ordrar: "Väntas ca 14:21: FDC, Gården Malmö" och "Saknas: Kho". */
+export function waitingText(waiting: VendorStatus[]): { late: string; coming: string } {
+  const late = waiting.filter(w => w.late).map(w => w.vendor)
+  const coming = waiting.filter(w => !w.late)
+  const times = new Set(coming.map(w => w.expectation?.usualTime ?? ''))
+  const [only] = times
+  return {
+    late: late.length ? `Saknas: ${late.join(', ')}` : '',
+    coming: !coming.length ? ''
+      : times.size === 1 ? `Väntas${only ? ` ca ${only}` : ''}: ${coming.map(w => w.vendor).join(', ')}`
+      : `Väntas: ${coming.map(w => `${w.vendor}${w.expectation?.usualTime ? ` ${w.expectation.usualTime}` : ''}`).join(', ')}`,
+  }
+}
+
+export function buildColumns({ locationIds, orders, expectations, hiddenGaps, duplicates, today, isLate = () => true }: BuildColumnsInput): Map<string, ColumnState> {
   const columns = new Map<string, ColumnState>()
   const inDuplicate = new Set(duplicates.flatMap(d => d.orderIds))
 
@@ -634,7 +661,7 @@ export function buildColumns({ locationIds, orders, expectations, hiddenGaps, du
     const status = (vendor: string) => {
       let s = statuses.get(vendor)
       if (!s) {
-        s = { vendor, state: 'waiting', expectation: null, orderIds: [], noOrder: null }
+        s = { vendor, state: 'waiting', expectation: null, orderIds: [], noOrder: null, late: false }
         statuses.set(vendor, s)
       }
       return s
@@ -663,6 +690,7 @@ export function buildColumns({ locationIds, orders, expectations, hiddenGaps, du
       }
     }
 
+    for (const s of statuses.values()) s.late = s.state === 'waiting' && isLate(s.vendor, s.expectation)
     const vendors = [...statuses.values()].sort((a, b) =>
       STATE_RANK[a.state] - STATE_RANK[b.state]
       || (a.expectation?.usualTime ?? '99').localeCompare(b.expectation?.usualTime ?? '99')
@@ -676,8 +704,9 @@ export function buildColumns({ locationIds, orders, expectations, hiddenGaps, du
       .filter(o => o.status !== 'pending')
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
 
-    const bucket: ColumnBucket = colDuplicates.length > 0 || waiting.length > 0 ? 'attention'
+    const bucket: ColumnBucket = colDuplicates.length > 0 || waiting.some(w => w.late) ? 'attention'
       : open.length > 0 ? 'open'
+      : waiting.length > 0 ? 'waiting'
       : todays.length > 0 ? 'done'
       : 'empty'
 
@@ -696,10 +725,10 @@ export function buildColumns({ locationIds, orders, expectations, hiddenGaps, du
   return columns
 }
 
-const BUCKET_RANK: Record<ColumnBucket, number> = { attention: 0, open: 1, done: 2, empty: 3 }
+const BUCKET_RANK: Record<ColumnBucket, number> = { attention: 0, open: 1, waiting: 2, done: 3, empty: 4 }
 
 /**
- * Dubblett eller saknas först, sedan öppna ordrar, sedan klara. Inom varje grupp gäller
+ * Dubblett eller saknas först, sedan öppna ordrar, sedan de som väntar på en order, sedan klara. Inom varje grupp gäller
  * den manuella ordningen (dra i kolumnerna). Butiker utan något i dag hamnar i `empty`.
  */
 export function sortColumns<T extends { id: string }>(locations: T[], columns: Map<string, ColumnState>): { active: T[]; empty: T[] } {
@@ -729,6 +758,8 @@ export interface FlowSettings {
   smsFallback: boolean
   /** Automatiskt utskick: SMS-leverantörer får sitt SMS från Macen (Meddelanden), om den är på */
   macSms: boolean
+  /** Automatiskt utskick: ordern läggs direkt hos Chefs Culinar (n8n-webhooken) */
+  chefsAuto: boolean
 }
 
 export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
@@ -740,6 +771,7 @@ export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
   dryRun: true,
   smsFallback: false,
   macSms: false,
+  chefsAuto: false,
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -1051,11 +1083,13 @@ export function smsFallbackDue(
 
 // ── Automatiskt utskick (fas 4) ──────────────────────────────────────────────
 // Vid utskickstiden mailas öppna ordrar till leverantören på samma sätt som Order-knappen gör
-// (orderEmail + edge-funktionen send-email). Bara e-post: SMS-leverantörer, Tingstad och Chefs
+// (orderEmail + edge-funktionen send-email). SMS går via Macen och Chefs Culinar via n8n när de
+// brytarna är på. Tingstad och Chefs
 // Culinar skickas för hand. Används av tavlan (vad som kommer att hända) och av servern (gör det).
 
 export { orderEmail } from './orderEmail'
 export { groupAutoSends, autoSendMessage } from './autoSendMessage'
+export { chefsErrorIsUnclear, chefsOrder, readChefsResponse } from './chefsOrder'
 export type { OrderEmail, EmailItem, EmailVendor } from './orderEmail'
 export { flagOrders, HISTORY_SIZE } from './qtyAnomaly'
 
@@ -1185,7 +1219,7 @@ export function dueSends(
 export const inSendRun = (steps: readonly string[], vendor: VendorSendTimes | null | undefined, day: string): boolean =>
   steps.includes(sendStepKey(vendor, day))
 
-export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off'
+export type AutoHoldReason = 'duplicate' | 'qty' | 'sms' | 'no_email' | 'choose' | 'special' | 'mac_off' | 'no_customer' | 'no_article' | 'no_time' | 'tried'
 
 /** Kort förklaring på kortet: "För hand: Kho (skickas via SMS)" */
 export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
@@ -1196,7 +1230,14 @@ export const AUTO_HOLD_TEXT: Record<AutoHoldReason, string> = {
   choose: 'ingen tidigare e-post',
   special: 'egen beställningsväg',
   mac_off: 'Macen var av, SMS:et skickades inte',
+  no_customer: 'butiken saknar kundnummer',
+  no_article: 'en vara saknar artikelnummer',
+  no_time: 'hann inte skickas',
+  tried: 'redan provad för hand, kolla hos leverantören',
 }
+
+/** mail, SMS från Macen, eller beställning direkt hos Chefs Culinar */
+export type SendChannel = 'email' | 'sms' | 'chefs'
 
 export interface AutoVendorInfo extends VendorSendTimes {
   contacts?: { type: string; value: string; label?: string | null }[] | null
@@ -1214,6 +1255,8 @@ export interface LastSend {
 export type AutoRoute =
   | { kind: 'email'; email: string; label: string | null }
   | { kind: 'sms'; phone: string; label: string | null }
+  /** Beställs hos Chefs Culinar på butikens kundnummer (bara när chefsAuto är på) */
+  | { kind: 'chefs' }
   | { kind: 'hold'; reason: Exclude<AutoHoldReason, 'duplicate' | 'qty' | 'mac_off'> }
 
 const normEmail = (s: string) => s.trim().toLowerCase()
@@ -1231,12 +1274,13 @@ export function normPhone(s: string): string {
  * Hur når utskicket leverantören? Samma väg som den senaste ordern för hand: senast via e-post →
  * samma adress igen, senast via SMS → SMS till samma nummer (går bara när SMS via Macen är
  * påslaget, annars för hand; se planAutoSend). Utan historik bara mail, och bara om leverantören
- * har exakt en e-postadress och inget telefonnummer. Tingstad och Chefs Culinar har egna flöden
- * (granskning, betalning) och skickas alltid för hand.
+ * har exakt en e-postadress och inget telefonnummer. Chefs Culinar beställs direkt hos dem (går
+ * bara när brytaren är på). Tingstad har ett eget flöde (granskning, betalning): alltid för hand.
  */
 export function autoSendRoute(vendor: AutoVendorInfo | null | undefined, last: LastSend | null | undefined): AutoRoute {
   const name = (vendor?.name ?? last?.vendor_name ?? '').toLowerCase().replace(/[\s-]/g, '')
-  if (name.includes('tingstad') || name.includes('chefsculinar') || vendor?.use_chefsculinar) return { kind: 'hold', reason: 'special' }
+  if (isChefsVendor(name)) return { kind: 'chefs' }
+  if (name.includes('tingstad') || vendor?.use_chefsculinar) return { kind: 'hold', reason: 'special' }
 
   const contacts = Array.isArray(vendor?.contacts) && vendor.contacts.length
     ? vendor.contacts.filter(c => c && typeof c.value === 'string' && c.value.trim())
@@ -1269,9 +1313,9 @@ export interface AutoSendDecision {
   vendor: string
   action: 'send' | 'hold'
   reason: AutoHoldReason | null
-  /** Hur det skickas: mail, eller SMS från Macen */
-  channel: 'email' | 'sms' | null
-  /** E-postadressen eller telefonnumret */
+  /** Hur det skickas */
+  channel: SendChannel | null
+  /** E-postadressen, telefonnumret eller kundnumret hos Chefs Culinar */
   contact: string | null
   contactLabel: string | null
 }
@@ -1291,6 +1335,10 @@ export interface AutoSendInput {
   lastSends: LastSend[]
   /** SMS via Macen påslaget (FlowSettings.macSms). Av: SMS-leverantörer hålls kvar för hand. */
   macSms?: boolean
+  /** Chefs Culinar påslaget (FlowSettings.chefsAuto). Av: hålls kvar för hand. */
+  chefs?: boolean
+  /** Ordrar som någon redan försökt lägga hos Chefs Culinar för hand: de kan vara lagda */
+  tried?: ReadonlySet<string>
 }
 
 /**
@@ -1300,7 +1348,7 @@ export interface AutoSendInput {
  * leverantör blir ett meddelande (groupAutoSends).
  */
 export function planAutoSend({
-  orders, since, include, handled, duplicates, qtyFlagged, vendors, lastSends, macSms = false,
+  orders, since, include, handled, duplicates, qtyFlagged, vendors, lastSends, macSms = false, chefs = false, tried,
 }: AutoSendInput): AutoSendDecision[] {
   const vendorByName = new Map(vendors.map(v => [v.name, v]))
   const lastByVendor = new Map(lastSends.map(l => [l.vendor_name, l]))
@@ -1325,6 +1373,11 @@ export function planAutoSend({
       const route = autoSendRoute(vendorByName.get(vendor) ?? { name: vendor }, lastByVendor.get(vendor))
       if (route.kind === 'email') out.push({ ...base, action: 'send', reason: null, channel: 'email', contact: route.email, contactLabel: route.label })
       else if (route.kind === 'sms' && macSms) out.push({ ...base, action: 'send', reason: null, channel: 'sms', contact: route.phone, contactLabel: route.label })
+      else if (route.kind === 'chefs') {
+        const reason = !chefs ? 'special' : tried?.has(order.id) ? 'tried' : chefsHoldReason(order, vendor)
+        if (reason) out.push(hold(reason))
+        else out.push({ ...base, action: 'send', reason: null, channel: 'chefs', contact: order.location!.chefsculinar_customer_id, contactLabel: null })
+      }
       else out.push(hold(route.kind === 'hold' ? route.reason : 'sms'))
     }
   }
@@ -1377,6 +1430,8 @@ export interface AutoSendCounts {
   smsWaiting?: number
   /** Leverantörer vars SMS inte skickades för att Macen var av */
   macOff?: string[]
+  /** Leverantörer som inte svarade: ordern kan vara lagd ändå (Chefs Culinar) */
+  unclear?: string[]
 }
 
 /**
@@ -1386,9 +1441,11 @@ export interface AutoSendCounts {
 export function autoSendSummary(c: AutoSendCounts, dryRun: boolean, vendors: string[] = []): { title: string; body: string } {
   const macOff = c.macOff ?? []
   const waiting = c.smsWaiting ?? 0
+  const unclear = c.unclear ?? []
   const parts = [
     dryRun ? `${c.dry} skulle ha skickats` : `${c.sent} ${c.sent === 1 ? 'skickad' : 'skickade'}`,
     c.failed > 0 && `${c.failed} misslyckades`,
+    unclear.length > 0 && `Oklart om ordern gick fram till ${unclear.join(', ')}, kolla där innan du skickar igen`,
     macOff.length > 0 && `Macen är av, SMS skickades inte till ${macOff.join(', ')}`,
     waiting > 0 && `${waiting} SMS väntar på Macen`,
     `${c.duplicates} ${c.duplicates === 1 ? 'dubblett' : 'dubbletter'} väntar`,
@@ -1397,7 +1454,7 @@ export function autoSendSummary(c: AutoSendCounts, dryRun: boolean, vendors: str
   ].filter(Boolean)
   return {
     title: dryRun ? 'Torrkörning: inget skickades'
-      : c.failed > 0 ? 'Utskick klart, men något misslyckades'
+      : c.failed > 0 || unclear.length > 0 ? 'Utskick klart, men något misslyckades'
       : macOff.length > 0 ? 'Utskick klart, men Macen var av'
       : 'Beställningarna är skickade',
     body: `${vendors.length ? `${vendors.join(', ')}: ` : ''}${parts.join(' · ')}`,

@@ -11,6 +11,7 @@ beforeAll(async () => {
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-key";
   process.env.SUPABASE_ANON_KEY = "anon-key";
   process.env.CRON_SECRET = "cron-test";
+  process.env.N8N_CHEFSCULINAR_WEBHOOK = "https://n8n.test/chefs";
   ({ runAutoSend, macSmsFollowUp, notifyAdmins } = await import("../orderAutoSend.js"));
   ({ flowTick } = await import("../orderFlowRoutes.js"));
   ({ DEFAULT_FLOW_SETTINGS } = await import("../orderFlow.gen.js"));
@@ -46,7 +47,7 @@ const LAST = [
  * Låtsad Supabase med en riktig unik nyckel på order_auto_sends (day, order_id, vendor), så att
  * två körningar i rad beter sig som mot databasen.
  */
-function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [], vendors = VENDORS, earlier = [], settingsRow = null } = {}) {
+function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLastSeen = null, macAnswers = null, jobs = [], vendors = VENDORS, earlier = [], settingsRow = null, chefs = null, tried = () => [] } = {}) {
   const runs = new Map();
   const autoRows = new Map();
   const macJobs = new Map(jobs.map(j => [j.id, { ...j }]));
@@ -69,6 +70,7 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
     if (u.endsWith("/functions/v1/send-email")) {
       return emailFails ? json({ error: { message: "Resend nere" } }, 500) : json({ success: true, id: "mail-1" });
     }
+    if (u === "https://n8n.test/chefs") return chefs(body);
     const path = u.slice(`${SB}/rest/v1/`.length);
     if (path.startsWith("orders?select=status")) return json([{ status: "pending", deleted_at: null, done_vendors: doneVendors }]);
     if (path.startsWith("orders?")) return json(orders);
@@ -85,6 +87,7 @@ function fakeDb({ doneVendors = [], emailFails = false, orders = [ORDER], macLas
       Object.assign(runs.get(step), body);
       return json([runs.get(step)]);
     }
+    if (path.startsWith("order_send_log?select=order_ids")) return json(tried(path));
     if (path.startsWith("order_auto_sends?select=order_id")) return json(earlier);
     if (path === "rpc/vendor_last_sends") return json(LAST);
     if (path === "rpc/order_item_history") return json([]);
@@ -308,9 +311,110 @@ describe("egen utskickstid per leverantör", () => {
 
   it("ingen notis när leverantörens utskick var tomt och inget saknas", async () => {
     const db = fakeDb();
-    const zero = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, smsWaiting: 0, macOff: [] };
+    const zero = { sent: 0, failed: 0, dry: 0, manual: 0, duplicates: 0, missing: 0, smsWaiting: 0, macOff: [], unclear: [] };
     expect(await notifyAdmins(zero, false, ["Gården Malmö"])).toMatchObject({ skipped: true });
     expect(db.calls).toHaveLength(0);
+  });
+});
+
+describe("Chefs Culinar", () => {
+  const CC = "Chefs Culinar";
+  const art = (name, id) => ({ ...product(name, CC), chefsculinar_id: id, chefsculinar_unit: "st", chefsculinar_unit_qty: 1 });
+  const cc = (id, store, customer, items) => ({
+    ...ORDER, id, location_id: `L-${store}`, location: { id: `L-${store}`, name: store, chefsculinar_customer_id: customer }, items,
+  });
+  const ONE = [cc("o-1", "Lets Grab", "4659", [item(art("Bo", "158"), 2)])];
+  const vendors = [...VENDORS, { name: CC, contacts: [] }];
+  const CHEFS = { chefsAuto: true };
+  const reply = (data, status = 200) => () => new Response(JSON.stringify(data), { status });
+  const placed = db => db.calls.filter(c => c.url === "https://n8n.test/chefs");
+  const marked = db => db.calls.filter(c => c.url.endsWith("rpc/mark_vendor_sent"));
+  const logged = db => db.calls.filter(c => c.url.endsWith("/order_send_log")).flatMap(c => c.body);
+
+  it("brytaren av: inget beställs", async () => {
+    const db = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 1 }]) });
+    const r = await runAutoSend(ctx(false));
+    expect(placed(db)).toHaveLength(0);
+    expect(r.counts).toMatchObject({ sent: 0, manual: 1 });
+  });
+
+  it("ordernummer: skickad, loggad, klar, och aldrig en gång till samma dag", async () => {
+    const db = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 777, Total: 1234 }]) });
+    const r = await runAutoSend(ctx(false, CHEFS));
+    expect(r.counts).toMatchObject({ sent: 1, failed: 0, unclear: [] });
+    expect(placed(db)[0].body).toMatchObject({ customer_id: "4659", products: [{ chefsculinar_id: "158", quantity: 2 }] });
+    expect([...db.autoRows.values()][0]).toMatchObject({ status: "sent", channel: "chefs", subject: "Order #777 · 1234 kr" });
+    expect(logged(db)[0]).toMatchObject({ channel: "chefs", status: "sent", contact_value: "4659", auto: true });
+    expect(marked(db)).toHaveLength(1);
+    await runAutoSend(ctx(false, CHEFS));
+    expect(placed(db)).toHaveLength(1);
+  });
+
+  it("samma kundnummer: en beställning; annat kundnummer: en till, en i taget", async () => {
+    let open = 0, most = 0;
+    const orders = [
+      cc("o-1", "Woso Emporia", "6133", [item(art("Bo", "158"), 2)]),
+      cc("o-2", "Izakai Emporia", "6133", [item(art("Bo", "158"), 1)]),
+      cc("o-3", "Lets Grab", "4659", [item(art("Bo", "158"), 5)]),
+    ];
+    const db = fakeDb({ orders, vendors, chefs: async () => {
+      most = Math.max(most, ++open);
+      await new Promise(r => setTimeout(r, 5));
+      open--;
+      return new Response(JSON.stringify({ OrderNumber: 1 }));
+    } });
+    const r = await runAutoSend(ctx(false, CHEFS));
+    expect(placed(db).map(c => [c.body.customer_id, c.body.products[0].quantity])).toEqual([["6133", 3], ["4659", 5]]);
+    expect(most).toBe(1);
+    expect(r.counts.sent).toBe(2);
+    expect(marked(db)).toHaveLength(3);
+  });
+
+  it("de svarar med fel: misslyckad, inte klar", async () => {
+    const db = fakeDb({ orders: ONE, vendors, chefs: reply({ error: "Product X is not available" }) });
+    const r = await runAutoSend(ctx(false, CHEFS));
+    expect(r.counts).toMatchObject({ sent: 0, failed: 1, unclear: [] });
+    expect([...db.autoRows.values()][0]).toMatchObject({ status: "failed", error: "Product X is not available" });
+    expect(marked(db)).toHaveLength(0);
+  });
+
+  it("inget tydligt svar: oklart, inte klar och skickas aldrig om", async () => {
+    for (const chefs of [reply({}), reply("trasigt", 502), reply({ error: "timeout of 20000ms exceeded" }), reply({ error: "Request failed with status code 502" }), () => Promise.reject(Object.assign(new Error("slut"), { name: "TimeoutError" }))]) {
+      const db = fakeDb({ orders: ONE, vendors, chefs });
+      const r = await runAutoSend(ctx(false, CHEFS));
+      expect(r.counts).toMatchObject({ sent: 0, failed: 0, unclear: [CC] });
+      expect([...db.autoRows.values()][0].status).toBe("sending");
+      expect([...db.autoRows.values()][0].error).toMatch(/^Oklart om ordern är lagd/);
+      expect(marked(db)).toHaveLength(0);
+      await runAutoSend(ctx(false, CHEFS));
+      expect(placed(db)).toHaveLength(1);
+    }
+  });
+
+  it("redan provad för hand, före eller under utskicket: rörs inte", async () => {
+    const before = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 1 }]), tried: () => [{ order_ids: ["o-1"] }] });
+    expect((await runAutoSend(ctx(false, CHEFS))).counts).toMatchObject({ sent: 0, manual: 1 });
+    expect(placed(before)).toHaveLength(0);
+    expect([...before.autoRows.values()][0]).toMatchObject({ status: "held", reason: "tried" });
+
+    const during = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 1 }]), tried: p => (p.includes("ov.") ? [{ order_ids: ["o-1"] }] : []) });
+    expect((await runAutoSend(ctx(false, CHEFS))).counts).toMatchObject({ sent: 0, manual: 1 });
+    expect(placed(during)).toHaveLength(0);
+    expect([...during.autoRows.values()][0]).toMatchObject({ status: "held", reason: "tried" });
+  });
+
+  it("går det inte att läsa loggen beställs inget", async () => {
+    const db = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 1 }]), tried: () => { throw new Error("nere"); } });
+    expect((await runAutoSend(ctx(false, CHEFS))).counts).toMatchObject({ sent: 0, manual: 1 });
+    expect(placed(db)).toHaveLength(0);
+  });
+
+  it("torrkörning och förhandsvisning: inget beställs", async () => {
+    const db = fakeDb({ orders: ONE, vendors, chefs: reply([{ OrderNumber: 1 }]) });
+    expect((await runAutoSend(ctx(false, CHEFS), { preview: true })).results[0]).toMatchObject({ status: "would_send", channel: "chefs" });
+    expect((await runAutoSend(ctx(true, CHEFS))).counts.dry).toBe(1);
+    expect(placed(db)).toHaveLength(0);
+    expect([...db.autoRows.values()][0]).toMatchObject({ status: "dry", body: "Bo: 2 st · art.nr 158" });
   });
 });
 

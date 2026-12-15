@@ -10,15 +10,15 @@
 // Exporteras via orderFlow.ts, så att servern får samma kod i api/_lib/orderFlow.gen.js.
 
 import type { OrderWithDetails } from '../types'
-import type { AutoSendDecision } from './orderFlow'
+import type { AutoSendDecision, SendChannel } from './orderFlow'
 import { buildExpressData, formatVendorBlocks, vendorSendLocations } from './express'
 import { orderEmail, type EmailVendor } from './orderEmail'
 import { sendLocationName } from './vendorMerge'
 
 export interface AutoSendGroup {
   vendor: string
-  channel: 'email' | 'sms'
-  /** E-postadressen eller telefonnumret */
+  channel: SendChannel
+  /** E-postadressen, telefonnumret eller kundnumret (Chefs Culinar) */
   contact: string
   contactLabel: string | null
   /** En per order, i planens ordning (äldsta ordern först) */

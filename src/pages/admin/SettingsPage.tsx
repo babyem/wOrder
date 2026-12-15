@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Plus, Trash2, Pencil, ChevronRight, Link2, GripVertical, Mail, MailCheck, Phone, X, Check, Split, Bell,
-  Store, Search, Hash, Clock, Smartphone, MessageSquare, Laptop,
+  Store, Search, Hash, Clock, Smartphone, MessageSquare, Laptop, ShoppingBag,
 } from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent,
@@ -21,6 +21,7 @@ import {
   useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
   useVendorLastSends, useMacHelperStatus, usePairMacHelper, useUnpairMacHelper, macIsOnline, type MacHelperStatus,
 } from '../../hooks/useOrderFlow'
+import { isChefsVendor } from '../../lib/chefsOrder'
 import { toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT, type AutoRoute, type FlowSettings } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
@@ -425,6 +426,8 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
             ? <><MailCheck size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />Mailas automatiskt till {route.email}</>
             : route.kind === 'sms'
             ? <><MessageSquare size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />SMS från Macen till {route.phone}</>
+            : route.kind === 'chefs'
+            ? <><ShoppingBag size={12} className="inline -mt-0.5 mr-1 text-emerald-700 dark:text-emerald-400" />Beställs automatiskt på butikens kundnummer</>
             : `För hand · ${AUTO_HOLD_TEXT[route.reason]}`}
         </p>
 
@@ -517,7 +520,7 @@ function VendorsTab() {
   const { data: vendors, isLoading } = useVendors()
   const { data: lastSends } = useVendorLastSends()
   const { data: flow } = useFlowSettings()
-  const macSms = !!flow?.settings.macSms
+  const on = { macSms: !!flow?.settings.macSms, chefsAuto: !!flow?.settings.chefsAuto }
   const createVendor = useCreateVendor()
   const deleteVendor = useDeleteVendor()
   const reorderVendors = useReorderVendors()
@@ -586,7 +589,7 @@ function VendorsTab() {
                       send_weekday={v.send_weekday}
                       send_weekend={v.send_weekend}
                       flow={flow?.settings ?? DEFAULT_FLOW_SETTINGS}
-                      route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), macSms)}
+                      route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), on)}
                       onDelete={() => { void handleDelete(v.id, v.name) }}
                     />
                   ))}
@@ -878,8 +881,10 @@ function MoreText({ summary, children }: { summary: ReactNode; children: ReactNo
 }
 
 /** SMS-vägen gäller bara när SMS via Macen är påslaget; annars skickas leverantören för hand. */
-function shownRoute(route: AutoRoute, macSms: boolean): AutoRoute {
-  return route.kind === 'sms' && !macSms ? { kind: 'hold', reason: 'sms' } : route
+function shownRoute(route: AutoRoute, on: { macSms: boolean; chefsAuto: boolean }): AutoRoute {
+  if (route.kind === 'sms' && !on.macSms) return { kind: 'hold', reason: 'sms' }
+  if (route.kind === 'chefs' && !on.chefsAuto) return { kind: 'hold', reason: 'special' }
+  return route
 }
 
 /** "20:31" i dag, annars "2026-12-13 20:31" */
@@ -920,12 +925,14 @@ function OrderFlowTab() {
   const { data: vendors } = useVendors()
   const { data: lastSends } = useVendorLastSends()
   const { data: macStatus } = useMacHelperStatus()
+  const { data: locations } = useAdminLocations()
+  const { data: products } = useProducts()
   const [editingTimes, setEditingTimes] = useState(false)
   const [timeVendorId, setTimeVendorId] = useState<string | null>(null)
   if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
   if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
-  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun, macSms } = data.settings
+  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun, macSms, chefsAuto } = data.settings
   const onError = (err: unknown) => toast.error(err instanceof Error ? err.message : 'Kunde inte spara')
   const toggle = () => update.mutate({ boardOverview: !on }, { onError })
 
@@ -978,12 +985,25 @@ function OrderFlowTab() {
     update.mutate({ macSms: !macSms }, { onError })
   }
 
+  const toggleChefs = async () => {
+    if (!chefsAuto) {
+      const ok = await confirmDialog({
+        title: 'Beställa automatiskt från Chefs Culinar?',
+        message: `Öppna Chefs Culinar-ordrar läggs direkt hos dem vid utskickstiden, på butikens kundnummer${dryRun ? ' (i torrkörning läggs inget)' : '. Det är en riktig beställning'}.`,
+        confirmLabel: 'Slå på',
+      })
+      if (!ok) return
+    }
+    update.mutate({ chefsAuto: !chefsAuto }, { onError })
+  }
+
   // Vilka leverantörer som kan mailas automatiskt: samma bedömning som utskicket gör
   const lastByVendor = new Map((lastSends ?? []).map(l => [l.vendor_name, l]))
   const allRoutes = (vendors ?? []).map(v => ({ vendor: v, name: v.name, route: autoSendRoute(v, lastByVendor.get(v.name)) }))
-  const routes = allRoutes.map(r => ({ ...r, route: shownRoute(r.route, macSms) }))
+  const routes = allRoutes.map(r => ({ ...r, route: shownRoute(r.route, { macSms, chefsAuto }) }))
   const autoVendors = routes.filter(r => r.route.kind === 'email')
   const smsVendors = routes.filter(r => r.route.kind === 'sms')
+  const chefsVendors = routes.filter(r => r.route.kind === 'chefs')
   const manualVendors = routes.filter(r => r.route.kind === 'hold')
   // Egen utskickstid kan väljas för allt som skickas automatiskt (och visas om den redan är vald)
   const timed = routes.filter(r => r.route.kind !== 'hold' || ownTimesText(r.vendor))
@@ -992,6 +1012,9 @@ function OrderFlowTab() {
   // Leverantörerna som skulle få SMS om brytaren slogs på
   const smsCandidates = allRoutes.filter(r => r.route.kind === 'sms')
   const macOnline = macIsOnline(macStatus)
+  // Chefs Culinar: butiker med kundnummer, och varor som stoppar en automatisk beställning
+  const chefsStores = (locations ?? []).filter(l => l.chefsculinar_customer_id).map(l => l.name)
+  const noArticle = (products ?? []).filter(p => p.active && isChefsVendor(p.vendor ?? '') && !p.chefsculinar_id).map(p => p.name)
 
   const active = (employees ?? []).filter(e => e.active)
   const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
@@ -1003,6 +1026,7 @@ function OrderFlowTab() {
     ...(SMS_FALLBACK_AVAILABLE ? [{ label: 'SMS-reserv', on: smsFallback }] : []),
     { label: 'Auto-utskick', on: autoSend },
     { label: 'SMS via Macen', on: macSms, warn: macSms && !macOnline },
+    { label: 'Chefs Culinar', on: chefsAuto },
     { label: 'Torrkörning', on: dryRun, warn: true },
   ]
   const timeCell = 'font-semibold text-slate-900 dark:text-zinc-100'
@@ -1052,7 +1076,7 @@ function OrderFlowTab() {
           )}
           <SwitchRow title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
             <MoreText summary={vendors
-              ? `Mailas: ${autoVendors.length}${macSms ? ` · SMS från Macen: ${smsVendors.length}` : ''} · för hand: ${manualVendors.length}.`
+              ? `Mailas: ${autoVendors.length}${macSms ? ` · SMS från Macen: ${smsVendors.length}` : ''}${chefsVendors.length ? ` · beställs: ${chefsVendors.length}` : ''} · för hand: ${manualVendors.length}.`
               : 'Skickar öppna ordrar vid utskickstiden.'}>
               {vendors && (
                 <>
@@ -1068,6 +1092,11 @@ function OrderFlowTab() {
                       {smsVendors.map(r => (
                         <span key={r.name} className={pillOkCls}><MessageSquare size={13} />{r.route.kind === 'sms' ? `${r.name} (${r.route.phone})` : r.name}</span>
                       ))}
+                    </div>
+                  )}
+                  {chefsVendors.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {chefsVendors.map(r => <span key={r.name} className={pillOkCls}><ShoppingBag size={13} />{r.name}</span>)}
                     </div>
                   )}
                   {manualVendors.length > 0 && (
@@ -1096,6 +1125,20 @@ function OrderFlowTab() {
                 SMS: notisen säger det och ordern ligger kvar för hand.
               </p>
               <p>Macen kopplas under Min enhet, på Macen, med SMS-utskick Mac-hjälpare.</p>
+            </MoreText>
+          </SwitchRow>
+          <SwitchRow title="Chefs Culinar automatiskt" on={chefsAuto} disabled={update.isPending} onToggle={() => { void toggleChefs() }}>
+            <MoreText summary={<><ShoppingBag size={13} className="inline -mt-0.5 mr-1" />{chefsStores.length
+              ? `Beställs åt ${chefsStores.join(', ')}.`
+              : 'Ingen butik har kundnummer hos Chefs Culinar.'}</>}>
+              <p>
+                Vid utskickstiden läggs ordern direkt hos Chefs Culinar, som när du trycker på Skicka till ChefsCulinar.
+                Butiker med samma kundnummer blir en beställning. Svarar de inte tydligt läggs ordern aldrig om av sig
+                själv: kortet och notisen säger att du ska kolla hos dem först.
+              </p>
+              {noArticle.length > 0 && (
+                <p>Saknar artikelnummer: {noArticle.join(', ')}. En order med en sådan vara hålls kvar för hand.</p>
+              )}
             </MoreText>
           </SwitchRow>
           <SwitchRow title="Torrkörning" on={dryRun} disabled={update.isPending} onToggle={toggleDryRun}>

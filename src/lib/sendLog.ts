@@ -9,7 +9,8 @@ export interface SendLogEntry {
   sent_at: string
   vendor_name: string
   location_names: string[]
-  channel: 'email' | 'sms'
+  /** 'chefs' = beställning direkt hos Chefs Culinar (contact_value = kundnumret) */
+  channel: 'email' | 'sms' | 'chefs'
   contact_value: string
   contact_label: string | null
   order_ids: string[]
@@ -65,6 +66,34 @@ export async function logSend({ vendorName, contact, locations, orderIds, subjec
     console.warn('order_send_log insert failed', error)
     return
   }
+  queryClient.invalidateQueries({ queryKey: SEND_LOG_KEY })
+}
+
+/**
+ * Beställning för hand hos Chefs Culinar. Raden skrivs INNAN webhooken anropas: det automatiska
+ * utskicket rör aldrig en order som har en sådan rad, eftersom den kan vara lagd även om svaret
+ * aldrig kom fram. Returnerar rad-id, eller null om raden inte gick att spara.
+ */
+export async function startChefsLog(input: { vendorName: string; customerId: string; location: string; orderId: string; body: string }): Promise<string | null> {
+  const { data, error } = await supabase.from('order_send_log').insert({
+    vendor_name: input.vendorName,
+    location_names: input.location ? [input.location] : [],
+    channel: 'chefs',
+    contact_value: input.customerId,
+    order_ids: [input.orderId],
+    body: input.body,
+    status: 'pending',
+  }).select('id').single()
+  if (error) console.warn('order_send_log insert failed', error)
+  return data?.id ?? null
+}
+
+export async function finishChefsLog(id: string | null, result: { subject: string } | { error: string }): Promise<void> {
+  if (!id) return
+  const { error } = await supabase.from('order_send_log')
+    .update('error' in result ? { status: 'failed', error: result.error } : { status: 'sent', subject: result.subject })
+    .eq('id', id)
+  if (error) console.warn('order_send_log update failed', error)
   queryClient.invalidateQueries({ queryKey: SEND_LOG_KEY })
 }
 

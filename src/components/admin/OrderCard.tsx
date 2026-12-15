@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, forwardRef } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { CheckCircle, Clock, RotateCcw, Trash2, FileText, X, Bell, CheckSquare, Square, Loader2, Tag, ShoppingBag, AlertTriangle, AlertCircle, Copy, Ban, MoreHorizontal, ChevronRight, ChevronUp, Plus } from 'lucide-react'
+import { CheckCircle, RotateCcw, Trash2, FileText, X, Bell, CheckSquare, Square, Loader2, Tag, ShoppingBag, AlertTriangle, AlertCircle, Copy, Ban, MoreHorizontal, ChevronRight, ChevronUp, Plus } from 'lucide-react'
 import type { Order, OrderWithDetails } from '../../types'
 import { useUpdateOrderStatus, useDeleteOrder, useRestoreOrder, useUpdateOrderItem, useMarkVendorDone, useUpdateAdminNote, useDeleteOrderItems } from '../../hooks/useOrders'
 import { useVendors, useUnits } from '../../hooks/useMetadata'
@@ -14,12 +14,13 @@ import { vendorContacts } from '../../lib/vendorContacts'
 import { formatSplitText } from '../../lib/vendorSplit'
 import { sendLocationName } from '../../lib/vendorMerge'
 import { orderEmail } from '../../lib/orderEmail'
-import AutoSendLine from './flow/AutoSendLine'
-import { joinTimes, replacesDone, type CardAutoSend } from '../../lib/autoSendCard'
+import SendPill from './flow/SendPill'
+import { doneText, joinTimes, sendsLater, vendorSendStatus, type CardAutoSend } from '../../lib/autoSendCard'
 import { itemMatchesSearch, orderHasItemMatch } from '../../lib/orderSearch'
 import { authedFetch } from '../../lib/authedFetch'
 import toast from 'react-hot-toast'
 import { confirmDialog } from '../../store/confirmStore'
+import { startChefsLog, finishChefsLog } from '../../lib/sendLog'
 import TingstadReviewDialog, { type TingstadReview, type TingstadReviewAnswer } from './TingstadReviewDialog'
 
 interface Props {
@@ -127,6 +128,13 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   const [showNotifyVendor, setShowNotifyVendor] = useState<string | null>(null)
   const [hovered, setHovered] = useState(false)
   const [actionsPinned, setActionsPinned] = useState(false)
+  // Leverantörer på kortet vars knappar (eller rader, om den är klar) är utfällda
+  const [openVendors, setOpenVendors] = useState<ReadonlySet<string>>(new Set())
+  const toggleVendor = (vendor: string) => setOpenVendors(prev => {
+    const next = new Set(prev)
+    if (!next.delete(vendor)) next.add(vendor)
+    return next
+  })
   const toggleNotify = (vendor: string) => setShowNotifyVendor(prev => prev === vendor ? null : vendor)
   const [editingNote, setEditingNote] = useState(false)
   const [noteVal, setNoteVal] = useState(order.admin_note ?? '')
@@ -425,7 +433,21 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       unit_qty: i.product!.chefsculinar_unit_qty ?? 1,
     }))
     if (products.length === 0) { toast.error('Inga ChefsCulinar-artiklar i ordern'); return }
+    // Det automatiska utskicket fick inget tydligt svar: ordern kan redan ligga hos dem
+    if (autoSend?.results.some(r => r.channel === 'chefs' && r.status === 'sending') && !await confirmDialog({
+      title: 'Ordern kan redan vara lagd',
+      message: 'Det automatiska utskicket fick inget tydligt svar från Chefs Culinar. Kolla hos dem först, annars kan det bli dubbelt.',
+      confirmLabel: 'Beställ ändå',
+    })) return
     setSendingChefs(true)
+    const logId = await startChefsLog({
+      vendorName: chefsVendorName!,
+      customerId: order.location.chefsculinar_customer_id,
+      location: order.location.name,
+      orderId: order.id,
+      body: chefsItems.filter(i => !isExcluded(i.id))
+        .map(i => `${i.product!.name}: ${i.quantity} ${i.product!.chefsculinar_unit ?? 'st'} · art.nr ${i.product!.chefsculinar_id}`).join('\n'),
+    })
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 30_000)
     try {
@@ -463,10 +485,12 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
       const orderTotal = b?.Total
       if (orderNum) {
         setChefsState(null)
+        void finishChefsLog(logId, { subject: `Order #${orderNum}${orderTotal ? ` · ${orderTotal} kr` : ''}` })
         if (chefsVendorName) markVendorDone(chefsVendorName, true, allVendorNames)
         toast.success(`✓ Order #${orderNum} bekräftad${orderTotal ? ` — ${orderTotal} SEK` : ''}`, { duration: 6000 })
       } else {
         setChefsState('failed')
+        void finishChefsLog(logId, { error: 'Oklart om ordern är lagd. Inget ordernummer i svaret.' })
         toast.error('Inget ordernummer — kontrollera ChefsCulinar')
       }
     } catch (err) {
@@ -475,10 +499,23 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         ? (err.name === 'AbortError' ? 'Timeout — inget svar från ChefsCulinar' : err.message)
         : String(err)
       setChefsState('failed')
+      void finishChefsLog(logId, { error: msg })
       toast.error(`Misslyckades: ${msg}`)
     } finally {
       setSendingChefs(false)
     }
+  }
+
+  // "Skicka nu" i stället för att vänta på utskickstiden: välj kontaktväg. Chefs Culinar har ingen
+  // att välja: där läggs ordern direkt, så frågan ställs först.
+  const sendNow = async (vendor: string) => {
+    if (vendor !== chefsVendorName) { toggleNotify(vendor); return }
+    const ok = await confirmDialog({
+      title: 'Beställa från Chefs Culinar nu?',
+      message: `Ordern läggs direkt på kundnumret för ${order.location?.name ?? 'butiken'}.`,
+      confirmLabel: 'Beställ nu',
+    })
+    if (ok) await handleSendToChefs()
   }
 
   // ── Tingstad: inköpslista skapas server-side på butikens Tingstad-konto ──
@@ -791,7 +828,15 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   }
   const isMultiVendor = byVendor.size > 1
 
+  // På tavlan: det som väntar på dig först, sedan det som går av sig självt i tidsordning, klara sist
+  const sendStatus = (vendor: string) => (autoSend && !doneVendors.has(vendor) ? vendorSendStatus(autoSend, vendor) : null)
+  const vendorRank = (vendor: string): string => {
+    if (doneVendors.has(vendor)) return '3'
+    const status = sendStatus(vendor)
+    return !status || status.needsYou ? '1' : `2${status.time}`
+  }
   const vendorEntries = Array.from(byVendor.entries())
+  if (autoSend && order.status === 'pending') vendorEntries.sort(([a], [b]) => vendorRank(a).localeCompare(vendorRank(b)))
   const allVendorNames = vendorEntries.map(([v]) => v)
 
   const copyButton = (vendor: string) => (
@@ -1114,9 +1159,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   }
 
   // ChefsCulinar controls — rendered inside whichever vendor card owns the CC items
-  const renderChefsControls = () => (
+  const renderChefsControls = (showSend: boolean) => (
     <div className="mt-2 space-y-1.5">
-      {isPending && chefsStatus !== 'pending' && !doneVendors.has(chefsVendorName ?? '') && (
+      {showSend && isPending && chefsStatus !== 'pending' && !doneVendors.has(chefsVendorName ?? '') && (
         <button
           onClick={handleSendToChefs}
           disabled={sendingChefs}
@@ -1242,6 +1287,9 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
   const firstVendor = vendorEntries[0][0]
   const firstSelected = selectedVendors?.has(firstVendor) ?? false
 
+  // Något skickas av sig självt senare i dag: då finns ingen Done som råkar stoppa det
+  const goesLater = isPending && !!autoSend && sendsLater(autoSend)
+
   const isStale = isPending && Date.now() - new Date(order.created_at).getTime() > 24 * 60 * 60 * 1000
 
   // Klar/stoppad order hopfälld: ✓ tid namn · leverantörer ›
@@ -1296,8 +1344,10 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     selected ? <CheckSquare size={13} className="text-indigo-600 dark:text-indigo-400" /> : <Square size={13} className="text-slate-400 dark:text-zinc-500" />
 
   // Klick på leverantörsnamnet (bara pending) öppnar en lista för att flytta hela kortet
-  const vendorLabel = (vendor: string) => {
-    const labelClass = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500 truncate'
+  const vendorLabel = (vendor: string, strong = false) => {
+    const labelClass = strong
+      ? 'text-sm font-semibold text-slate-800 dark:text-zinc-100 truncate'
+      : 'text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500 truncate'
     if (!isPending) return <p className={labelClass}>{vendor}</p>
     return (
       <>
@@ -1321,6 +1371,39 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     )
   }
 
+  // Knapparna för en leverantör med utskicksstatus: skicka, klar, kopiera, ta bort
+  const renderVendorActions = (vendor: string, items: typeof order.items) => {
+    const isChefs = vendor === chefsVendorName
+    const planned = !!autoSend?.planned.some(p => p.vendor === vendor)
+    const canNotify = !!orderVendors.find(v => v.name === vendor && v.contacts.length > 0)
+    const btn = 'h-7 [@media(hover:none)]:h-10 px-2.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1'
+    const quiet = 'bg-white dark:bg-zinc-800 border border-black/10 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700'
+    return (
+      <div className="flex items-center gap-1.5 pb-2">
+        {(isChefs ? chefsStatus !== 'pending' : canNotify) && (
+          <button
+            onClick={() => { void (isChefs && !planned ? handleSendToChefs() : sendNow(vendor)) }}
+            disabled={isChefs && sendingChefs}
+            className={`flex-1 ${btn} ${showNotifyVendor === vendor ? 'bg-indigo-700 text-white' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+          >
+            {isChefs && sendingChefs ? <Loader2 size={12} className="animate-spin" /> : isChefs ? (chefsStatus === 'failed' ? 'Försök igen' : planned ? 'Beställ nu' : 'Beställ') : planned ? 'Skicka nu' : 'Skicka'}
+          </button>
+        )}
+        <button onClick={() => markVendorDone(vendor, true, allVendorNames)} title="Markera som klar" className={`flex-1 ${btn} ${quiet}`}>Klar</button>
+        {copyButton(vendor)}
+        <button
+          onClick={() => removeVendor(vendor, items)}
+          disabled={deleteItems.isPending}
+          title={`Ta bort ${vendor} från ordern`}
+          aria-label={`Ta bort ${vendor} från ordern`}
+          className="p-1 [@media(hover:none)]:p-2.5 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 disabled:opacity-50 transition-colors"
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    )
+  }
+
   // One section per vendor inside a single card. Multi-vendor sections carry their own
   // select box, notify bell and "Mark done"; single-vendor cards keep those at card level.
   const renderVendorSection = ([vendor, items]: [string, typeof order.items], i: number) => {
@@ -1328,6 +1411,11 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
     const isVendorSelected = selectedVendors?.has(vendor) ?? false
     const canNotify = !!orderVendors.find(v => v.name === vendor && v.contacts.length > 0)
     const labelShown = showVendorLabel(vendor)
+    const status = isPending ? sendStatus(vendor) : null
+    const isOpen = openVendors.has(vendor)
+    // Klar leverantör på ett öppet kort på tavlan: en rad, tryck för att se varorna
+    const folded = isMultiVendor && isPending && !!autoSend && isVendorDone
+    const afterFolded = folded && i > 0 && doneVendors.has(vendorEntries[i - 1][0])
     return (
       <motion.div
         key={vendor}
@@ -1337,13 +1425,41 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
         exit={{ opacity: 0, height: 0 }}
         transition={{ duration: 0.25 }}
         onClick={isMultiVendor ? cardClick(vendor) : undefined}
-        className={`transition-colors duration-300 ${i > 0 ? 'border-t-2 border-dashed border-black/10 dark:border-zinc-700 pt-2.5 mt-2.5' : ''} ${
+        className={`transition-colors duration-300 ${afterFolded ? 'border-t border-black/5 dark:border-zinc-700 pt-2' : i > 0 ? 'border-t-2 border-dashed border-black/10 dark:border-zinc-700 pt-2.5 mt-2.5' : ''} ${
           isMultiVendor && isVendorSelected ? '-mx-1.5 px-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 ring-2 ring-indigo-200 dark:ring-indigo-900'
           // Done section inside a pending order: same green as a finished card, bleeding to the card edges
           : isMultiVendor && isPending && isVendorDone ? `-mx-3 px-3 pb-2 bg-[#e2f6ec] dark:bg-emerald-950/50 ${i === 0 ? '-mt-1 pt-1' : ''} ${i === vendorEntries.length - 1 ? '-mb-3 pb-3' : ''}`
           : ''}`}
       >
-        {isMultiVendor ? (
+        {folded ? (
+          <>
+            <div className="flex items-center justify-between gap-2 -mr-1">
+              <span className="min-w-0 truncate text-sm text-slate-600 dark:text-zinc-300">{vendor} <span className="text-xs text-slate-500 dark:text-zinc-400">· {items.length} {items.length === 1 ? 'vara' : 'varor'}</span></span>
+              <SendPill tone="ok" text={doneText(autoSend, vendor)} open={isOpen} onToggle={() => toggleVendor(vendor)} label={`${vendor}, ${doneText(autoSend, vendor)}: visa varorna`} />
+            </div>
+            {isOpen && (
+              <button onClick={() => markVendorDone(vendor, false, allVendorNames)}
+                className="my-1.5 h-7 [@media(hover:none)]:h-10 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors">
+                Ångra klar
+              </button>
+            )}
+          </>
+        ) : isMultiVendor && status ? (
+          <>
+            <div className="flex items-center justify-between gap-2 mb-1 -mr-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {onToggle && (
+                  <button onClick={e => { e.stopPropagation(); onToggle(vendor) }} aria-label={`Markera ${vendor}`} className="shrink-0 [@media(hover:none)]:p-1.5 [@media(hover:none)]:-m-1.5">{selectIcon(isVendorSelected)}</button>
+                )}
+                {vendorLabel(vendor, true)}
+              </div>
+              <SendPill tone={status.tone} text={status.text} label={`${vendor}, ${status.text}: visa knapparna`}
+                {...(status.needsYou ? {} : { open: isOpen, onToggle: () => toggleVendor(vendor) })} />
+            </div>
+            {status.note && <p className={`text-xs leading-snug mb-1.5 ${status.tone === 'bad' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-400'}`}>{status.note}</p>}
+            {(status.needsYou || isOpen) && renderVendorActions(vendor, items)}
+          </>
+        ) : isMultiVendor ? (
           <div className="flex items-center justify-between gap-2 mb-1 -mr-1">
             <div className="flex items-center gap-1.5 min-w-0">
               {onToggle && (
@@ -1359,7 +1475,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
                   title="Klar — tryck för att ångra"
                   className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors"
                 >
-                  <CheckCircle size={11} /> Klar
+                  <CheckCircle size={11} /> {autoSend ? doneText(autoSend, vendor) : 'Klar'}
                 </button>
               ) : (
                 <>
@@ -1392,11 +1508,17 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               )}
             </div>
           </div>
-        ) : labelShown ? (
-          <div className="flex items-center justify-between mb-0.5 -mr-1">
-            {vendorLabel(vendor)}
-            {copyButton(vendor)}
-          </div>
+        ) : labelShown || status ? (
+          <>
+            <div className="flex items-center justify-between gap-2 mb-0.5 -mr-1">
+              {vendorLabel(vendor, !!status)}
+              <span className="flex items-center gap-1 shrink-0">
+                {labelShown && copyButton(vendor)}
+                {status && <SendPill tone={status.tone} text={status.text} />}
+              </span>
+            </div>
+            {status?.note && <p className={`text-xs leading-snug mb-1.5 [@media(hover:none)]:mt-2 ${status.tone === 'bad' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-400'}`}>{status.note}</p>}
+          </>
         ) : null}
         {isMultiVendor && (
           <AnimatePresence>
@@ -1407,10 +1529,13 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             )}
           </AnimatePresence>
         )}
-        <div className={`transition-opacity duration-300 ${isVendorDone ? 'opacity-60' : ''}`}>
-          {renderItems(items)}
-        </div>
-        {vendor === chefsVendorName && renderChefsControls()}
+        {(!folded || isOpen) && (
+          <div className={`transition-opacity duration-300 ${isVendorDone ? 'opacity-60' : ''}`}>
+            {renderItems(items)}
+          </div>
+        )}
+        {/* Med status finns beställningsknappen vid rubriken, eller i foten när ordern går av sig själv */}
+        {vendor === chefsVendorName && renderChefsControls(!status || (!isMultiVendor && status.needsYou))}
         {vendor === tingstadVendorName && renderTingstadControls()}
       </motion.div>
     )
@@ -1471,23 +1596,23 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
             </div>
           )}
           <div><AnimatePresence initial={false}>{vendorEntries.map(renderVendorSection)}</AnimatePresence></div>
-          {autoSend && <AutoSendLine info={autoSend} />}
         </div>
 
         {/* Integrated action bar. Finished cards: Order always visible, Note/Ångra slide in on hover or via ⋯ */}
         <div className="border-t border-black/5 dark:border-zinc-800">
           <div className="flex divide-x divide-black/5 dark:divide-zinc-800 text-xs font-medium">
-            <button
-              onClick={() => toggleNotify(firstVendor)}
-              disabled={orderVendors.length === 0}
-              className={`flex-1 flex items-center justify-center py-2 transition-colors disabled:opacity-30 ${!isPending ? 'rounded-bl-2xl' : ''} ${showNotifyVendor === firstVendor ? 'bg-indigo-600 text-white' : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950'}`}
+            {/* Flera leverantörer på tavlan: varje leverantör har sin egen Skicka */}
+            {!(isMultiVendor && isPending && autoSend) && <button
+              onClick={() => { void (goesLater ? sendNow(firstVendor) : toggleNotify(firstVendor)) }}
+              disabled={orderVendors.length === 0 || (goesLater && sendingChefs)}
+              className={`flex-1 flex items-center justify-center py-2 transition-colors disabled:opacity-30 ${!isPending || goesLater ? 'rounded-bl-2xl' : ''} ${showNotifyVendor === firstVendor ? 'bg-indigo-600 text-white' : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950'}`}
             >
-              Order
-            </button>
+              {goesLater ? 'Skicka nu' : 'Order'}
+            </button>}
             {isPending ? (
               <button
                 onClick={() => { setEditingNote(v => !v); setNoteVal(order.admin_note ?? '') }}
-                className={`flex-1 flex items-center justify-center py-2 transition-colors ${order.admin_note || editingNote ? 'text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950' : 'text-slate-500 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-500 dark:hover:text-red-400'}`}
+                className={`flex-1 flex items-center justify-center py-2 transition-colors ${goesLater ? (isMultiVendor ? 'rounded-b-2xl' : 'rounded-br-2xl') : ''} ${order.admin_note || editingNote ? 'text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950' : 'text-slate-500 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-500 dark:hover:text-red-400'}`}
               >
                 Note
               </button>
@@ -1537,19 +1662,7 @@ const OrderCard = forwardRef<HTMLDivElement, Props>(function OrderCard({ order, 
               </motion.div>
             )}
           </AnimatePresence>
-          {isPending && autoSend && replacesDone(autoSend) ? (
-            <div className="w-full flex items-stretch rounded-b-2xl bg-indigo-600 text-white text-xs font-semibold border-t border-black/5 dark:border-transparent overflow-hidden">
-              <span className="flex-1 flex items-center justify-center gap-1.5 py-2" title={`Skickas automatiskt till ${autoSend.planned.map(p => p.vendor).join(', ')}`}>
-                <Clock size={12} className="shrink-0" /> Skickas {joinTimes(autoSend.planned.map(p => p.time), ' / ')}
-              </span>
-              <button
-                onClick={() => setShowNotifyVendor(autoSend.planned[0].vendor)}
-                className="px-4 py-2 border-l border-white/20 hover:bg-indigo-700 transition-colors"
-              >
-                Skicka nu
-              </button>
-            </div>
-          ) : isPending && (
+          {isPending && !goesLater && (
             <button
               onClick={() => { setExpanded(true); markAllVendorsDone(allVendorNames); handleComplete(); triggerCelebrate(); setTimeout(() => setExpanded(false), 900) }}
               disabled={updateStatus.isPending}

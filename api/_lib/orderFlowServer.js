@@ -28,6 +28,7 @@ export function settingsFromRow(r) {
     dryRun: r.dry_run,
     smsFallback: r.sms_fallback ?? false,
     macSms: r.mac_sms ?? false,
+    chefsAuto: r.chefs_auto ?? false,
     timesChangedAt: r.times_changed_at ?? null,
   };
 }

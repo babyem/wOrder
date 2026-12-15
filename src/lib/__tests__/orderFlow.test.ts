@@ -6,7 +6,7 @@ import {
   responsibleFor, resolveRestaurant,
   findDuplicates, duplicateKey, planDuplicateRemove, planDuplicateMerge,
   pickOrderer, sameName, matchRestaurant,
-  buildColumns, sortColumns,
+  buildColumns, sortColumns, waitingDeadline, waitingText,
   validateTimes, flowSteps, timesFor, DEFAULT_FLOW_SETTINGS,
   aggregateVendorLines,
 } from '../orderFlow'
@@ -454,6 +454,30 @@ describe('buildColumns och sortColumns', () => {
     expect(col.vendors.map(v => [v.vendor, v.state])).toEqual([['Kho', 'ordered'], ['Easy Asia', 'no_order'], ['Tingstad', 'waiting']])
     expect([col.handled, col.total]).toEqual([2, 3])
     expect(col.bucket).toBe('attention')
+  })
+
+  it('väntas lugnt till den vanliga tiden, saknas efter den', () => {
+    const base = { orders: [], hiddenGaps: new Set<string>(), duplicates: [], today: TODAY, locationIds: ['loc-A'] }
+    const build = (clock: string, send: string | null) => buildColumns({
+      ...base,
+      expectations: [expectation('loc-A', 'Kho'), { ...expectation('loc-A', 'FDC'), usualTime: '15:00' }],
+      isLate: (_, e) => clock > waitingDeadline(e, '13:00', send),
+    }).get('loc-A')!
+    const early = build('13:22', '20:30')
+    expect(early.bucket).toBe('waiting')
+    expect(waitingText(early.waiting)).toEqual({ late: '', coming: 'Väntas: Kho 14:00, FDC 15:00' })
+    const later = build('14:10', '20:30')
+    expect(later.bucket).toBe('attention')
+    expect(waitingText(later.waiting)).toEqual({ late: 'Saknas: Kho', coming: 'Väntas ca 15:00: FDC' })
+  })
+
+  it('utskicket före den vanliga tiden är den riktiga gränsen; utan vanlig tid gäller kontrollen', () => {
+    const e = expectation('loc-A', 'Kho')
+    expect(waitingDeadline(e, '13:00', '13:30')).toBe('13:30')
+    expect(waitingDeadline(e, '13:00', '20:30')).toBe('14:00')
+    expect(waitingDeadline(e, '13:00', null)).toBe('14:00')
+    expect(waitingDeadline({ ...e, usualTime: null }, '13:00', '20:30')).toBe('13:00')
+    expect(waitingDeadline(null, '13:00', null)).toBe('13:00')
   })
 
   it('räknar en oväntad leverantör som beställd och hoppar över dolda', () => {

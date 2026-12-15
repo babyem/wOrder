@@ -5,7 +5,7 @@ import {
   DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
   type FlowSettings, type SchemaMode, type ShiftInfo,
-  type LastSend,
+  type LastSend, type SendChannel,
 } from '../lib/orderFlow'
 import { schemaSupabase } from '../plugins/schema/schemaClient'
 import { stockholmDate, useRoster } from '../plugins/schema/useRoster'
@@ -30,6 +30,7 @@ interface SettingsRow {
   dry_run: boolean
   sms_fallback?: boolean
   mac_sms?: boolean
+  chefs_auto?: boolean
   times_changed_at?: string | null
 }
 
@@ -42,6 +43,7 @@ const fromRow = (r: SettingsRow): FlowSettings => ({
   dryRun: r.dry_run,
   smsFallback: r.sms_fallback ?? false,
   macSms: r.mac_sms ?? false,
+  chefsAuto: r.chefs_auto ?? false,
 })
 
 const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
@@ -53,6 +55,7 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
   ...(s.dryRun !== undefined && { dry_run: s.dryRun }),
   ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
   ...(s.macSms !== undefined && { mac_sms: s.macSms }),
+  ...(s.chefsAuto !== undefined && { chefs_auto: s.chefsAuto }),
   // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
   ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
 })
@@ -487,7 +490,7 @@ export interface AutoSendRow {
   /** 'queued' = SMS:et väntar på att Macen ska skicka det */
   status: 'sending' | 'queued' | 'sent' | 'failed' | 'dry' | 'held'
   /** Saknas innan migration 047 (då alltid mail) */
-  channel?: 'email' | 'sms'
+  channel?: SendChannel
   reason: string | null
   contact_value: string | null
   subject: string | null

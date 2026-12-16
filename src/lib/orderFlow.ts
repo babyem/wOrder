@@ -756,7 +756,7 @@ export interface FlowSettings {
   dryRun: boolean
   /** SMS via 46elks när push saknas eller inte öppnats inom SMS_AFTER_MINUTES */
   smsFallback: boolean
-  /** Automatiskt utskick: SMS-leverantörer får sitt SMS från Macen (Meddelanden), om den är på */
+  /** SMS från Macen (Meddelanden), om den är på: SMS-leverantörernas ordrar och personalens påminnelser */
   macSms: boolean
   /** Automatiskt utskick: ordern läggs direkt hos Chefs Culinar (n8n-webhooken) */
   chefsAuto: boolean
@@ -850,9 +850,9 @@ export const STEP_GRACE_MINUTES = 30
 /** SMS skickas om pushen inte har öppnats inom så här många minuter. */
 export const SMS_AFTER_MINUTES = 30
 /**
- * SMS-reserv via 46elks. Av tills vidare (Tony 2026-12-14: 46elks används inte än). Av = inga
- * SMS från servern alls, och Settings visar varken SMS-reglaget eller telefonfältet.
- * Påminnelserna går då bara som push; den som saknar push syns i Logg som "Ingen push".
+ * SMS-reserv via 46elks. Av tills vidare (Tony 2026-12-14: 46elks används inte än). Gäller inte
+ * SMS från Macen, som styrs av FlowSettings.macSms: påminnelserna går då som SMS när Macen är på
+ * och personen har ett nummer, annars som push.
  */
 export const SMS_FALLBACK_AVAILABLE = false
 
@@ -985,6 +985,36 @@ export function reminderSms(kind: ReminderKind, locationName: string, vendors: s
     ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.`
     : `Beställningen till ${list} för ${locationName} saknas i dag.`
   return `${hello}${what} Beställ här: ${url}`
+}
+
+/** Det som behövs av en påminnelse (deliverNotice på servern) för att säga varför den inte gick fram */
+export interface DeliveredNotice {
+  location: string
+  recipient: string
+  vendors: string[]
+  status?: string
+  phone: boolean
+  macOff: boolean
+}
+
+/**
+ * Notisen till backoffice om påminnelser som ingen fick, eller null om alla är skickade (eller
+ * väntar på Macen). Samma orsak för alla sägs en gång i rubriken, annars efter varje namn.
+ */
+export function missedReminders(notices: DeliveredNotice[]): { title: string; body: string } | null {
+  const missed = notices.filter(n => n.status === 'no_contact' || n.status === 'failed')
+  if (!missed.length) return null
+  const why = (n: DeliveredNotice) => {
+    if (n.macOff) return 'Macen är av'
+    if (n.status === 'failed') return 'gick inte fram'
+    return n.phone ? 'notiser saknas' : 'nummer och notiser saknas'
+  }
+  const reasons = [...new Set(missed.map(why))]
+  const who = (n: DeliveredNotice) => `${firstNameOf(n.recipient)} · ${n.location}: ${joinSwedish(n.vendors)}`
+  const title = missed.length === 1 ? 'En påminnelse gick inte iväg' : `${missed.length} påminnelser gick inte iväg`
+  return reasons.length === 1
+    ? { title: `${title} (${reasons[0]})`, body: missed.map(who).join('\n') }
+    : { title, body: missed.map(n => `${who(n)} (${why(n)})`).join('\n') }
 }
 
 export interface ReminderLinkParams {

@@ -368,13 +368,14 @@ export interface ReminderLogEntry {
   recipient_name: string
   role: 'orderer' | 'responsible' | 'reserve'
   channel: 'push' | 'sms' | 'none'
-  status: 'sent' | 'failed' | 'no_contact'
+  /** queued = SMS:et väntar på Macen (migration 050) */
+  status: 'sent' | 'failed' | 'no_contact' | 'queued'
   error: string | null
   token: string
   sent_at: string
   opened_at: string | null
   sms_at: string | null
-  sms_status: 'sent' | 'failed' | 'no_phone' | 'skipped' | null
+  sms_status: 'sent' | 'failed' | 'no_phone' | 'skipped' | 'queued' | null
   sms_error: string | null
 }
 
@@ -414,14 +415,16 @@ export function useFlowRunsToday() {
 export interface ReminderResult {
   recipient: string
   channel: 'push' | 'sms' | 'none'
-  status: 'sent' | 'failed' | 'no_contact' | 'already_sent'
-  smsStatus: 'sent' | 'failed' | 'no_phone' | 'skipped' | null
+  status: 'sent' | 'failed' | 'no_contact' | 'already_sent' | 'queued'
+  smsStatus: 'sent' | 'failed' | 'no_phone' | 'skipped' | 'queued' | null
   error: string | null
   push: boolean
   phone: boolean
+  /** Personen hade fått ett SMS om Macen varit på */
+  macOff: boolean
 }
 
-/** "Påminn nu": skickar direkt via servern (push, annars SMS). */
+/** "Påminn nu": skickar direkt via servern (SMS från Macen om den är på, annars push). */
 export function useSendReminder() {
   const qc = useQueryClient()
   return useMutation({

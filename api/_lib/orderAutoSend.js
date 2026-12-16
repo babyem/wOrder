@@ -34,17 +34,15 @@
 // redan fått skickade i dag hålls kvar.
 
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
-import { pushTo } from "./orderFlowServer.js";
+import { claimJob, pushTo, reminderFallback } from "./orderFlowServer.js";
+import { idIn, macHelperOnline, waitForMac } from "./macSms.js";
 import {
-  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, planAutoSend,
+  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, missedReminders, planAutoSend,
   planExtraSends, stockholmInstant, HISTORY_SIZE,
 } from "./orderFlow.gen.js";
 
-/** Macen räknas som på om hjälparen har hämtat från kön inom så här många sekunder (den hämtar var 10:e) */
-export const MAC_ONLINE_SECONDS = 120;
 /** Så länge utskicket väntar på att Macen ska skicka SMS:en innan sammanfattningen går */
 const MAC_WAIT_MS = 35_000;
-const MAC_POLL_MS = 3_000;
 /** Köat men aldrig hämtat (Macen somnade), eller hämtat men aldrig rapporterat (hjälparen kraschade) */
 const QUEUED_EXPIRE_MS = 15 * 60_000;
 const SENDING_EXPIRE_MS = 10 * 60_000;
@@ -56,8 +54,6 @@ const CHEFS_START_LIMIT_MS = 25_000;
 
 const KEY = "day,order_id,vendor";
 const isoNow = () => new Date().toISOString();
-const idIn = ids => `id=in.(${ids.join(",")})`;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Mailet går via edge-funktionen send-email, precis som när Order-knappen trycks i appen. */
 export async function sendOrderEmail({ to, subject, text, bccSubject }) {
@@ -115,13 +111,6 @@ export async function placeChefsOrder(payload, timeoutMs = CHEFS_TIMEOUT_MS) {
 async function chefsTried(filter) {
   const rows = await sbSelect("order_send_log", `select=order_ids&channel=eq.chefs&auto=is.false&${filter}`);
   return new Set(rows.flatMap(r => r.order_ids));
-}
-
-/** Är Macen kopplad och har den hämtat från kön nyligen? */
-export async function macHelperOnline(now = Date.now()) {
-  const [m] = await sbSelect("mac_helper", "select=token_hash,last_seen&id=eq.1").catch(() => []);
-  if (!m?.token_hash || !m.last_seen) return false;
-  return now - new Date(m.last_seen).getTime() < MAC_ONLINE_SECONDS * 1000;
 }
 
 const num = v => Number(v);
@@ -201,17 +190,6 @@ export async function extraPlan(ctx) {
 async function stillOpen(orderId, vendor) {
   const [o] = await sbSelect("orders", `select=status,deleted_at,done_vendors&id=eq.${orderId}`);
   return !!o && o.status === "pending" && !o.deleted_at && !(o.done_vendors ?? []).includes(vendor);
-}
-
-/** Väntar tills Macen har skickat (eller misslyckats med) jobben, högst MAC_WAIT_MS. */
-async function waitForMac(jobIds, waitMs) {
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    const jobs = await sbSelect("mac_sms_jobs", `select=id,vendor,status,error,service&${idIn(jobIds)}`);
-    const open = jobs.filter(j => j.status === "queued" || j.status === "sending");
-    if (!open.length || Date.now() + MAC_POLL_MS > deadline) return jobs;
-    await sleep(MAC_POLL_MS);
-  }
 }
 
 /**
@@ -454,6 +432,15 @@ export async function notifyAdmins(counts, dryRun, vendors = []) {
   return pushTo(subs, { kind: "summary", title, body, url: "/admin/orders", tag }, "push_subscriptions");
 }
 
+/** Påminnelser som ingen fick (Macen av, inget nummer, inga notiser i mobilen): en notis till backoffice. */
+export async function notifyMissedReminders(notices) {
+  const summary = missedReminders(notices);
+  if (!summary) return { sent: 0, skipped: true };
+  const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
+  if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
+  return pushTo(subs, { kind: "summary", ...summary, url: "/admin/orders", tag: "missed-reminders" }, "push_subscriptions");
+}
+
 /** Notisen efter ett extra utskick. Inget att berätta (t.ex. bara Tingstad för hand): ingen notis. */
 export async function notifyExtra(results) {
   const summary = extraSendSummary(results);
@@ -468,11 +455,12 @@ export async function notifyExtra(results) {
  * Varje klockslag (var 5:e minut) när SMS via Macen är påslaget: SMS som blivit klara efter
  * sammanfattningen får en egen notis, och jobb som Macen aldrig hämtade eller aldrig svarade på
  * markeras som misslyckade (raden på tavlan och loggen säger det, ordern skickas för hand).
- * En fråga när inget väntar.
+ * Påminnelser till personalen ligger i samma kö: de som gick fram nämns inte, och de som inte
+ * gick provas som push i mobilen innan backoffice får veta det. En fråga när inget väntar.
  */
 export async function macSmsFollowUp({ dry = false, now = Date.now() } = {}) {
   const jobs = await sbSelect("mac_sms_jobs",
-    "select=id,vendor,phone,contact_label,body,order_ids,location_names,auto_send_ids,status,error,created_at,claimed_at" +
+    "select=id,kind,reminder_token,vendor,phone,contact_label,body,order_ids,location_names,auto_send_ids,status,error,created_at,claimed_at" +
     "&notified_at=is.null&order=created_at");
   if (!jobs.length) return { reported: 0 };
 
@@ -489,6 +477,7 @@ export async function macSmsFollowUp({ dry = false, now = Date.now() } = {}) {
     // Bara om läget är detsamma: hann Macen svara under tiden gäller dess svar
     const changed = await sbUpdate("mac_sms_jobs", `id=eq.${j.id}&status=eq.${j.status}`, { status: "failed", error, finished_at: isoNow() });
     if (!changed.length) continue;
+    if (j.kind === "reminder") { report.push({ ...j, status: "failed", error }); continue; }
     if (j.auto_send_ids?.length) {
       await sbUpdate("order_auto_sends", idIn(j.auto_send_ids), { status: "failed", error, finished_at: isoNow() }).catch(() => {});
     }
@@ -500,12 +489,23 @@ export async function macSmsFollowUp({ dry = false, now = Date.now() } = {}) {
   }
   if (!report.length || dry) return { reported: report.length, dry };
 
-  const sent = report.filter(j => j.status === "sent").map(j => j.vendor);
-  const failed = report.filter(j => j.status === "failed");
-  const title = failed.length ? "SMS från Macen: något gick inte iväg" : "SMS från Macen skickade";
+  const sent = report.filter(j => j.status === "sent" && j.kind !== "reminder").map(j => j.vendor);
+  const failed = report.filter(j => j.status === "failed" && j.kind !== "reminder");
+  const missed = [];
+  for (const j of report) {
+    if (j.kind !== "reminder" || j.status !== "failed" || !await claimJob(j.id)) continue;
+    const r = await reminderFallback(j).catch(err => ({ ok: false, recipient: j.contact_label, error: err.message }));
+    if (!r.ok) missed.push(`Påminnelsen till ${r.recipient ?? "personalen"} (${j.vendor})`);
+  }
+  if (!sent.length && !failed.length && !missed.length) {
+    await sbUpdate("mac_sms_jobs", idIn(report.map(j => j.id)), { notified_at: isoNow() });
+    return { reported: report.length };
+  }
+  const title = failed.length || missed.length ? "SMS från Macen: något gick inte iväg" : "SMS från Macen skickade";
   const body = [
     sent.length > 0 && `Skickat till ${sent.join(", ")}`,
     ...failed.map(j => `${j.vendor}: skickades inte${j.error ? ` (${j.error})` : ""}`),
+    ...missed.map(m => `${m} gick inte fram`),
   ].filter(Boolean).join(" · ");
   const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
   const pushed = subs.length

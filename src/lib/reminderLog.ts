@@ -1,5 +1,4 @@
 import type { ReminderLogEntry } from '../hooks/useOrderFlow'
-import { SMS_FALLBACK_AVAILABLE } from './orderFlow'
 
 // Påminnelser i Logg: raderna i order_reminders slås ihop per notis (samma token), så att en
 // påminnelse om Kho och Tingstad till samma person blir en rad.
@@ -62,12 +61,19 @@ export const ROLE_TEXT: Record<ReminderNotice['role'], string> = {
   reserve: 'reserv',
 }
 
-/** Kort status: "Push · öppnad", "SMS", "Ingen push eller telefon" … */
+/**
+ * Kort status: "Push · öppnad", "SMS", "Macen var av" … "Öppnad" sägs bara om push: länken i ett
+ * SMS kan hämtas av Meddelanden för förhandsvisningen utan att någon har tryckt på den.
+ */
 export function reminderStatusText(n: ReminderNotice): string {
-  if (n.status === 'no_contact') return SMS_FALLBACK_AVAILABLE ? 'Ingen push eller telefon' : 'Ingen push'
+  if (n.status === 'no_contact') {
+    if (n.sms_status === 'no_phone') return 'Nummer och notiser saknas'
+    return n.sms_status === 'skipped' && n.sms_error ? 'Skickades inte, Macen var av' : 'Ingen push'
+  }
   if (n.status === 'failed') return 'Misslyckades'
-  const via = n.channel === 'sms' ? 'SMS' : 'Push'
-  if (n.opened_at) return `${via} · öppnad`
-  if (n.channel === 'push' && n.sms_status === 'sent') return 'Push + SMS'
-  return via
+  if (n.status === 'queued') return 'SMS · väntar på Macen'
+  if (n.channel === 'sms') return 'SMS'
+  if (n.opened_at) return 'Push · öppnad'
+  if (n.sms_status === 'sent') return 'Push + SMS'
+  return 'Push'
 }

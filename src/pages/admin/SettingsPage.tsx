@@ -715,7 +715,7 @@ function EmployeesTab() {
   const handleSave = async () => {
     if (!empForm.name.trim()) { toast.error('Namn saknas'); return }
     if (empForm.location_ids.length === 0) { toast.error('Välj minst en butik'); return }
-    if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() && !toE164(empForm.phone)) { toast.error('Telefonnumret ser inte rätt ut, t.ex. 070-123 45 67'); return }
+    if (empForm.phone.trim() && !toE164(empForm.phone)) { toast.error('Telefonnumret ser inte rätt ut, t.ex. 070-123 45 67'); return }
     try {
       let id: string
       if (editingEmp) {
@@ -728,7 +728,7 @@ function EmployeesTab() {
         toast.success('Personen är tillagd')
       }
       // Telefon för SMS-påminnelser ligger i employee_contacts (syns inte för beställningssidan)
-      if (SMS_FALLBACK_AVAILABLE && empForm.phone.trim() !== (phones?.get(id) ?? '')) {
+      if (empForm.phone.trim() !== (phones?.get(id) ?? '')) {
         await savePhone.mutateAsync({ employeeId: id, phone: empForm.phone }).catch(() => toast.error('Telefonnumret kunde inte sparas'))
       }
       setModalOpen(false)
@@ -746,6 +746,7 @@ function EmployeesTab() {
   const visible = (employees ?? []).filter(e => !q || `${e.name} ${locNames(e).join(' ')}`.toLowerCase().includes(q))
   const active = (employees ?? []).filter(e => e.active)
   const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
+  const withPhone = active.filter(e => phones?.has(e.id))
 
   return (
     <div className="space-y-3">
@@ -758,8 +759,11 @@ function EmployeesTab() {
         <button onClick={openAdd} className={primaryBtnCls}><Plus size={16} /> Ny person</button>
       </div>
       <p className={`${hintCls} px-1`}>
+        <Phone size={12} className="inline -mt-0.5 mr-1" />
+        Telefonnummer: {withPhone.length} av {active.length}
+        {' · '}
         <Bell size={12} className="inline -mt-0.5 mr-1" />
-        Påminnelser påslagna i mobilen: {withPush.length} av {active.length}
+        Notiser i mobilen: {withPush.length} av {active.length}
       </p>
       <div className={`${cardCls} overflow-hidden`}>
         <div className={rowsCls}>
@@ -767,7 +771,7 @@ function EmployeesTab() {
             : visible.map(emp => {
               const names = locNames(emp)
               const hasPush = (pushCounts?.get(emp.id) ?? 0) > 0
-              const phone = SMS_FALLBACK_AVAILABLE ? phones?.get(emp.id) : undefined
+              const phone = phones?.get(emp.id)
               return (
                 <div key={emp.id} className="flex items-center gap-3 pl-4 pr-2 py-2.5 min-h-[60px]">
                   <div aria-hidden className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold ${emp.active ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'}`}>
@@ -805,12 +809,12 @@ function EmployeesTab() {
             <input id="emp-name" value={empForm.name} onChange={e => setEmpForm(f => ({ ...f, name: e.target.value }))}
               className={`${inputCls} h-11`} placeholder="Förnamn" autoFocus />
           </div>
-          {SMS_FALLBACK_AVAILABLE && <div>
+          <div>
             <label htmlFor="emp-phone" className={fieldLabelCls}>Telefon (för SMS-påminnelser)</label>
             <input id="emp-phone" type="tel" inputMode="tel" autoComplete="off" value={empForm.phone}
               onChange={e => setEmpForm(f => ({ ...f, phone: e.target.value }))}
               className={`${inputCls} h-11`} placeholder="070-123 45 67" />
-          </div>}
+          </div>
           <div>
             <p className={fieldLabelCls}>Butiker</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto">
@@ -944,7 +948,7 @@ function OrderFlowTab() {
     if (!remindersEnabled) {
       const ok = await confirmDialog({
         title: 'Slå på påminnelser?',
-        message: `Den som beställer får en notis ${weekday.remind} (helg ${weekend.remind}) för leverantörer som saknas. ${weekday.check} (helg ${weekend.check}) påminns ansvarig och reserv om det som fortfarande saknas.`,
+        message: `Den som beställer får ${macSms ? 'ett SMS från Macen' : 'en notis'} ${weekday.remind} (helg ${weekend.remind}) för leverantörer som saknas. ${weekday.check} (helg ${weekend.check}) påminns ansvarig och reserv om det som fortfarande saknas.${macSms && withPhone.length < active.length ? ` Telefonnummer saknas för ${active.length - withPhone.length} av ${active.length} i personalen.` : ''}`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -981,7 +985,7 @@ function OrderFlowTab() {
     if (!macSms) {
       const ok = await confirmDialog({
         title: 'Slå på SMS via Macen?',
-        message: `Leverantörer som senast fick sin order via SMS får den från Macen via Meddelanden vid utskickstiden${dryRun ? ' (i torrkörning skickas inget)' : ''}. Är Macen av skickas inget SMS och notisen säger det.`,
+        message: `Leverantörer som senast fick sin order via SMS får den från Macen via Meddelanden vid utskickstiden${dryRun ? ' (i torrkörning skickas inget)' : ''}. Personalens påminnelser går samma väg. Är Macen av skickas inget SMS och notisen säger det.`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -1054,15 +1058,21 @@ function OrderFlowTab() {
             </MoreText>
           </SwitchRow>
           <SwitchRow title="Påminnelser till personalen" on={remindersEnabled} disabled={update.isPending} onToggle={toggleReminders}>
-            <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{withPush.length
-              ? `Påslaget i mobilen: ${withPush.length} av ${active.length}.`
-              : 'Ingen har slagit på påminnelser i mobilen än.'}</>}>
+            <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{macSms && `Telefonnummer: ${withPhone.length} av ${active.length} · `}Notiser i mobilen: {withPush.length} av {active.length}.</>}>
               <p>
-                Notis i mobilen vid påminnelsetiden till den som beställer i dag, och vid kontrollen till ansvarig och
-                reserv, för leverantörer som väntas men saknas. Personalen slår på notiserna själv på beställningssidan.
-                {!SMS_FALLBACK_AVAILABLE && ' Den som inte har slagit på notiser får ingen påminnelse; det syns i Logg.'}
+                Vid påminnelsetiden påminns den som beställer i dag, och vid kontrollen ansvarig och reserv, för
+                leverantörer som väntas men saknas.
               </p>
-              {withPush.length > 0 && <p>Påslaget: {withPush.map(e => e.name).join(', ')}.</p>}
+              <p>
+                {macSms
+                  ? 'Är Macen på går påminnelsen som SMS från den, som iMessage om ni redan har en iMessage-tråd. Är Macen av, eller saknas numret, går den som notis i mobilen till den som har slagit på det på beställningssidan.'
+                  : 'Den går som notis i mobilen till den som har slagit på det på beställningssidan. Slå på SMS via Macen för att skicka SMS i stället.'}
+                {' '}Går det inte att nå någon får du en notis om vem.
+              </p>
+              {macSms && withPhone.length < active.length && (
+                <p>Nummer saknas: {active.filter(e => !phones?.has(e.id)).map(e => e.name).join(', ')}. Lägg in dem under Personal.</p>
+              )}
+              {withPush.length > 0 && <p>Notiser påslagna: {withPush.map(e => e.name).join(', ')}.</p>}
             </MoreText>
           </SwitchRow>
           {SMS_FALLBACK_AVAILABLE && (
@@ -1132,6 +1142,7 @@ function OrderFlowTab() {
                 via Meddelanden, ett SMS per leverantör. Är Macen av eller i viloläge vid utskickstiden skickas inget
                 SMS: notisen säger det och ordern ligger kvar för hand.
               </p>
+              <p>Personalens påminnelser går samma väg, till numret under Personal.</p>
               <p>Macen kopplas under Min enhet, på Macen, med SMS-utskick Mac-hjälpare.</p>
             </MoreText>
           </SwitchRow>

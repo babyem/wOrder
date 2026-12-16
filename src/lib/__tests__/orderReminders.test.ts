@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
   dueReminderStep, reminderRecipients, planReminderNotices, type ReminderPeople,
-  joinSwedish, reminderMessage, reminderSms, reminderPath, parseReminderParams,
+  joinSwedish, missedReminders, reminderMessage, reminderSms, reminderPath, parseReminderParams,
   toE164, findByName, smsFallbackDue, type SentReminderRow,
 } from '../orderFlow'
 import { groupReminders, reminderStatusText } from '../reminderLog'
@@ -231,5 +231,30 @@ describe('groupReminders (Logg)', () => {
     expect(reminderStatusText(notices[1])).toBe('Push')
     expect(reminderStatusText({ ...notices[1], opened_at: 'x' })).toBe('Push · öppnad')
     expect(reminderStatusText({ ...notices[1], channel: 'none', status: 'no_contact' })).toBe('Ingen push')
+  })
+
+  it('säger hur det gick med SMS från Macen', () => {
+    const [n] = groupReminders([{ ...base, id: '1', vendor: 'Kho', token: 't1', channel: 'sms', sent_at: at(MONDAY, '10:00').toISOString() }])
+    expect(reminderStatusText({ ...n, status: 'queued', sms_status: 'queued' })).toBe('SMS · väntar på Macen')
+    expect(reminderStatusText({ ...n, sms_status: 'sent', opened_at: 'x' })).toBe('SMS')
+    expect(reminderStatusText({ ...n, channel: 'none', status: 'no_contact', sms_status: 'skipped', sms_error: 'Macen var av' })).toBe('Skickades inte, Macen var av')
+    expect(reminderStatusText({ ...n, channel: 'none', status: 'no_contact', sms_status: 'no_phone' })).toBe('Nummer och notiser saknas')
+  })
+})
+
+describe('missedReminders', () => {
+  const n = { location: 'Woso Triangeln', recipient: 'Bao Nguyen', vendors: ['Kho'], status: 'no_contact', phone: false, macOff: false }
+  it('null när alla är skickade eller väntar på Macen', () => {
+    expect(missedReminders([{ ...n, status: 'sent' }, { ...n, status: 'queued' }, { ...n, status: 'already_sent' }])).toBeNull()
+  })
+  it('samma orsak sägs en gång, olika orsaker efter varje namn', () => {
+    const off = { ...n, phone: true, macOff: true }
+    expect(missedReminders([off, { ...off, recipient: 'Su', location: 'Chao', vendors: ['FDC', 'Kho'] }])).toEqual({
+      title: '2 påminnelser gick inte iväg (Macen är av)', body: 'Bao · Woso Triangeln: Kho\nSu · Chao: FDC och Kho',
+    })
+    expect(missedReminders([off, { ...n, recipient: 'Su' }])).toEqual({
+      title: '2 påminnelser gick inte iväg',
+      body: 'Bao · Woso Triangeln: Kho (Macen är av)\nSu · Woso Triangeln: Kho (nummer och notiser saknas)',
+    })
   })
 })

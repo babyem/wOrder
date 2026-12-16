@@ -87,10 +87,17 @@ butik/leverantör/dag (migration 030).
 - Kanal: web push till personalens telefon (`staff_push_subscriptions`, kopplad till anställd via
   RPC eftersom beställningssidan saknar inloggning). Personalen slår på det själv på beställningssidan
   (iPhone: först lägga till på hemskärmen, `manifest-staff.json` startar på beställningssidan).
-- SMS via 46elks finns i koden men är **av** (Tony 2026-12-14: 46elks används inte än). Flaggan
-  `SMS_FALLBACK_AVAILABLE` i `src/lib/orderFlow.ts` stänger av både servern och Settings (SMS-reglage
-  och telefonfält), och migration 045 sätter `sms_fallback = false`. Påminnelser går bara som push;
-  den som saknar push får inget och syns i Logg som "Ingen push". Slås det på senare: SMS direkt om
+- **SMS från Macen** (2026-12-16, migration 050): är "SMS via Macen" på, Macen på (hördes av inom två
+  minuter) och personen har ett nummer (Settings → Personal, `employee_contacts`) går påminnelsen som
+  SMS/iMessage från Macen **i stället för** push. Samma kö och hjälpare som leverantörernas SMS:
+  `mac_sms_jobs.kind = 'reminder'` med `reminder_token`, och `mac_sms_report` skriver då bara i
+  `order_reminders`. Läget `queued` = väntar på Macen. Annars push. Misslyckas SMS:et, eller hämtas det
+  inte inom en kvart, går det som push (`reminderFallback`). "Påminn nu" väntar upp till 25 s på svaret.
+- Går en påminnelse inte att skicka alls (Macen av, inget nummer, inga notiser) får backoffice en notis
+  om vem (`missedReminders`).
+- SMS via 46elks finns i koden men är **av** (Tony 2026-12-14: 46elks används inte än), bakom flaggan
+  `SMS_FALLBACK_AVAILABLE` i `src/lib/orderFlow.ts`, och migration 045 sätter `sms_fallback = false`.
+  Slås det på senare: SMS direkt om
   personen saknar push, annars efter 30 min utan öppnad notis.
 - Klockan är lätt: varje anrop läser bara inställningarna och dagens körda steg. Allt annat hämtas
   bara när ett steg ska köras (ett par gånger per dag).

@@ -1,12 +1,13 @@
 // api/_lib/orderFlowServer.js — påminnelserna på servern (fas 3).
 // Hämtar dagens läge (samma data som tavlan på /admin/orders), räknar ut vad som väntar med
-// samma logik som appen (orderFlow.gen.js, byggd ur src/lib/orderFlow.ts) och skickar push
-// eller SMS. Används av api/_lib/orderFlowRoutes.js (schemalagt tick och "Påminn nu").
+// samma logik som appen (orderFlow.gen.js, byggd ur src/lib/orderFlow.ts) och skickar SMS från
+// Macen (när den är på och personen har ett nummer) eller push. Används av api/_lib/orderFlowRoutes.js (schemalagt tick och "Påminn nu").
 
 import { randomUUID } from "node:crypto";
 import webpush from "web-push";
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbDelete, sbRpc } from "./supabaseAdmin.js";
 import { sendSms, smsConfigured } from "./elks.js";
+import { macHelperOnline, waitForMac } from "./macSms.js";
 import {
   DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
   resolveRestaurant, reminderMessage, reminderSms, reminderPath, toE164, findByName, smsFallbackDue,
@@ -33,7 +34,7 @@ export function settingsFromRow(r) {
   };
 }
 
-/** SMS går bara om funktionen finns (flaggan), är påslagen i Settings och 46elks är inställt. */
+/** 46elks, inte Macen: SMS går bara om funktionen finns (flaggan), är påslagen i Settings och 46elks är inställt. */
 export function smsEnabled(settings) {
   return SMS_FALLBACK_AVAILABLE && !!settings.smsFallback && smsConfigured();
 }
@@ -152,10 +153,14 @@ export async function loadDay(now = new Date()) {
     responsibleId: c.responsible_id, reserveId: c.reserve_id,
   }));
 
+  const settings = settingsFromRow(settingsRows[0]);
   return {
     now, day,
-    settings: settingsFromRow(settingsRows[0]),
-    smsEnabled: smsEnabled(settingsFromRow(settingsRows[0])),
+    settings,
+    smsEnabled: smsEnabled(settings),
+    // "SMS via Macen" är påslaget, och Macen har hört av sig nyss
+    macSms: !!settings.macSms,
+    macOnline: !!settings.macSms && await macHelperOnline(),
     locations,
     locationById: new Map(locations.map(l => [l.id, l])),
     employees,
@@ -252,12 +257,23 @@ export async function pushTo(subs, payload, table = "staff_push_subscriptions") 
   return { sent, error: sent ? null : error };
 }
 
+/** Pushen till personens mobil. Taggen per butik: en ny påminnelse ersätter den förra. */
+function pushReminder(subs, kind, loc, vendors, employeeId, token) {
+  const { title, body } = reminderMessage(kind, loc.name, vendors);
+  const url = reminderPath(loc.name, { vendors, employeeId, token });
+  return pushTo(subs, { kind: "reminder", title, body, url, token, tag: `remind-${loc.id}` });
+}
+
 /**
  * Skickar en notis (en mottagare, en butik, en eller flera leverantörer) och loggar den i
  * order_reminders. Raderna skrivs först: finns de redan (samma steg, dag, butik, leverantör och
- * person) har någon annan skickat och inget skickas. Push först; utan push direkt SMS.
+ * person) har någon annan skickat och inget skickas.
+ *
+ * Är Macen på och personen har ett nummer går påminnelsen som SMS/iMessage från Macen: den läggs i
+ * kön (status "queued") och mac_sms_report skriver hur det gick. Annars push i mobilen. `waitMs` =
+ * vänta på Macens svar ("Påminn nu"); utan den tar macSmsFollowUp hand om ett SMS som inte gick.
  */
-export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
+export async function deliverNotice(ctx, kind, notice, { dry = false, waitMs = 0 } = {}) {
   const loc = ctx.locationById.get(notice.locationId);
   const vendors = notice.items.map(i => i.vendor);
   const contact = contactFor(ctx, notice.recipient, notice.locationId);
@@ -267,8 +283,13 @@ export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
     vendors,
     push: contact.subs.length > 0,
     phone: !!contact.phone,
+    // Hade fått SMS om Macen varit på
+    macOff: !!contact.phone && !!ctx.macSms && !ctx.macOnline,
   };
-  if (dry || !loc) return { ...summary, channel: contact.subs.length ? "push" : contact.phone && ctx.smsEnabled ? "sms" : "none", dry: true };
+  const viaMac = !!contact.phone && !!ctx.macOnline;
+  if (dry || !loc) {
+    return { ...summary, channel: viaMac ? "sms" : contact.subs.length ? "push" : contact.phone && ctx.smsEnabled ? "sms" : "none", dry: true };
+  }
 
   const token = randomUUID();
   const rows = notice.items.map(i => ({
@@ -293,23 +314,51 @@ export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
     throw err;
   }
 
-  const path = reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
+  const url = APP_URL + reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
   const patch = { channel: "none", status: "no_contact", error: null };
 
+  if (viaMac) {
+    // Raden först: Macen kan hinna svara innan insättningen är klar här
+    await sbUpdate("order_reminders", `token=eq.${token}`,
+      { channel: "sms", status: "queued", sms_status: "queued", sms_at: new Date().toISOString() });
+    let job = null;
+    try {
+      [job] = await sbInsert("mac_sms_jobs", {
+        day: ctx.day,
+        kind: "reminder",
+        reminder_token: token,
+        vendor: vendors.join(", "),
+        phone: contact.phone,
+        contact_label: notice.recipient,
+        body: reminderSms(kind, loc.name, vendors, notice.recipient, url),
+        location_names: [loc.name],
+      });
+    } catch (err) {
+      // Kön gick inte att skriva till: push i stället, som när Macen är av
+      console.error("[reminder] mac_sms_jobs", err.message);
+      Object.assign(patch, { sms_status: "failed", sms_error: err.message.slice(0, 300) });
+    }
+    if (job) {
+      // Går svaret inte att läsa väntar SMS:et ändå i kön: säg det, skicka inte en gång till
+      const answer = waitMs > 0 ? await macResult(job.id, waitMs).catch(() => ({})) : {};
+      return { ...summary, channel: "sms", status: "queued", smsStatus: "queued", error: null, ...answer };
+    }
+  }
+
   if (contact.subs.length) {
-    const { title, body } = reminderMessage(kind, loc.name, vendors);
-    const r = await pushTo(contact.subs, { kind: "reminder", title, body, url: path, token, tag: `remind-${loc.id}` });
+    const r = await pushReminder(contact.subs, kind, loc, vendors, contact.employeeId, token);
     if (r.sent) Object.assign(patch, { channel: "push", status: "sent" });
     else Object.assign(patch, { status: "failed", error: r.error });
   }
 
-  if (patch.status !== "sent") {
+  if (patch.status !== "sent" && !viaMac) {
     if (!ctx.smsEnabled) {
-      patch.sms_status = "skipped";
+      patch.sms_status = ctx.macSms && !contact.phone ? "no_phone" : "skipped";
+      if (summary.macOff) patch.sms_error = "Macen var av";
     } else if (!contact.phone) {
       patch.sms_status = "no_phone";
     } else {
-      const s = await sendSms(contact.phone, reminderSms(kind, loc.name, vendors, notice.recipient, APP_URL + path));
+      const s = await sendSms(contact.phone, reminderSms(kind, loc.name, vendors, notice.recipient, url));
       Object.assign(patch, { sms_at: new Date().toISOString(), sms_status: s.ok ? "sent" : "failed", sms_error: s.ok ? null : s.error });
       if (s.ok) Object.assign(patch, { channel: "sms", status: "sent" });
       else Object.assign(patch, { channel: "sms", status: "failed", error: s.error });
@@ -320,8 +369,47 @@ export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
   return { ...summary, channel: patch.channel, status: patch.status, smsStatus: patch.sms_status ?? null, error: patch.error ?? null };
 }
 
+/** Tar hand om ett färdigt SMS-jobb: bara en av "Påminn nu" och klockan får raden. */
+export async function claimJob(jobId) {
+  const [job] = await sbUpdate("mac_sms_jobs", `id=eq.${jobId}&notified_at=is.null`, { notified_at: new Date().toISOString() });
+  return job ?? null;
+}
+
+/** Hur det gick för ett SMS på Macen: skickat, skickat som push i stället, misslyckat eller väntar än. */
+async function macResult(jobId, waitMs) {
+  const [job] = await waitForMac([jobId], waitMs);
+  if (job?.status !== "sent" && job?.status !== "failed") return {};
+  // Jobbet är omhändertaget här. Hann klockan före (macSmsFollowUp) har den redan provat push.
+  const mine = await claimJob(jobId);
+  if (job.status === "sent") return { status: "sent", smsStatus: "sent" };
+  const pushed = mine ? await reminderFallback(mine) : { ok: false };
+  return { channel: pushed.ok ? "push" : "sms", status: pushed.ok ? "sent" : "failed", smsStatus: "failed", error: pushed.ok ? null : job.error };
+}
+
 /**
- * SMS-reserven: pushar som inte öppnats inom 30 minuter får ett SMS, om leverantören
+ * SMS:et från Macen gick inte iväg: påminnelsen går som push i stället, om personen har det.
+ * `job` = raden i mac_sms_jobs. ok = personen har fått påminnelsen på annat sätt.
+ */
+export async function reminderFallback(job) {
+  const rows = await sbSelect("order_reminders",
+    `select=step,vendor,employee_id,recipient_name,location:locations(id,name)&token=eq.${job.reminder_token}`);
+  const first = rows[0];
+  if (!first?.location) return { ok: false, recipient: job.contact_label };
+  const subs = first.employee_id
+    ? await sbSelect("staff_push_subscriptions", `select=id,employee_id,endpoint,p256dh,auth&employee_id=eq.${first.employee_id}`)
+    : [];
+  const r = subs.length
+    ? await pushReminder(subs, first.step, first.location, rows.map(x => x.vendor), first.employee_id, job.reminder_token)
+    : { sent: 0 };
+  await sbUpdate("order_reminders", `token=eq.${job.reminder_token}`, {
+    sms_status: "failed", sms_error: job.error,
+    ...(r.sent ? { channel: "push", status: "sent", error: null } : { status: "failed", error: job.error }),
+  });
+  return { ok: r.sent > 0, recipient: first.recipient_name };
+}
+
+/**
+ * SMS-reserven (46elks): pushar som inte öppnats inom 30 minuter får ett SMS, om leverantören
  * fortfarande väntar. Raden låses först (sms_at sätts), så att två anrop inte skickar två SMS.
  */
 export async function smsSweep(ctx, { dry = false } = {}) {

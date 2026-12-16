@@ -6,11 +6,13 @@
 //   /api/order-remind     → sendReminder  ("Påminn nu" på /admin/orders)
 //
 // flowTick — klockan bakom "Dagens flöde". Anropas med "Authorization: Bearer <CRON_SECRET>".
-//   - Vid påminnelsetiden: push till den som beställer i dag, för varje butik × leverantör som
-//     väntas och saknar både order och "ingen beställning".
+//   - Vid påminnelsetiden: den som beställer i dag påminns, för varje butik × leverantör som
+//     väntas och saknar både order och "ingen beställning". SMS från Macen om den är på och
+//     personen har ett nummer, annars push i mobilen (deliverNotice).
 //   - Vid kontrolltiden: det som fortfarande saknas påminns igen, till ansvarig och reserv.
+//     Gick en påminnelse inte att skicka alls får backoffice en notis om vem.
 //   - Varje anrop: SMS till den som inte öppnat sin push inom 30 minuter (om det fortfarande saknas;
-//     bara om SMS är påslaget, se SMS_FALLBACK_AVAILABLE).
+//     bara om 46elks är påslaget, se SMS_FALLBACK_AVAILABLE).
 //   - Vid utskickstiden (fas 4): öppna ordrar skickas till leverantören, ett meddelande per
 //     leverantör (mail, eller SMS från Macen), eller i torrkörning sparas vad som skulle ha skickats
 //     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice. Leverantörer med egen
@@ -19,19 +21,24 @@
 //     skickas för sig (runExtraSend), med en egen notis. Körs inte i samma anrop som ett vanligt
 //     utskick: funktionen har 60 sekunder på sig, och nästa anrop kommer om fem minuter.
 //   - Varje anrop när SMS via Macen är på: notis om SMS som Macen skickat efter sammanfattningen,
-//     och SMS som Macen aldrig hämtade markeras som misslyckade (macSmsFollowUp).
+//     och SMS som Macen aldrig hämtade markeras som misslyckade. Gällde det en påminnelse går den
+//     som push i stället (macSmsFollowUp).
 //   Varje steg körs högst en gång per dag (order_flow_runs). ?dry=1 räknar ut allt men skickar
 //   och skriver inget; ?now=<ISO-tid> (bara med dry) låtsas att klockan är en annan.
 //
 // sendReminder — POST { locationId, vendor, recipient? } → { recipient, channel, status, smsStatus, error }
-//   Skickar en påminnelse direkt (push, annars SMS) till den som beställer i dag. Kräver inloggad admin.
+//   Skickar en påminnelse direkt (SMS från Macen, annars push) till den som beställer i dag, och
+//   väntar en stund på Macens svar. status "queued" = Macen har inte svarat än. Kräver inloggad admin.
 
 import { requireAuth } from "./apiAuth.js";
 import {
   loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
-import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, macSmsFollowUp } from "./orderAutoSend.js";
+import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, macSmsFollowUp } from "./orderAutoSend.js";
 import { inSendRun, planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
+
+/** Så länge "Påminn nu" väntar på att Macen ska skicka (den hämtar från kön var tionde sekund) */
+const REMIND_WAIT_MS = 25_000;
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -87,10 +94,13 @@ export async function flowTick(req, res) {
         const notices = planReminderNotices(due.run, waiting, (l, v) => peopleFor(ctx, l, v));
         for (const n of notices) result.notices.push(await deliverNotice(ctx, due.run, n, { dry }));
         if (!dry) {
+          await notifyMissedReminders(result.notices).catch(err => console.error("[order-flow-tick] missed", err.message));
           await finishRun(ctx.day, due.run, "done", {
             waiting: waiting.length,
             notices: result.notices.length,
             sent: result.notices.filter(n => n.status === "sent").length,
+            // Väntar på Macen; order_reminders säger hur det gick
+            queued: result.notices.filter(n => n.status === "queued").length,
           });
         }
       } catch (err) {
@@ -154,7 +164,7 @@ export async function sendReminder(req, res) {
       locationId,
       recipient: name,
       items: [{ vendor, role: "orderer" }],
-    });
+    }, { waitMs: REMIND_WAIT_MS });
     return res.status(200).json(result);
   } catch (err) {
     console.error("[order-remind]", err);

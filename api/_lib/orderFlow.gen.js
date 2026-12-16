@@ -996,6 +996,19 @@ function reminderSms(kind, locationName, vendors, recipient, url) {
   const what = kind === "check" ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.` : `Beställningen till ${list} för ${locationName} saknas i dag.`;
   return `${hello}${what} Beställ här: ${url}`;
 }
+function missedReminders(notices) {
+  const missed = notices.filter((n) => n.status === "no_contact" || n.status === "failed");
+  if (!missed.length) return null;
+  const why = (n) => {
+    if (n.macOff) return "Macen är av";
+    if (n.status === "failed") return "gick inte fram";
+    return n.phone ? "notiser saknas" : "nummer och notiser saknas";
+  };
+  const reasons = [...new Set(missed.map(why))];
+  const who = (n) => `${firstNameOf(n.recipient)} · ${n.location}: ${joinSwedish(n.vendors)}`;
+  const title = missed.length === 1 ? "En påminnelse gick inte iväg" : `${missed.length} påminnelser gick inte iväg`;
+  return reasons.length === 1 ? { title: `${title} (${reasons[0]})`, body: missed.map(who).join("\n") } : { title, body: missed.map((n) => `${who(n)} (${why(n)})`).join("\n") };
+}
 function reminderPath(locationName, { vendors, employeeId, token }) {
   const q = new URLSearchParams();
   if (vendors.length) q.set("leverantor", vendors.join(","));
@@ -1351,6 +1364,7 @@ export {
   joinSwedish,
   lateAutoSends,
   matchRestaurant,
+  missedReminders,
   normPhone,
   normalizeName,
   orderEmail,

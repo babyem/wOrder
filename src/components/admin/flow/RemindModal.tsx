@@ -5,8 +5,7 @@ import toast from 'react-hot-toast'
 import Modal from '../../ui/Modal'
 import Spinner from '../../ui/Spinner'
 import { toSlug } from '../../../lib/slug'
-import { useSendReminder, type ReminderResult } from '../../../hooks/useOrderFlow'
-import { SMS_FALLBACK_AVAILABLE } from '../../../lib/orderFlow'
+import { useFlowSettings, useSendReminder, type ReminderResult } from '../../../hooks/useOrderFlow'
 
 interface Props {
   open: boolean
@@ -31,6 +30,7 @@ function reminderText(locationName: string, vendor: string, recipient: string | 
 function sentText(r: ReminderResult): string | null {
   const who = firstName(r.recipient)
   if (r.status === 'sent') return r.channel === 'sms' ? `SMS skickat till ${who}` : `Påminnelse skickad till ${who}`
+  if (r.status === 'queued') return `SMS:et till ${who} ligger på tur hos Macen`
   if (r.status === 'already_sent') return `${who} är redan påmind`
   return null
 }
@@ -38,20 +38,21 @@ function sentText(r: ReminderResult): string | null {
 function problemText(r: ReminderResult): string {
   const who = firstName(r.recipient)
   if (r.status === 'no_contact') {
-    return SMS_FALLBACK_AVAILABLE
-      ? `${who} har inte slagit på påminnelser i mobilen och saknar telefonnummer. Skicka texten nedan själv, eller lägg in numret under Settings → Employees.`
-      : `${who} har inte slagit på påminnelser i mobilen. Skicka texten nedan själv.`
+    if (r.macOff) return `Macen är av, och ${who} har inte slagit på påminnelser i mobilen. Skicka texten nedan själv.`
+    if (r.smsStatus === 'no_phone') return `${who} har inget telefonnummer i wOrder. Lägg in det under Settings → Personal, eller skicka texten nedan själv.`
+    return `${who} har inte slagit på påminnelser i mobilen. Skicka texten nedan själv.`
   }
-  if (r.smsStatus === 'no_phone') return `Pushen till ${who} gick inte fram och telefonnummer saknas. Skicka texten nedan själv.`
   return `Kunde inte skicka till ${who}${r.error ? `: ${r.error}` : ''}. Skicka texten nedan själv.`
 }
 
-// "Påminn nu": skickar direkt (push till personens mobil; SMS bara om SMS_FALLBACK_AVAILABLE), eller en
-// färdig text med länk som skickas via telefonens dela-meny eller kopieras.
+// "Påminn nu": skickar direkt (SMS från Macen om den är på och personen har ett nummer, annars push
+// till personens mobil), eller en färdig text med länk som delas eller kopieras.
 export default function RemindModal({ open, onClose, locationId, locationName, vendor, recipient }: Props) {
   const [text, setText] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const send = useSendReminder()
+  const macSms = !!useFlowSettings().data?.settings.macSms
+  const who = recipient ? firstName(recipient) : 'Den som beställer i dag'
 
   useEffect(() => {
     if (open) {
@@ -104,12 +105,14 @@ export default function RemindModal({ open, onClose, locationId, locationName, v
       <div className="space-y-4">
         <div className="space-y-2">
           <p className="text-sm text-slate-500 dark:text-zinc-400">
-            {locationName}. {recipient ? `${firstName(recipient)} får en notis i mobilen` : 'Den som beställer i dag får en notis i mobilen'}{SMS_FALLBACK_AVAILABLE ? ', annars ett SMS.' : '.'}
+            {locationName}. {macSms
+              ? `${who} får ett SMS från Macen. Är den av, eller saknas numret, går det en notis i mobilen.`
+              : `${who} får en notis i mobilen.`}
           </p>
           <button onClick={sendNow} disabled={send.isPending}
             className="w-full h-11 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2">
             {send.isPending ? <Spinner size={16} className="border-white border-t-white/30" /> : <Bell size={15} />}
-            Skicka påminnelse
+            {send.isPending ? 'Skickar …' : 'Skicka påminnelse'}
           </button>
           {problem && (
             <p role="alert" className="rounded-xl bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-900 px-3 py-2 text-sm text-amber-900 dark:text-amber-100">

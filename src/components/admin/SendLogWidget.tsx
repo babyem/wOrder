@@ -124,18 +124,23 @@ function StatusIcons({ e, size = 11 }: { e: SendLogEntry; size?: number }) {
   )
 }
 
+/** Påminnelsen nådde ingen. Ett SMS som väntar på Macen räknas inte dit. */
+const notDelivered = (n: ReminderNotice) => n.status === 'failed' || n.status === 'no_contact'
+
 function ReminderIcons({ n, size = 11 }: { n: ReminderNotice; size?: number }) {
   const Via = n.channel === 'sms' ? MessageSquare : Smartphone
-  const bad = n.status !== 'sent'
+  const bad = notDelivered(n)
+  // Ett skickat SMS är klart; en push är klar när den har öppnats
+  const done = n.status === 'sent' && (n.channel === 'sms' || !!n.opened_at)
   return (
     <>
       <Bell size={size} className="shrink-0 text-amber-500 dark:text-amber-400" aria-label="Påminnelse" />
       {n.channel !== 'none' && <Via size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" />}
       {bad
         ? <XCircle size={size} className="shrink-0 text-red-500 dark:text-red-400" aria-label={reminderStatusText(n)} />
-        : n.opened_at
-          ? <CheckCircle2 size={size} className="shrink-0 text-emerald-500 dark:text-emerald-400" aria-label="Öppnad" />
-          : <Clock size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label="Inte öppnad än" />}
+        : done
+          ? <CheckCircle2 size={size} className="shrink-0 text-emerald-500 dark:text-emerald-400" aria-label={n.channel === 'sms' ? 'Skickat' : 'Öppnad'} />
+          : <Clock size={size} className="shrink-0 text-slate-400 dark:text-zinc-500" aria-label={n.status === 'queued' ? 'Väntar på Macen' : 'Inte öppnad än'} />}
     </>
   )
 }
@@ -194,7 +199,7 @@ export function SendLogWidget() {
           {recent.map(item => {
             if (item.kind === 'reminder') {
               const n = item.n
-              const bad = n.status !== 'sent'
+              const bad = notDelivered(n)
               const where = locationName(n.location_id)
               return (
                 <li key={itemKey(item)}>
@@ -293,7 +298,7 @@ function SendLogHistoryModal({ open, onClose, onSelect, onSelectReminder }: {
               {g.items.map(item => {
                 if (item.kind === 'reminder') {
                   const n = item.n
-                  const bad = n.status !== 'sent'
+                  const bad = notDelivered(n)
                   const where = locationName(n.location_id)
                   return (
                     <li key={itemKey(item)}>
@@ -402,7 +407,8 @@ const SMS_STATUS_TEXT: Record<NonNullable<ReminderNotice['sms_status']>, string>
   sent: 'Skickat',
   failed: 'Misslyckades',
   no_phone: 'Telefonnummer saknas',
-  skipped: 'Inte skickat (SMS-reserv avstängd)',
+  skipped: 'Inte skickat',
+  queued: 'Väntar på Macen',
 }
 
 function ReminderDetailModal({ notice, onClose }: { notice: ReminderNotice | null; onClose: () => void }) {
@@ -421,7 +427,7 @@ function ReminderDetailModal({ notice, onClose }: { notice: ReminderNotice | nul
           <dt className="text-slate-400 dark:text-zinc-500">Till</dt>
           <dd className="text-slate-700 dark:text-zinc-200">{n.recipient} <span className="text-slate-400 dark:text-zinc-500">· {ROLE_TEXT[n.role]}</span></dd>
           <dt className="text-slate-400 dark:text-zinc-500">Status</dt>
-          <dd className={`font-medium ${n.status === 'sent' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+          <dd className={`font-medium ${n.status === 'sent' ? 'text-emerald-600 dark:text-emerald-400' : n.status === 'queued' ? 'text-slate-700 dark:text-zinc-200' : 'text-red-600 dark:text-red-400'}`}>
             {reminderStatusText(n)}
           </dd>
           {n.error && (
@@ -436,10 +442,10 @@ function ReminderDetailModal({ notice, onClose }: { notice: ReminderNotice | nul
               <dd className="text-slate-700 dark:text-zinc-200">{n.opened_at ? formatFull(n.opened_at) : 'Inte än'}</dd>
             </>
           )}
-          {n.sms_status && n.sms_status !== 'skipped' && (
+          {n.sms_status && (n.sms_status !== 'skipped' || n.sms_error) && (
             <>
               <dt className="text-slate-400 dark:text-zinc-500">SMS</dt>
-              <dd className={n.sms_status === 'sent' ? 'text-slate-700 dark:text-zinc-200' : 'text-amber-700 dark:text-amber-300'}>
+              <dd className={n.sms_status === 'sent' || n.sms_status === 'queued' ? 'text-slate-700 dark:text-zinc-200' : 'text-amber-700 dark:text-amber-300'}>
                 {SMS_STATUS_TEXT[n.sms_status]}{n.sms_at && n.sms_status === 'sent' ? ` · ${formatFull(n.sms_at)}` : ''}
                 {n.sms_error ? ` · ${n.sms_error}` : ''}
               </dd>

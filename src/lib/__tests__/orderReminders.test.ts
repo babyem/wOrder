@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
   dueReminderStep, reminderRecipients, planReminderNotices, type ReminderPeople,
-  joinSwedish, missedReminders, reminderMessage, reminderSms, reminderPath, parseReminderParams,
+  joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTitle, reminderPath, parseReminderParams,
   toE164, findByName, smsFallbackDue, type SentReminderRow,
 } from '../orderFlow'
 import { groupReminders, reminderStatusText } from '../reminderLog'
@@ -132,10 +132,34 @@ describe('texter och länkar', () => {
   })
 
   it('skriver push och SMS', () => {
-    expect(reminderMessage('remind', 'Woso Triangeln', ['Kho']).title).toBe('Dags att beställa · Woso Triangeln')
-    expect(reminderMessage('check', 'Woso Triangeln', ['Kho', 'FDC']).body).toContain('Kho och FDC saknas fortfarande')
-    expect(reminderSms('remind', 'Chao', ['Kho'], 'Bao Nguyen', 'https://x/order/chao'))
-      .toBe('Hej Bao! Beställningen till Kho för Chao saknas i dag. Beställ här: https://x/order/chao')
+    const base = { kind: 'remind' as const, vendors: ['Kho'], recipient: 'Bao Nguyen', language: 'sv' as const, deadline: '13:30' }
+    expect(reminderTitle('remind', 'Woso Triangeln')).toBe('Dags att beställa · Woso Triangeln')
+    expect(reminderText(base)).toBe('Hej Bao! Kho saknas i dag. Beställ före 13:30 eller tryck "Ingen beställning".')
+    expect(reminderText({ ...base, language: 'vi' }))
+      .toBe('Hej Bao! Hôm nay chưa có đơn cho Kho. Đặt trước 13:30 hoặc bấm "Ingen beställning".')
+    // Bara Kho har knappen "Ingen beställning"
+    expect(reminderText({ ...base, kind: 'check', vendors: ['FDC', 'Kho'], recipient: null, deadline: null }))
+      .toBe('Hej! FDC och Kho saknas fortfarande i dag. Beställ nu.')
+    expect(reminderText({ ...base, kind: 'check', vendors: ['FDC', 'Kho'], language: 'vi', deadline: null }))
+      .toBe('Hej Bao! Hôm nay vẫn chưa có đơn cho FDC và Kho. Đặt ngay.')
+  })
+
+  it('SMS:et är texten och länken, och texten går att få tillbaka', () => {
+    const sms = reminderSms(' Glöm inte Kho! ', 'https://x/order/chao?leverantor=Kho')
+    expect(sms).toBe('Glöm inte Kho!\nhttps://x/order/chao?leverantor=Kho')
+    expect(reminderTextFromSms(sms)).toBe('Glöm inte Kho!')
+  })
+
+  it('tiden är den tidigaste utskickstiden, och nämns inte när den har gått', () => {
+    const on = { ...DEFAULT_FLOW_SETTINGS, autoSend: true, dryRun: false }
+    const kho = { name: 'Kho', send_weekday: '13:30', send_weekend: '13:00' }
+    const at = (clock: string) => new Date(`2026-12-16T${clock}:00+01:00`)
+    expect(reminderDeadline(on, [{ name: 'FDC' }, kho], at('11:00'))).toBe('13:30')
+    expect(reminderDeadline(on, [{ name: 'FDC' }], at('11:00'))).toBe('20:30')
+    expect(reminderDeadline(on, [kho], new Date('2026-12-19T11:00:00+01:00'))).toBe('13:00')
+    expect(reminderDeadline(on, [kho], at('13:30'))).toBeNull()
+    expect(reminderDeadline({ ...on, autoSend: false }, [kho], at('11:00'))).toBeNull()
+    expect(reminderDeadline({ ...on, dryRun: true }, [kho], at('11:00'))).toBeNull()
   })
 
   it('bygger och läser länken till beställningssidan', () => {

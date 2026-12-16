@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase'
 import {
   DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
-  type FlowSettings, type SchemaMode, type ShiftInfo,
+  type FlowSettings, type ReminderLanguage, type SchemaMode, type ShiftInfo,
   type LastSend, type SendChannel,
 } from '../lib/orderFlow'
 import { schemaSupabase } from '../plugins/schema/schemaClient'
@@ -422,13 +422,29 @@ export interface ReminderResult {
   phone: boolean
   /** Personen hade fått ett SMS om Macen varit på */
   macOff: boolean
+  /** När status är queued: påminnelsens rader i order_reminders (se followReminderSms) */
+  token?: string
+}
+
+/**
+ * Följer ett SMS som väntar på Macen: den hämtar från kön var tionde sekund. null = inget svar
+ * inom `timeoutMs`; servern tar då hand om det (macSmsFollowUp).
+ */
+export async function followReminderSms(token: string, timeoutMs = 40_000): Promise<{ status: 'sent' | 'failed'; error: string | null } | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 1500))
+    const { data } = await supabase.from('order_reminders').select('status, sms_error').eq('token', token).limit(1).maybeSingle()
+    if (data?.status === 'sent' || data?.status === 'failed') return { status: data.status, error: data.sms_error }
+  }
+  return null
 }
 
 /** "Påminn nu": skickar direkt via servern (SMS från Macen om den är på, annars push). */
 export function useSendReminder() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (v: { locationId: string; vendor: string; recipient: string | null }): Promise<ReminderResult> => {
+    mutationFn: async (v: { locationId: string; vendor: string; recipient: string | null; text: string }): Promise<ReminderResult> => {
       const { data: { session } } = await supabase.auth.getSession()
       const res = await fetch('/api/order-remind', {
         method: 'POST',
@@ -445,25 +461,36 @@ export function useSendReminder() {
 
 export const EMPLOYEE_CONTACTS_KEY = ['employee-contacts'] as const
 
-/** Telefonnummer för SMS-påminnelser per anställd (bara backoffice ser dem). */
-export function useEmployeeContacts() {
+interface EmployeeContactRow { employee_id: string; phone: string | null; language: ReminderLanguage }
+
+const phonesOf = (rows: EmployeeContactRow[]) =>
+  new Map(rows.flatMap(r => (r.phone ? [[r.employee_id, r.phone] as const] : [])))
+const languagesOf = (rows: EmployeeContactRow[]) => new Map(rows.map(r => [r.employee_id, r.language] as const))
+
+function useContactRows<T>(select: (rows: EmployeeContactRow[]) => T) {
   return useQuery({
     queryKey: EMPLOYEE_CONTACTS_KEY,
-    queryFn: async (): Promise<Map<string, string>> => {
-      const { data, error } = await supabase.from('employee_contacts').select('employee_id, phone')
-      if (error) return new Map()
-      return new Map((data ?? []).filter(r => r.phone).map(r => [r.employee_id as string, r.phone as string]))
+    queryFn: async (): Promise<EmployeeContactRow[]> => {
+      const { data, error } = await supabase.from('employee_contacts').select('employee_id, phone, language')
+      return error ? [] : (data as EmployeeContactRow[])
     },
+    select,
   })
 }
 
-export function useSaveEmployeePhone() {
+/** Telefonnummer för SMS-påminnelser per anställd (bara backoffice ser dem). */
+export const useEmployeeContacts = () => useContactRows(phonesOf)
+
+/** Språket i påminnelserna per anställd. Saknas personen gäller svenska. */
+export const useEmployeeLanguages = () => useContactRows(languagesOf)
+
+export function useSaveEmployeeContact() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async ({ employeeId, phone }: { employeeId: string; phone: string }) => {
+    mutationFn: async ({ employeeId, phone, language }: { employeeId: string; phone: string; language: ReminderLanguage }) => {
       const value = phone.trim()
-      const { error } = value
-        ? await supabase.from('employee_contacts').upsert({ employee_id: employeeId, phone: value, updated_at: new Date().toISOString() })
+      const { error } = value || language !== 'sv'
+        ? await supabase.from('employee_contacts').upsert({ employee_id: employeeId, phone: value || null, language, updated_at: new Date().toISOString() })
         : await supabase.from('employee_contacts').delete().eq('employee_id', employeeId)
       if (error) throw error
     },

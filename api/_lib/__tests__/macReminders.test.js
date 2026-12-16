@@ -41,7 +41,7 @@ const STAFF_SUB = { id: "s1", employee_id: "e1", endpoint: "https://push.test/ba
 const OFFICE_SUB = { id: "b1", endpoint: "https://push.test/kontoret", p256dh: "p", auth: "a" };
 
 /** `mac` = vad Macen svarar ('sent', 'failed'), null = den hämtar inte. `online` = den hörs av. */
-function fakeDb({ mac = "sent", online = true, phone = "070-123 45 67", staffPush = false, queueDown = false, jobs = [], reminders = [], settings = SETTINGS } = {}) {
+function fakeDb({ mac = "sent", online = true, phone = "070-123 45 67", staffPush = false, queueDown = false, jobs = [], reminders = [], settings = SETTINGS, language = "sv" } = {}) {
   const db = { reminders: reminders.map(r => ({ ...r })), jobs: jobs.map(j => ({ ...j })), runs: [], calls: [] };
   // Som mac_sms_report: jobbet och raderna i order_reminders får resultatet
   const macAnswers = () => {
@@ -94,8 +94,9 @@ function fakeDb({ mac = "sent", online = true, phone = "070-123 45 67", staffPus
       case "order_automation_settings": return json([settings]);
       case "locations": return json([L1]);
       case "employees": return json([{ id: "e1", name: "Bao Nguyen", active: true, location_id: "L1", employee_locations: [] }]);
-      case "employee_contacts": return json(phone ? [{ employee_id: "e1", phone }] : []);
+      case "employee_contacts": return json(phone ? [{ employee_id: "e1", phone, language }] : []);
       case "staff_push_subscriptions": return json(staffPush ? [STAFF_SUB] : []);
+      case "vendors": return json([{ id: "v1", name: "Kho", send_weekday: "13:30", send_weekend: "13:00" }]);
       case "push_subscriptions": return json([OFFICE_SUB]);
       case "order_expectations": return json([{ location_id: "L1", vendor: "Kho", mode: "fixed", weekdays: [1, 2, 3, 4, 5, 6, 7], responsible_id: null, reserve_id: null }]);
       case "order_location_settings": return json([{ location_id: "L1", responsible_id: "e1", reserve_id: null, schema_mode: "auto", schema_restaurant_id: null }]);
@@ -121,7 +122,7 @@ describe("påminnelse via Macen", () => {
     expect(r).toMatchObject({ channel: "sms", status: "queued", smsStatus: "queued", recipient: "Bao" });
     expect(db.jobs).toHaveLength(1);
     expect(db.jobs[0]).toMatchObject({ kind: "reminder", phone: "+46701234567", vendor: "FDC, Kho", location_names: ["Woso Triangeln"] });
-    expect(db.jobs[0].body).toContain("Hej Bao! Beställningen till FDC och Kho för Woso Triangeln saknas i dag.");
+    expect(db.jobs[0].body).toContain("Hej Bao! FDC och Kho saknas i dag. Beställ nu.\n");
     expect(db.jobs[0].body).toContain(`paminn=${db.reminders[0].token}`);
     expect(db.jobs[0].reminder_token).toBe(db.reminders[0].token);
     expect(db.reminders.map(x => x.status)).toEqual(["queued", "queued"]);
@@ -165,40 +166,48 @@ describe("påminnelse via Macen", () => {
   });
 });
 
-describe('"Påminn nu" väntar på Macens svar', () => {
-  const remind = async () => {
+describe('"Påminn nu"', () => {
+  const remind = async body => {
     const res = { code: 0, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
-    await sendReminder({ method: "POST", headers: { authorization: "Bearer cron-test" }, body: { locationId: "L1", vendor: "Kho", recipient: "Bao" } }, res);
+    await sendReminder({ method: "POST", headers: { authorization: "Bearer cron-test" }, body: { locationId: "L1", vendor: "Kho", recipient: "Bao", ...body } }, res);
     return res;
   };
 
-  it("skickat", async () => {
-    const db = fakeDb();
-    const res = await remind();
-    expect(res.code).toBe(200);
-    expect(res.body).toMatchObject({ channel: "sms", status: "sent" });
-    expect(db.reminders[0]).toMatchObject({ step: "manual", status: "sent", sms_status: "sent" });
-    expect(db.jobs[0].notified_at).toBeTruthy();
-  });
-
-  it("misslyckas SMS:et går det som push", async () => {
-    const db = fakeDb({ mac: "failed", staffPush: true });
-    const res = await remind();
-    expect(res.body).toMatchObject({ channel: "push", status: "sent", smsStatus: "failed" });
-    expect(push.sent.map(p => p.to)).toEqual([STAFF_SUB.endpoint]);
-    expect(db.reminders[0]).toMatchObject({ channel: "push", status: "sent", sms_status: "failed" });
-  });
-
-  it("misslyckas SMS:et utan push sägs det", async () => {
-    fakeDb({ mac: "failed" });
-    expect((await remind()).body).toMatchObject({ channel: "sms", status: "failed", error: "Meddelanden svarade inte" });
-  });
-
-  it("Macen hinner inte svara: väntar, inget skickas en gång till", async () => {
+  it("texten som skrevs i rutan är den som skickas, med länken efter", async () => {
     const db = fakeDb({ mac: null });
-    const r = await deliverNotice(ctx({ subs: [STAFF_SUB] }), "manual", notice, { waitMs: 1 });
-    expect(r).toMatchObject({ channel: "sms", status: "queued" });
+    await remind({ text: "  Hej Bao! Hôm nay chưa có đơn cho Kho.  " });
+    const [text, url] = db.jobs[0].body.split("\n");
+    expect(text).toBe("Hej Bao! Hôm nay chưa có đơn cho Kho.");
+    expect(url).toContain(`/order/woso-triangeln?leverantor=Kho&anstalld=e1&paminn=${db.reminders[0].token}`);
+  });
+
+  it("samma text när det blir en notis i stället", async () => {
+    fakeDb({ online: false, staffPush: true });
+    await remind({ text: "Egen text" });
+    expect(push.sent).toMatchObject([{ to: STAFF_SUB.endpoint, body: "Egen text" }]);
+  });
+
+  it("utan egen text: personens språk och leverantörens tid", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-16T10:00:00Z"), toFake: ["Date"] });
+    const db = fakeDb({ mac: null, language: "vi", settings: { ...SETTINGS, auto_send: true } });
+    await remind({});
+    expect(db.jobs[0].body).toMatch(/^Hej Bao! Hôm nay chưa có đơn cho Kho\. Đặt trước 13:30 hoặc bấm "Ingen beställning"\.\nhttps/);
+  });
+
+  it("för lång text nekas innan något skickas", async () => {
+    const db = fakeDb({ mac: null });
+    expect((await remind({ text: "x".repeat(501) })).code).toBe(400);
+    expect(db.calls).toEqual([]);
+  });
+
+  it("svarar direkt när SMS:et ligger i kön, utan att fråga Macen hur det gick", async () => {
+    const db = fakeDb({ mac: null, staffPush: true });
+    const res = { code: 0, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await sendReminder({ method: "POST", headers: { authorization: "Bearer cron-test" }, body: { locationId: "L1", vendor: "Kho", recipient: "Bao" } }, res);
+    expect(res.code).toBe(200);
+    expect(res.body).toMatchObject({ channel: "sms", status: "queued", token: db.reminders[0].token });
     expect(db.jobs).toHaveLength(1);
+    expect(db.calls.some(c => c.method === "GET" && c.path.startsWith("mac_sms_jobs"))).toBe(false);
     expect(push.sent).toEqual([]);
   });
 });
@@ -243,13 +252,13 @@ describe("klockan", () => {
 });
 
 describe("macSmsFollowUp och påminnelser", () => {
-  const job = over => ({ id: "j1", kind: "reminder", reminder_token: "t1", vendor: "Kho", contact_label: "Bao", phone: "+46701234567", body: "x", status: "failed", error: "fel", created_at: new Date().toISOString(), ...over });
+  const job = over => ({ id: "j1", kind: "reminder", reminder_token: "t1", vendor: "Kho", contact_label: "Bao", phone: "+46701234567", body: "Egen text\nhttps://x/order/y?z=1", status: "failed", error: "fel", created_at: new Date().toISOString(), ...over });
   const row = { token: "t1", step: "remind", vendor: "Kho", employee_id: "e1", recipient_name: "Bao", channel: "sms", status: "failed", sms_status: "failed" };
 
   it("misslyckat SMS går som push till personen, utan att kontoret störs", async () => {
     const db = fakeDb({ jobs: [job()], reminders: [row], staffPush: true });
     await macSmsFollowUp();
-    expect(push.sent.map(p => p.to)).toEqual([STAFF_SUB.endpoint]);
+    expect(push.sent).toMatchObject([{ to: STAFF_SUB.endpoint, body: "Egen text" }]);
     expect(db.reminders[0]).toMatchObject({ channel: "push", status: "sent" });
     await macSmsFollowUp();
     expect(push.sent).toHaveLength(1);

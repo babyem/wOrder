@@ -45,7 +45,8 @@ function mockFetch({ insertConflict = false, claimed = true } = {}) {
 
 const ctx = () => ({
   day: "2026-12-14",
-  settings: { smsFallback: true },
+  settings: { smsFallback: true, autoSend: false },
+  now: new Date("2026-12-14T10:00:00Z"),
   smsEnabled: true,
   locationById: new Map([["L1", { id: "L1", name: "Woso Triangeln" }]]),
   employees: [{ id: "e1", name: "Bao Nguyen", active: true, location_id: "L1", employee_locations: [] }],
@@ -105,7 +106,7 @@ describe("deliverNotice (SMS-vägen, när den slås på)", () => {
 
     const sms = calls.find(c => c.url.startsWith("https://api.46elks.com"));
     const message = new URLSearchParams(sms.body).get("message");
-    expect(message).toContain("Hej Bao! Beställningen till Kho för Woso Triangeln saknas i dag.");
+    expect(message).toContain('Hej Bao! Kho saknas i dag. Beställ nu eller tryck "Ingen beställning".\n');
     expect(message).toContain(`/order/woso-triangeln?leverantor=Kho&anstalld=e1&paminn=${row.token}`);
     expect(new URLSearchParams(sms.body).get("to")).toBe("+46701234567");
 

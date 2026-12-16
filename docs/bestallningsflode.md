@@ -92,7 +92,13 @@ butik/leverantör/dag (migration 030).
   SMS/iMessage från Macen **i stället för** push. Samma kö och hjälpare som leverantörernas SMS:
   `mac_sms_jobs.kind = 'reminder'` med `reminder_token`, och `mac_sms_report` skriver då bara i
   `order_reminders`. Läget `queued` = väntar på Macen. Annars push. Misslyckas SMS:et, eller hämtas det
-  inte inom en kvart, går det som push (`reminderFallback`). "Påminn nu" väntar upp till 25 s på svaret.
+  inte inom en kvart, går det som push (`reminderFallback`). "Påminn nu" svarar så fort SMS:et ligger i kön;
+  appen följer raden i `order_reminders` och säger till när Macen har skickat (den hämtar var 10:e s).
+- **Texten** (2026-12-16, migration 051): `reminderText` ger samma korta text i "Påminn nu", SMS:et och
+  notisen, på svenska eller vietnamesiska (`employee_contacts.language`, Settings → Personal). Tiden är
+  leverantörens utskickstid i dag och utelämnas när den har gått eller utskicket är av
+  (`reminderDeadline`). Det som skrivs i rutan "Påminn nu" skickas ordagrant, med länken på egen rad.
+  "Ingen beställning" nämns bara för Kho, den enda leverantör som har knappen på beställningssidan.
 - Går en påminnelse inte att skicka alls (Macen av, inget nummer, inga notiser) får backoffice en notis
   om vem (`missedReminders`).
 - SMS via 46elks finns i koden men är **av** (Tony 2026-12-14: 46elks används inte än), bakom flaggan

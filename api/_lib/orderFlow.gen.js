@@ -977,25 +977,27 @@ function joinSwedish(list) {
   return `${list.slice(0, -1).join(", ")} och ${list[list.length - 1]}`;
 }
 var firstNameOf = (name) => name.trim().split(/\s+/)[0];
-function reminderMessage(kind, locationName, vendors) {
-  const list = joinSwedish(vendors);
-  if (kind === "check") {
-    return {
-      title: `Saknas fortfarande · ${locationName}`,
-      body: `Beställningen till ${list} saknas fortfarande i dag. Beställ, eller tryck "Ingen beställning" om ni inte behöver något.`
-    };
+var NO_ORDER_BUTTON_VENDOR = "Kho";
+var REMINDER_TEXT_MAX = 500;
+function reminderDeadline(settings, vendors, now) {
+  if (!settings.autoSend || settings.dryRun || !vendors.length) return null;
+  const day = stockholmDay(now);
+  const first = vendors.map((v) => sendTimeFor(settings, v, day)).sort()[0];
+  return first > stockholmClock(now) ? first : null;
+}
+function reminderText({ kind, vendors, recipient, language, deadline }) {
+  const hello = recipient ? `Hej ${firstNameOf(recipient)}!` : "Hej!";
+  const canSkip = vendors.length === 1 && vendors[0] === NO_ORDER_BUTTON_VENDOR;
+  if (language === "vi") {
+    const list = vendors.length > 1 ? `${vendors.slice(0, -1).join(", ")} và ${vendors[vendors.length - 1]}` : vendors[0] ?? "";
+    return `${hello} Hôm nay ${kind === "check" ? "vẫn chưa" : "chưa"} có đơn cho ${list}. ${deadline ? `Đặt trước ${deadline}` : "Đặt ngay"}${canSkip ? ' hoặc bấm "Ingen beställning"' : ""}.`;
   }
-  return {
-    title: `Dags att beställa · ${locationName}`,
-    body: `Beställningen till ${list} saknas i dag. Tryck för att öppna förslaget.`
-  };
+  return `${hello} ${joinSwedish(vendors)} saknas ${kind === "check" ? "fortfarande " : ""}i dag. Beställ ${deadline ? `före ${deadline}` : "nu"}${canSkip ? ' eller tryck "Ingen beställning"' : ""}.`;
 }
-function reminderSms(kind, locationName, vendors, recipient, url) {
-  const hello = recipient ? `Hej ${firstNameOf(recipient)}! ` : "Hej! ";
-  const list = joinSwedish(vendors);
-  const what = kind === "check" ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.` : `Beställningen till ${list} för ${locationName} saknas i dag.`;
-  return `${hello}${what} Beställ här: ${url}`;
-}
+var reminderTitle = (kind, locationName) => kind === "check" ? `Saknas fortfarande · ${locationName}` : `Dags att beställa · ${locationName}`;
+var reminderSms = (text, url) => `${text.trim()}
+${url}`;
+var reminderTextFromSms = (body) => body.replace(/\s*https?:\/\/\S+\s*$/, "").trim();
 function missedReminders(notices) {
   const missed = notices.filter((n) => n.status === "no_contact" || n.status === "failed");
   if (!missed.length) return null;
@@ -1328,6 +1330,8 @@ export {
   EXTRA_WAIT_MINUTES,
   HISTORY_SIZE,
   MONDAY_FIRST,
+  NO_ORDER_BUTTON_VENDOR,
+  REMINDER_TEXT_MAX,
   SMS_AFTER_MINUTES,
   SMS_FALLBACK_AVAILABLE,
   STEP_GRACE_MINUTES,
@@ -1379,10 +1383,13 @@ export {
   planExtraSends,
   planReminderNotices,
   readChefsResponse,
-  reminderMessage,
+  reminderDeadline,
   reminderPath,
   reminderRecipients,
   reminderSms,
+  reminderText,
+  reminderTextFromSms,
+  reminderTitle,
   resolveExpectations,
   resolveRestaurant,
   responsibleFor,

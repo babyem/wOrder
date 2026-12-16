@@ -18,11 +18,11 @@ import { getQtySensitivity, setQtySensitivity } from '../../lib/qtySensitivity'
 import { QTY_SENSITIVITIES, type QtySensitivity } from '../../lib/qtyAnomaly'
 import { useProducts } from '../../hooks/useProducts'
 import {
-  useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useSaveEmployeePhone, useStaffPushCounts,
+  useFlowSettings, useUpdateFlowSettings, useEmployeeContacts, useEmployeeLanguages, useSaveEmployeeContact, useStaffPushCounts,
   useVendorLastSends, useMacHelperStatus, usePairMacHelper, useUnpairMacHelper, macIsOnline, type MacHelperStatus,
 } from '../../hooks/useOrderFlow'
 import { isChefsVendor } from '../../lib/chefsOrder'
-import { toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT, type AutoRoute, type FlowSettings } from '../../lib/orderFlow'
+import { toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT, type AutoRoute, type FlowSettings, type ReminderLanguage } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
 import VendorTimeModal from '../../components/admin/flow/VendorTimeModal'
@@ -680,24 +680,30 @@ function LocationsTab() {
 
 // ── Personal ─────────────────────────────────────────────────────────────────
 
+const REMINDER_LANGUAGES: { value: ReminderLanguage; label: string }[] = [
+  { value: 'sv', label: 'Svenska' },
+  { value: 'vi', label: 'Vietnamesiska' },
+]
+
 function EmployeesTab() {
   const { data: locations } = useAdminLocations()
   const { data: employees, isLoading } = useAdminEmployees()
   const createEmployee = useCreateEmployee()
   const updateEmployee = useUpdateEmployee()
   const deleteEmployee = useDeleteEmployee()
-  const savePhone = useSaveEmployeePhone()
+  const saveContact = useSaveEmployeeContact()
   const { data: phones } = useEmployeeContacts()
+  const { data: languages } = useEmployeeLanguages()
   const { data: pushCounts } = useStaffPushCounts()
 
   const [query, setQuery] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editingEmp, setEditingEmp] = useState<EmployeeWithLocations | null>(null)
-  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true, phone: '' })
+  const [empForm, setEmpForm] = useState({ name: '', location_ids: [] as string[], active: true, phone: '', language: 'sv' as ReminderLanguage })
 
   const openAdd = () => {
     setEditingEmp(null)
-    setEmpForm({ name: '', location_ids: [], active: true, phone: '' })
+    setEmpForm({ name: '', location_ids: [], active: true, phone: '', language: 'sv' })
     setModalOpen(true)
   }
 
@@ -708,6 +714,7 @@ function EmployeesTab() {
       location_ids: emp.employee_locations.map(el => el.location_id),
       active: emp.active,
       phone: phones?.get(emp.id) ?? '',
+      language: languages?.get(emp.id) ?? 'sv',
     })
     setModalOpen(true)
   }
@@ -727,9 +734,10 @@ function EmployeesTab() {
         id = created.id
         toast.success('Personen är tillagd')
       }
-      // Telefon för SMS-påminnelser ligger i employee_contacts (syns inte för beställningssidan)
-      if (empForm.phone.trim() !== (phones?.get(id) ?? '')) {
-        await savePhone.mutateAsync({ employeeId: id, phone: empForm.phone }).catch(() => toast.error('Telefonnumret kunde inte sparas'))
+      // Telefon och språk för påminnelserna ligger i employee_contacts (syns inte för beställningssidan)
+      if (empForm.phone.trim() !== (phones?.get(id) ?? '') || empForm.language !== (languages?.get(id) ?? 'sv')) {
+        await saveContact.mutateAsync({ employeeId: id, phone: empForm.phone, language: empForm.language })
+          .catch(() => toast.error('Telefon och språk kunde inte sparas'))
       }
       setModalOpen(false)
     } catch { toast.error('Kunde inte spara') }
@@ -814,6 +822,17 @@ function EmployeesTab() {
             <input id="emp-phone" type="tel" inputMode="tel" autoComplete="off" value={empForm.phone}
               onChange={e => setEmpForm(f => ({ ...f, phone: e.target.value }))}
               className={`${inputCls} h-11`} placeholder="070-123 45 67" />
+          </div>
+          <div>
+            <p className={fieldLabelCls}>Språk i påminnelser</p>
+            <div role="radiogroup" aria-label="Språk i påminnelser" className={segWrapCls}>
+              {REMINDER_LANGUAGES.map(l => (
+                <button key={l.value} type="button" role="radio" aria-checked={empForm.language === l.value}
+                  onClick={() => setEmpForm(f => ({ ...f, language: l.value }))} className={segBtnCls(empForm.language === l.value)}>
+                  {l.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div>
             <p className={fieldLabelCls}>Butiker</p>

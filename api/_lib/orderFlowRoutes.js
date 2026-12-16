@@ -26,19 +26,18 @@
 //   Varje steg körs högst en gång per dag (order_flow_runs). ?dry=1 räknar ut allt men skickar
 //   och skriver inget; ?now=<ISO-tid> (bara med dry) låtsas att klockan är en annan.
 //
-// sendReminder — POST { locationId, vendor, recipient? } → { recipient, channel, status, smsStatus, error }
-//   Skickar en påminnelse direkt (SMS från Macen, annars push) till den som beställer i dag, och
-//   väntar en stund på Macens svar. status "queued" = Macen har inte svarat än. Kräver inloggad admin.
+// sendReminder — POST { locationId, vendor, recipient?, text? } → { recipient, channel, status, smsStatus, error }
+//   Skickar en påminnelse direkt (SMS från Macen, annars push) till den som beställer i dag.
+//   `text` = texten från rutan, skickas som den är med länken efter. Utan den: den vanliga texten.
+//   status "queued" = SMS:et ligger i kön till Macen, och appen följer raden i order_reminders via
+//   token (useSendReminder). Kräver inloggad admin.
 
 import { requireAuth } from "./apiAuth.js";
 import {
   loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
 import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, macSmsFollowUp } from "./orderAutoSend.js";
-import { inSendRun, planReminderNotices, reminderRecipients } from "./orderFlow.gen.js";
-
-/** Så länge "Påminn nu" väntar på att Macen ska skicka (den hämtar från kön var tionde sekund) */
-const REMIND_WAIT_MS = 25_000;
+import { inSendRun, planReminderNotices, reminderRecipients, REMINDER_TEXT_MAX } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -146,9 +145,12 @@ export async function sendReminder(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   if (!(await requireAuth(req, res))) return;
 
-  const { locationId, vendor, recipient } = req.body ?? {};
+  const { locationId, vendor, recipient, text } = req.body ?? {};
   if (typeof locationId !== "string" || typeof vendor !== "string" || !vendor.trim()) {
     return res.status(400).json({ error: "locationId och vendor krävs" });
+  }
+  if (text != null && (typeof text !== "string" || text.length > REMINDER_TEXT_MAX)) {
+    return res.status(400).json({ error: `Texten får vara högst ${REMINDER_TEXT_MAX} tecken` });
   }
 
   try {
@@ -164,7 +166,8 @@ export async function sendReminder(req, res) {
       locationId,
       recipient: name,
       items: [{ vendor, role: "orderer" }],
-    }, { waitMs: REMIND_WAIT_MS });
+      text: text?.trim(),
+    });
     return res.status(200).json(result);
   } catch (err) {
     console.error("[order-remind]", err);

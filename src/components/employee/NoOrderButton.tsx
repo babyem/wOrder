@@ -4,10 +4,11 @@ import toast from 'react-hot-toast'
 import Modal from '../ui/Modal'
 import { useProducts } from '../../hooks/useProducts'
 import { useSubmitNoOrder } from '../../hooks/useOrders'
+import { NO_ORDER_BUTTON_VENDOR } from '../../lib/orderFlow'
 
 // Bara Kho har den här knappen — de får en samlad order per dag och vill veta
 // när en butik inte beställer alls.
-const VENDOR = 'Kho'
+const VENDOR = NO_ORDER_BUTTON_VENDOR
 
 const todayKey = () => new Date().toLocaleDateString('sv-SE')
 const storageKey = (locationId: string) => `no_order_${VENDOR}_${locationId}`

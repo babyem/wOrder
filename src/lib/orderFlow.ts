@@ -963,29 +963,60 @@ export function joinSwedish(list: string[]): string {
 
 const firstNameOf = (name: string) => name.trim().split(/\s+/)[0]
 
-/** Rubrik och text i pushen. SMS:et får samma text med hälsning och länk. */
-export function reminderMessage(kind: ReminderKind, locationName: string, vendors: string[]): { title: string; body: string } {
-  const list = joinSwedish(vendors)
-  if (kind === 'check') {
-    return {
-      title: `Saknas fortfarande · ${locationName}`,
-      body: `Beställningen till ${list} saknas fortfarande i dag. Beställ, eller tryck "Ingen beställning" om ni inte behöver något.`,
-    }
-  }
-  return {
-    title: `Dags att beställa · ${locationName}`,
-    body: `Beställningen till ${list} saknas i dag. Tryck för att öppna förslaget.`,
-  }
+/** Språket i personens påminnelser (employee_contacts.language, migration 051) */
+export type ReminderLanguage = 'sv' | 'vi'
+
+/** Knappen "Ingen beställning" på beställningssidan finns bara för den här leverantören (NoOrderButton) */
+export const NO_ORDER_BUTTON_VENDOR = 'Kho'
+
+/** Längsta texten "Påminn nu" tar emot (länken kommer till) */
+export const REMINDER_TEXT_MAX = 500
+
+/**
+ * Klockslaget att beställa före: den tidigaste utskickstiden av leverantörernas. null när det
+ * automatiska utskicket är av eller tiden redan har gått, då nämner påminnelsen ingen tid.
+ */
+export function reminderDeadline(settings: FlowSettings, vendors: VendorSendTimes[], now: Date): string | null {
+  if (!settings.autoSend || settings.dryRun || !vendors.length) return null
+  const day = stockholmDay(now)
+  const first = vendors.map(v => sendTimeFor(settings, v, day)).sort()[0]
+  return first > stockholmClock(now) ? first : null
 }
 
-export function reminderSms(kind: ReminderKind, locationName: string, vendors: string[], recipient: string | null, url: string): string {
-  const hello = recipient ? `Hej ${firstNameOf(recipient)}! ` : 'Hej! '
-  const list = joinSwedish(vendors)
-  const what = kind === 'check'
-    ? `Beställningen till ${list} för ${locationName} saknas fortfarande i dag.`
-    : `Beställningen till ${list} för ${locationName} saknas i dag.`
-  return `${hello}${what} Beställ här: ${url}`
+export interface ReminderTextParams {
+  kind: ReminderKind
+  vendors: string[]
+  recipient: string | null
+  language: ReminderLanguage
+  /** Se reminderDeadline */
+  deadline: string | null
 }
+
+/**
+ * Påminnelsens text, kort och utan länk: samma i "Påminn nu", i SMS:et och i notisen.
+ * Knappnamnet står på svenska i båda språken, för det är så det står på beställningssidan.
+ */
+export function reminderText({ kind, vendors, recipient, language, deadline }: ReminderTextParams): string {
+  const hello = recipient ? `Hej ${firstNameOf(recipient)}!` : 'Hej!'
+  const canSkip = vendors.length === 1 && vendors[0] === NO_ORDER_BUTTON_VENDOR
+  if (language === 'vi') {
+    const list = vendors.length > 1 ? `${vendors.slice(0, -1).join(', ')} và ${vendors[vendors.length - 1]}` : vendors[0] ?? ''
+    return `${hello} Hôm nay ${kind === 'check' ? 'vẫn chưa' : 'chưa'} có đơn cho ${list}. `
+      + `${deadline ? `Đặt trước ${deadline}` : 'Đặt ngay'}${canSkip ? ' hoặc bấm "Ingen beställning"' : ''}.`
+  }
+  return `${hello} ${joinSwedish(vendors)} saknas ${kind === 'check' ? 'fortfarande ' : ''}i dag. `
+    + `Beställ ${deadline ? `före ${deadline}` : 'nu'}${canSkip ? ' eller tryck "Ingen beställning"' : ''}.`
+}
+
+/** Rubriken i notisen. Texten under är reminderText. */
+export const reminderTitle = (kind: ReminderKind, locationName: string): string =>
+  kind === 'check' ? `Saknas fortfarande · ${locationName}` : `Dags att beställa · ${locationName}`
+
+/** SMS:et: texten och länken på egen rad. */
+export const reminderSms = (text: string, url: string): string => `${text.trim()}\n${url}`
+
+/** Texten ur ett SMS från reminderSms, utan länken (när SMS:et inte gick och blir en notis). */
+export const reminderTextFromSms = (body: string): string => body.replace(/\s*https?:\/\/\S+\s*$/, '').trim()
 
 /** Det som behövs av en påminnelse (deliverNotice på servern) för att säga varför den inte gick fram */
 export interface DeliveredNotice {

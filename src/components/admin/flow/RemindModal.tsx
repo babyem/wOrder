@@ -6,7 +6,7 @@ import toast from 'react-hot-toast'
 import Modal from '../../ui/Modal'
 import Spinner from '../../ui/Spinner'
 import { toSlug } from '../../../lib/slug'
-import { findByName, reminderDeadline, reminderText, REMINDER_TEXT_MAX, type ReminderLanguage } from '../../../lib/orderFlow'
+import { DEFAULT_FLOW_SETTINGS, findByName, reminderDeadline, reminderText, REMINDER_TEXT_MAX, type ReminderLanguage } from '../../../lib/orderFlow'
 import { useAdminEmployees } from '../../../hooks/useAdminData'
 import { useVendors } from '../../../hooks/useMetadata'
 import {
@@ -83,7 +83,10 @@ export default function RemindModal({ open, onClose, locationId, locationName, v
   const deadline = settings && vendors
     ? reminderDeadline(settings, [vendors.find(v => v.name === vendor) ?? { name: vendor }], new Date())
     : null
-  const text = draft ?? reminderText({ kind: 'manual', vendors: [vendor], recipient, language, deadline })
+  const text = draft ?? reminderText({
+    kind: 'manual', vendors: [vendor], recipient, locationName, language, deadline,
+    texts: (settings ?? DEFAULT_FLOW_SETTINGS).reminderTexts,
+  })
   const textWithLink = `${text.trim()}\n${orderPageUrl(locationName)}`
 
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'

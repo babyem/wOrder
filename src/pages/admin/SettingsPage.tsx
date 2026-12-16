@@ -22,7 +22,11 @@ import {
   useVendorLastSends, useMacHelperStatus, usePairMacHelper, useUnpairMacHelper, macIsOnline, type MacHelperStatus,
 } from '../../hooks/useOrderFlow'
 import { isChefsVendor } from '../../lib/chefsOrder'
-import { toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT, type AutoRoute, type FlowSettings, type ReminderLanguage } from '../../lib/orderFlow'
+import {
+  toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT,
+  DEFAULT_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
+  sendTimeFor, stockholmDay, type AutoRoute, type FlowSettings, type ReminderLanguage,
+} from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
 import VendorTimeModal from '../../components/admin/flow/VendorTimeModal'
@@ -943,6 +947,127 @@ function SwitchRow({ title, on, disabled, onToggle, children }: {
   )
 }
 
+// Texten i påminnelserna till personalen, en per språk. Fälten ({namn} …) fylls i när den skickas.
+function ReminderTextEditor({ settings }: { settings: FlowSettings }) {
+  const update = useUpdateFlowSettings()
+  const { data: vendors } = useVendors()
+  const { data: locations } = useAdminLocations()
+  const { data: employees } = useAdminEmployees()
+  const { data: languages } = useEmployeeLanguages()
+  const [language, setLanguage] = useState<ReminderLanguage>('sv')
+  // Det som är skrivet men inte sparat, per språk
+  const [drafts, setDrafts] = useState<Partial<Record<ReminderLanguage, string>>>({})
+  const field = useRef<HTMLTextAreaElement>(null)
+
+  const savedText = (l: ReminderLanguage) => settings.reminderTexts[l] ?? DEFAULT_REMINDER_TEXTS[l]
+  const unsaved = (l: ReminderLanguage) => drafts[l] !== undefined && drafts[l].trim() !== savedText(l)
+  const text = drafts[language] ?? savedText(language)
+  const problem = reminderTemplateProblem(text)
+  const setText = (value: string) => setDrafts(d => ({ ...d, [language]: value }))
+
+  // Fältet hamnar där markören står, med mellanslag mot ordet före
+  const insert = (token: string) => {
+    const el = field.current
+    const start = el?.selectionStart ?? text.length
+    const end = el?.selectionEnd ?? text.length
+    const before = text.slice(0, start)
+    const added = /[^\s("]$/.test(before) ? ` ${token}` : token
+    setText(before + added + text.slice(end))
+    requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(start + added.length, start + added.length)
+    })
+  }
+
+  const save = () => {
+    const value = text.trim()
+    update.mutate({ reminderTexts: { ...settings.reminderTexts, [language]: value === DEFAULT_REMINDER_TEXTS[language] ? null : value } }, {
+      onSuccess: () => {
+        setDrafts(d => ({ ...d, [language]: undefined }))
+        toast.success('Texten är sparad')
+      },
+      onError: err => toast.error(err instanceof Error ? err.message : 'Kunde inte spara'),
+    })
+  }
+
+  // Två exempel: ett med tid och "Ingen beställning", ett utan (tiden har gått, flera leverantörer)
+  const noOrderVendor = vendors?.find(v => v.name === NO_ORDER_BUTTON_VENDOR) ?? { name: NO_ORDER_BUTTON_VENDOR }
+  const others = (vendors ?? []).filter(v => v.name !== NO_ORDER_BUTTON_VENDOR).slice(0, 2).map(v => v.name)
+  const example = {
+    kind: 'remind' as const, recipient: 'Anna', locationName: locations?.[0]?.name ?? 'Butiken', language,
+    texts: { ...settings.reminderTexts, [language]: text },
+  }
+  const examples = [
+    { title: `${NO_ORDER_BUTTON_VENDOR}, före utskickstiden`, body: reminderText({ ...example, vendors: [noOrderVendor.name], deadline: sendTimeFor(settings, noOrderVendor, stockholmDay(new Date())) }) },
+    { title: 'Andra leverantörer, när tiden har gått', body: reminderText({ ...example, vendors: others.length ? others : ['Tingstad'], deadline: null }) },
+  ]
+  const active = (employees ?? []).filter(e => e.active)
+  const readers = active.filter(e => (languages?.get(e.id) ?? 'sv') === language)
+
+  return (
+    <div className={`${cardCls} px-4 sm:px-5 py-4 space-y-4`}>
+      <div className="space-y-2">
+        <div role="radiogroup" aria-label="Språk" className={segWrapCls}>
+          {REMINDER_LANGUAGES.map(l => (
+            <button key={l.value} role="radio" aria-checked={language === l.value} onClick={() => setLanguage(l.value)} className={segBtnCls(language === l.value)}>
+              {l.label}{unsaved(l.value) && ' (ej sparad)'}
+            </button>
+          ))}
+        </div>
+        {employees && languages && (
+          <p className={hintCls}>
+            {readers.length
+              ? `${readers.length} av ${active.length} får den här texten.`
+              : 'Ingen får den här texten än.'} Språket väljs per person under Personal.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <p className={fieldLabelCls}>Tryck för att lägga in ett fält</p>
+        <div className="flex flex-wrap gap-1.5">
+          {REMINDER_FIELDS.map(f => (
+            <button key={f.field} onClick={() => insert(f.field)} className={`${pillAddCls} [@media(hover:none)]:min-h-[44px]`}>
+              <Plus size={13} /> {f.label}
+            </button>
+          ))}
+        </div>
+        <textarea ref={field} value={text} onChange={e => setText(e.target.value)} rows={4} aria-label="Påminnelsens text"
+          aria-invalid={!!problem} aria-describedby="reminder-text-status"
+          className={`${inputCls} h-auto py-2 resize-none`} />
+        <p id="reminder-text-status" className={problem ? 'text-xs font-semibold text-red-700 dark:text-red-400' : hintCls}>
+          {problem ?? `${text.trim().length} av ${REMINDER_TEMPLATE_MAX} tecken. Länken till beställningen läggs till sist.`}
+        </p>
+        <MoreText summary="Fälten fylls i när påminnelsen skickas.">
+          <p><b>{'{när}'}</b> blir {language === 'vi' ? '"trước 13:30"' : '"före 13:30"'}, leverantörens utskickstid. Har den gått blir det {language === 'vi' ? '"ngay"' : '"nu"'}.</p>
+          <p><b>{'{ingen}'}</b> blir {language === 'vi' ? 'hoặc bấm' : 'eller tryck'} &quot;Ingen beställning&quot;, men bara för {NO_ORDER_BUTTON_VENDOR}, som är ensam om den knappen på beställningssidan.</p>
+          <p>Texten används i SMS:et, i notisen och i Påminn på tavlan, både vid påminnelsen och vid kontrollen.</p>
+        </MoreText>
+      </div>
+
+      <div className="space-y-2">
+        <p className={fieldLabelCls}>Så här blir den</p>
+        {examples.map(x => (
+          <div key={x.title} className="space-y-1">
+            <p className={hintCls}>{x.title}</p>
+            <p className="w-fit max-w-full rounded-2xl rounded-bl-md bg-slate-100 dark:bg-zinc-800 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100 whitespace-pre-wrap break-words">{x.body}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button onClick={save} disabled={!unsaved(language) || !!problem || update.isPending} className={`${primaryBtnCls} h-11`}>
+          {update.isPending && <Spinner size={16} className="border-white border-t-white/30" />}
+          Spara texten
+        </button>
+        {text.trim() !== DEFAULT_REMINDER_TEXTS[language] && (
+          <button onClick={() => setText(DEFAULT_REMINDER_TEXTS[language])} className={`${secondaryBtnCls} h-11`}>Standardtext</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function OrderFlowTab() {
   const { data, isLoading } = useFlowSettings()
   const update = useUpdateFlowSettings()
@@ -1234,6 +1359,10 @@ function OrderFlowTab() {
           </div>
         </Section>
       )}
+
+      <Section title="Påminnelsens text">
+        <ReminderTextEditor settings={data.settings} />
+      </Section>
 
       <Section title="Butiker · vem beställer och när leverantörer väntas">
         <p className={`${hintCls} px-1 -mt-1 mb-2`}>Utan inställning räknas det ur historiken.</p>

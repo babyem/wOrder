@@ -94,6 +94,10 @@ butik/leverantör/dag (migration 030).
   `order_reminders`. Läget `queued` = väntar på Macen. Annars push. Misslyckas SMS:et, eller hämtas det
   inte inom en kvart, går det som push (`reminderFallback`). "Påminn nu" svarar så fort SMS:et ligger i kön;
   appen följer raden i `order_reminders` och säger till när Macen har skickat (den hämtar var 10:e s).
+- **Egen text** (2026-12-16, migration 052): Settings → Beställningsflöde → Påminnelsens text, en per
+  språk (`reminder_text_sv`/`reminder_text_vi`, null = `DEFAULT_REMINDER_TEXTS`). Fälten `{namn}`,
+  `{leverantör}`, `{butik}`, `{när}` och `{ingen}` fylls i av `reminderText`; ett fält som inte gäller
+  försvinner med mellanslaget framför. En egen text gäller både påminnelsen och kontrollen.
 - **Texten** (2026-12-16, migration 051): `reminderText` ger samma korta text i "Påminn nu", SMS:et och
   notisen, på svenska eller vietnamesiska (`employee_contacts.language`, Settings → Personal). Tiden är
   leverantörens utskickstid i dag och utelämnas när den har gått eller utskicket är av

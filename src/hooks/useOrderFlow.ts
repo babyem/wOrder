@@ -31,6 +31,8 @@ interface SettingsRow {
   sms_fallback?: boolean
   mac_sms?: boolean
   chefs_auto?: boolean
+  reminder_text_sv?: string | null
+  reminder_text_vi?: string | null
   times_changed_at?: string | null
 }
 
@@ -44,6 +46,7 @@ const fromRow = (r: SettingsRow): FlowSettings => ({
   smsFallback: r.sms_fallback ?? false,
   macSms: r.mac_sms ?? false,
   chefsAuto: r.chefs_auto ?? false,
+  reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
 })
 
 const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
@@ -56,6 +59,7 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
   ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
   ...(s.macSms !== undefined && { mac_sms: s.macSms }),
   ...(s.chefsAuto !== undefined && { chefs_auto: s.chefsAuto }),
+  ...(s.reminderTexts && { reminder_text_sv: s.reminderTexts.sv, reminder_text_vi: s.reminderTexts.vi }),
   // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
   ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
 })
@@ -91,7 +95,7 @@ export function useUpdateFlowSettings() {
         .eq('id', 1)
         .select('id')
       if (error) {
-        if (error.code === '23514') throw new Error('Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.')
+        if (error.code === '23514' && (patch.weekday || patch.weekend)) throw new Error('Tiderna måste ligga i ordning: påminnelse, sedan kontroll, sedan utskick.')
         throw error
       }
       if (!data?.length) throw new Error('Inställningarna kunde inte sparas — kör migration 042')

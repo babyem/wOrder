@@ -760,6 +760,8 @@ export interface FlowSettings {
   macSms: boolean
   /** Automatiskt utskick: ordern läggs direkt hos Chefs Culinar (n8n-webhooken) */
   chefsAuto: boolean
+  /** Egen text i påminnelserna per språk, null = standardtexten (DEFAULT_REMINDER_TEXTS) */
+  reminderTexts: Record<ReminderLanguage, string | null>
 }
 
 export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
@@ -772,6 +774,7 @@ export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
   smsFallback: false,
   macSms: false,
   chefsAuto: false,
+  reminderTexts: { sv: null, vi: null },
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -955,11 +958,13 @@ export function planReminderNotices(
   return notices
 }
 
-/** "Kho", "Kho och Tingstad", "Kho, Tingstad och FDC" */
-export function joinSwedish(list: string[]): string {
+function joinNames(list: string[], and: string): string {
   if (list.length <= 1) return list[0] ?? ''
-  return `${list.slice(0, -1).join(', ')} och ${list[list.length - 1]}`
+  return `${list.slice(0, -1).join(', ')} ${and} ${list[list.length - 1]}`
 }
+
+/** "Kho", "Kho och Tingstad", "Kho, Tingstad och FDC" */
+export const joinSwedish = (list: string[]): string => joinNames(list, 'och')
 
 const firstNameOf = (name: string) => name.trim().split(/\s+/)[0]
 
@@ -983,29 +988,75 @@ export function reminderDeadline(settings: FlowSettings, vendors: VendorSendTime
   return first > stockholmClock(now) ? first : null
 }
 
+/** Fälten som fylls i när påminnelsen skickas. Samma namn i alla språk. */
+export const REMINDER_FIELDS = [
+  { field: '{namn}', label: 'Namn' },
+  { field: '{leverantör}', label: 'Leverantör' },
+  { field: '{butik}', label: 'Butik' },
+  { field: '{när}', label: 'Senaste tid' },
+  { field: '{ingen}', label: 'Ingen beställning' },
+] as const
+
+/** Längsta texten som går att spara i Settings (samma gräns i databasen, migration 052) */
+export const REMINDER_TEMPLATE_MAX = 300
+
+/** Standardtexterna, som går att ändra i Settings → Beställningsflöde */
+export const DEFAULT_REMINDER_TEXTS: Record<ReminderLanguage, string> = {
+  sv: 'Hej {namn}! {leverantör} saknas i dag. Beställ {när} {ingen}.',
+  vi: 'Hej {namn}! Hôm nay chưa có đơn cho {leverantör}. Đặt {när} {ingen}.',
+}
+
+/** Standardtexten vid kontrollen. En egen text gäller både påminnelsen och kontrollen. */
+const DEFAULT_CHECK_TEXTS: Record<ReminderLanguage, string> = {
+  sv: 'Hej {namn}! {leverantör} saknas fortfarande i dag. Beställ {när} {ingen}.',
+  vi: 'Hej {namn}! Hôm nay vẫn chưa có đơn cho {leverantör}. Đặt {när} {ingen}.',
+}
+
+const normalizeField = (field: string) => field.normalize('NFC').toLowerCase()
+
+/** Varför en text inte går att spara, på svenska, eller null om den är bra. */
+export function reminderTemplateProblem(template: string): string | null {
+  const text = template.trim()
+  if (!text) return 'Skriv en text.'
+  if (text.length > REMINDER_TEMPLATE_MAX) return `Texten får vara högst ${REMINDER_TEMPLATE_MAX} tecken.`
+  const known = new Set<string>(REMINDER_FIELDS.map(f => f.field))
+  const unknown = (text.match(/\{[^{}]*\}/g) ?? []).find(f => !known.has(normalizeField(f)))
+  return unknown ? `${unknown} finns inte. Använd knapparna ovanför texten.` : null
+}
+
 export interface ReminderTextParams {
   kind: ReminderKind
   vendors: string[]
   recipient: string | null
+  locationName: string
   language: ReminderLanguage
   /** Se reminderDeadline */
   deadline: string | null
+  /** FlowSettings.reminderTexts */
+  texts: Record<ReminderLanguage, string | null>
 }
 
 /**
- * Påminnelsens text, kort och utan länk: samma i "Påminn nu", i SMS:et och i notisen.
- * Knappnamnet står på svenska i båda språken, för det är så det står på beställningssidan.
+ * Påminnelsens text, utan länk: samma i "Påminn nu", i SMS:et och i notisen. Fälten i texten fylls
+ * i, och ett fält som inte gäller (inget namn, ingen "Ingen beställning"-knapp) försvinner tillsammans
+ * med mellanslaget framför. Knappnamnet står på svenska i båda språken, som på beställningssidan.
  */
-export function reminderText({ kind, vendors, recipient, language, deadline }: ReminderTextParams): string {
-  const hello = recipient ? `Hej ${firstNameOf(recipient)}!` : 'Hej!'
+export function reminderText({ kind, vendors, recipient, locationName, language, deadline, texts }: ReminderTextParams): string {
+  const vi = language === 'vi'
   const canSkip = vendors.length === 1 && vendors[0] === NO_ORDER_BUTTON_VENDOR
-  if (language === 'vi') {
-    const list = vendors.length > 1 ? `${vendors.slice(0, -1).join(', ')} và ${vendors[vendors.length - 1]}` : vendors[0] ?? ''
-    return `${hello} Hôm nay ${kind === 'check' ? 'vẫn chưa' : 'chưa'} có đơn cho ${list}. `
-      + `${deadline ? `Đặt trước ${deadline}` : 'Đặt ngay'}${canSkip ? ' hoặc bấm "Ingen beställning"' : ''}.`
+  const values: Record<string, string> = {
+    '{namn}': recipient ? firstNameOf(recipient) : '',
+    '{leverantör}': vi ? joinNames(vendors, 'và') : joinSwedish(vendors),
+    '{butik}': locationName,
+    '{när}': deadline ? `${vi ? 'trước' : 'före'} ${deadline}` : vi ? 'ngay' : 'nu',
+    '{ingen}': canSkip ? `${vi ? 'hoặc bấm' : 'eller tryck'} "Ingen beställning"` : '',
   }
-  return `${hello} ${joinSwedish(vendors)} saknas ${kind === 'check' ? 'fortfarande ' : ''}i dag. `
-    + `Beställ ${deadline ? `före ${deadline}` : 'nu'}${canSkip ? ' eller tryck "Ingen beställning"' : ''}.`
+  const template = texts[language] ?? (kind === 'check' ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language]
+  return template.replace(/([ \t]*)(\{[^{}]*\})/g, (all, space: string, field: string) => {
+    const value = values[normalizeField(field)]
+    if (value === undefined) return all
+    return value && space + value
+  }).trim()
 }
 
 /** Rubriken i notisen. Texten under är reminderText. */

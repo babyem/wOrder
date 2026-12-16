@@ -107,7 +107,7 @@ function fakeDb({ mac = "sent", online = true, phone = "070-123 45 67", staffPus
 }
 
 const ctx = (over = {}) => ({
-  day: "2026-12-16", smsEnabled: false, macSms: true, macOnline: true,
+  day: "2026-12-16", settings: { reminderTexts: { sv: null, vi: null } }, smsEnabled: false, macSms: true, macOnline: true,
   locationById: new Map([["L1", L1]]),
   employees: [{ id: "e1", name: "Bao Nguyen", active: true, location_id: "L1", employee_locations: [] }],
   phoneByEmployee: new Map([["e1", "070-123 45 67"]]),
@@ -192,6 +192,12 @@ describe('"Påminn nu"', () => {
     const db = fakeDb({ mac: null, language: "vi", settings: { ...SETTINGS, auto_send: true } });
     await remind({});
     expect(db.jobs[0].body).toMatch(/^Hej Bao! Hôm nay chưa có đơn cho Kho\. Đặt trước 13:30 hoặc bấm "Ingen beställning"\.\nhttps/);
+  });
+
+  it("texten från Settings används när inget annat är skrivet", async () => {
+    const db = fakeDb({ mac: null, settings: { ...SETTINGS, reminder_text_sv: "{namn}: {leverantör} till {butik} {när}!" } });
+    await remind({});
+    expect(db.jobs[0].body.split("\n")[0]).toBe("Bao: Kho till Woso Triangeln nu!");
   });
 
   it("för lång text nekas innan något skickas", async () => {

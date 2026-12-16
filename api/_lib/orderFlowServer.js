@@ -30,6 +30,7 @@ export function settingsFromRow(r) {
     smsFallback: r.sms_fallback ?? false,
     macSms: r.mac_sms ?? false,
     chefsAuto: r.chefs_auto ?? false,
+    reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
     timesChangedAt: r.times_changed_at ?? null,
   };
 }
@@ -223,11 +224,13 @@ export function contactFor(ctx, name, locationId) {
   return { employeeId: emp?.id ?? null, subs, phone, language };
 }
 
-/** Den vanliga texten till en person, på personens språk och med tiden ordern ska vara inne. */
-function textFor(ctx, kind, vendors, recipient, contact) {
+/** Texten från Settings (eller standardtexten) ifylld för en person, på personens språk. */
+function textFor(ctx, kind, loc, vendors, recipient, contact) {
   const times = ctx.sendTimes && vendors.map(v => ctx.sendTimes.find(t => t.name === v) ?? { name: v });
   const deadline = times ? reminderDeadline(ctx.settings, times, ctx.now) : null;
-  return reminderText({ kind, vendors, recipient, language: contact.language, deadline });
+  return reminderText({
+    kind, vendors, recipient, locationName: loc.name, language: contact.language, deadline, texts: ctx.settings.reminderTexts,
+  });
 }
 
 // ── Skicka ─────────────────────────────────────────────────────────────────────
@@ -328,7 +331,7 @@ export async function deliverNotice(ctx, kind, notice, { dry = false } = {}) {
   }
 
   const url = APP_URL + reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
-  const text = notice.text || textFor(ctx, kind, vendors, notice.recipient, contact);
+  const text = notice.text || textFor(ctx, kind, loc, vendors, notice.recipient, contact);
   const patch = { channel: "none", status: "no_contact", error: null };
 
   if (viaMac) {
@@ -435,7 +438,7 @@ export async function smsSweep(ctx, { dry = false } = {}) {
     }
     const kind = first.step === "check" ? "check" : "remind";
     const url = APP_URL + reminderPath(loc.name, { vendors, employeeId: contact.employeeId, token });
-    const s = await sendSms(contact.phone, reminderSms(textFor(ctx, kind, vendors, first.recipient_name, contact), url));
+    const s = await sendSms(contact.phone, reminderSms(textFor(ctx, kind, loc, vendors, first.recipient_name, contact), url));
     await sbUpdate("order_reminders", `token=eq.${token}`, { sms_status: s.ok ? "sent" : "failed", sms_error: s.ok ? null : s.error });
     out.push({ ...summary, smsStatus: s.ok ? "sent" : "failed", error: s.ok ? null : s.error });
   }

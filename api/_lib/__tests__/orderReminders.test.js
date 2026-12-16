@@ -45,7 +45,7 @@ function mockFetch({ insertConflict = false, claimed = true } = {}) {
 
 const ctx = () => ({
   day: "2026-12-14",
-  settings: { smsFallback: true, autoSend: false },
+  settings: { smsFallback: true, autoSend: false, reminderTexts: { sv: null, vi: null } },
   now: new Date("2026-12-14T10:00:00Z"),
   smsEnabled: true,
   locationById: new Map([["L1", { id: "L1", name: "Woso Triangeln" }]]),

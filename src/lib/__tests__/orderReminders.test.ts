@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
   dueReminderStep, reminderRecipients, planReminderNotices, type ReminderPeople,
-  joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTitle, reminderPath, parseReminderParams,
+  joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTemplateProblem, reminderTitle, DEFAULT_REMINDER_TEXTS, reminderPath, parseReminderParams,
   toE164, findByName, smsFallbackDue, type SentReminderRow,
 } from '../orderFlow'
 import { groupReminders, reminderStatusText } from '../reminderLog'
@@ -132,7 +132,7 @@ describe('texter och länkar', () => {
   })
 
   it('skriver push och SMS', () => {
-    const base = { kind: 'remind' as const, vendors: ['Kho'], recipient: 'Bao Nguyen', language: 'sv' as const, deadline: '13:30' }
+    const base = { kind: 'remind' as const, vendors: ['Kho'], recipient: 'Bao Nguyen', locationName: 'Chao', language: 'sv' as const, deadline: '13:30', texts: { sv: null, vi: null } }
     expect(reminderTitle('remind', 'Woso Triangeln')).toBe('Dags att beställa · Woso Triangeln')
     expect(reminderText(base)).toBe('Hej Bao! Kho saknas i dag. Beställ före 13:30 eller tryck "Ingen beställning".')
     expect(reminderText({ ...base, language: 'vi' }))
@@ -142,6 +142,27 @@ describe('texter och länkar', () => {
       .toBe('Hej! FDC och Kho saknas fortfarande i dag. Beställ nu.')
     expect(reminderText({ ...base, kind: 'check', vendors: ['FDC', 'Kho'], language: 'vi', deadline: null }))
       .toBe('Hej Bao! Hôm nay vẫn chưa có đơn cho FDC và Kho. Đặt ngay.')
+  })
+
+  it('egen text från Settings: fälten fylls i, och det som inte gäller försvinner', () => {
+    const own = (sv: string, over = {}) => reminderText({
+      kind: 'remind', vendors: ['Kho'], recipient: 'Bao Nguyen', locationName: 'Chao', language: 'sv', deadline: '13:30', texts: { sv, vi: null }, ...over,
+    })
+    expect(own('{Namn}, lägg {leverantör} för {butik} {när} :)')).toBe('Bao, lägg Kho för Chao före 13:30 :)')
+    expect(own('Hej {namn}!\nBeställ {när} {ingen}', { recipient: null, vendors: ['FDC'], deadline: null })).toBe('Hej!\nBeställ nu')
+    // Gäller även kontrollen, men bara sitt eget språk
+    expect(own('Egen text', { kind: 'check' })).toBe('Egen text')
+    expect(own('Egen text', { language: 'vi' })).toContain('Hôm nay chưa có đơn cho Kho')
+    // Ett namn med $ i är bara text
+    expect(own('{leverantör}!', { vendors: ['A$&B'] })).toBe('A$&B!')
+  })
+
+  it('säger till om en text som inte går att spara', () => {
+    expect(reminderTemplateProblem(DEFAULT_REMINDER_TEXTS.sv)).toBeNull()
+    expect(reminderTemplateProblem(DEFAULT_REMINDER_TEXTS.vi)).toBeNull()
+    expect(reminderTemplateProblem('  ')).toBe('Skriv en text.')
+    expect(reminderTemplateProblem('x'.repeat(301))).toContain('högst 300')
+    expect(reminderTemplateProblem('Hej {nam}!')).toContain('{nam} finns inte')
   })
 
   it('SMS:et är texten och länken, och texten går att få tillbaka', () => {

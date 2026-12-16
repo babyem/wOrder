@@ -883,7 +883,8 @@ var DEFAULT_FLOW_SETTINGS = {
   dryRun: true,
   smsFallback: false,
   macSms: false,
-  chefsAuto: false
+  chefsAuto: false,
+  reminderTexts: { sv: null, vi: null }
 };
 var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validateTimes(t) {
@@ -972,10 +973,11 @@ function planReminderNotices(kind, waiting, peopleFor) {
   for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, "sv"));
   return notices;
 }
-function joinSwedish(list) {
+function joinNames(list, and) {
   if (list.length <= 1) return list[0] ?? "";
-  return `${list.slice(0, -1).join(", ")} och ${list[list.length - 1]}`;
+  return `${list.slice(0, -1).join(", ")} ${and} ${list[list.length - 1]}`;
 }
+var joinSwedish = (list) => joinNames(list, "och");
 var firstNameOf = (name) => name.trim().split(/\s+/)[0];
 var NO_ORDER_BUTTON_VENDOR = "Kho";
 var REMINDER_TEXT_MAX = 500;
@@ -985,14 +987,47 @@ function reminderDeadline(settings, vendors, now) {
   const first = vendors.map((v) => sendTimeFor(settings, v, day)).sort()[0];
   return first > stockholmClock(now) ? first : null;
 }
-function reminderText({ kind, vendors, recipient, language, deadline }) {
-  const hello = recipient ? `Hej ${firstNameOf(recipient)}!` : "Hej!";
+var REMINDER_FIELDS = [
+  { field: "{namn}", label: "Namn" },
+  { field: "{leverantör}", label: "Leverantör" },
+  { field: "{butik}", label: "Butik" },
+  { field: "{när}", label: "Senaste tid" },
+  { field: "{ingen}", label: "Ingen beställning" }
+];
+var REMINDER_TEMPLATE_MAX = 300;
+var DEFAULT_REMINDER_TEXTS = {
+  sv: "Hej {namn}! {leverantör} saknas i dag. Beställ {när} {ingen}.",
+  vi: "Hej {namn}! Hôm nay chưa có đơn cho {leverantör}. Đặt {när} {ingen}."
+};
+var DEFAULT_CHECK_TEXTS = {
+  sv: "Hej {namn}! {leverantör} saknas fortfarande i dag. Beställ {när} {ingen}.",
+  vi: "Hej {namn}! Hôm nay vẫn chưa có đơn cho {leverantör}. Đặt {när} {ingen}."
+};
+var normalizeField = (field) => field.normalize("NFC").toLowerCase();
+function reminderTemplateProblem(template) {
+  const text = template.trim();
+  if (!text) return "Skriv en text.";
+  if (text.length > REMINDER_TEMPLATE_MAX) return `Texten får vara högst ${REMINDER_TEMPLATE_MAX} tecken.`;
+  const known = new Set(REMINDER_FIELDS.map((f) => f.field));
+  const unknown = (text.match(/\{[^{}]*\}/g) ?? []).find((f) => !known.has(normalizeField(f)));
+  return unknown ? `${unknown} finns inte. Använd knapparna ovanför texten.` : null;
+}
+function reminderText({ kind, vendors, recipient, locationName, language, deadline, texts }) {
+  const vi = language === "vi";
   const canSkip = vendors.length === 1 && vendors[0] === NO_ORDER_BUTTON_VENDOR;
-  if (language === "vi") {
-    const list = vendors.length > 1 ? `${vendors.slice(0, -1).join(", ")} và ${vendors[vendors.length - 1]}` : vendors[0] ?? "";
-    return `${hello} Hôm nay ${kind === "check" ? "vẫn chưa" : "chưa"} có đơn cho ${list}. ${deadline ? `Đặt trước ${deadline}` : "Đặt ngay"}${canSkip ? ' hoặc bấm "Ingen beställning"' : ""}.`;
-  }
-  return `${hello} ${joinSwedish(vendors)} saknas ${kind === "check" ? "fortfarande " : ""}i dag. Beställ ${deadline ? `före ${deadline}` : "nu"}${canSkip ? ' eller tryck "Ingen beställning"' : ""}.`;
+  const values = {
+    "{namn}": recipient ? firstNameOf(recipient) : "",
+    "{leverantör}": vi ? joinNames(vendors, "và") : joinSwedish(vendors),
+    "{butik}": locationName,
+    "{när}": deadline ? `${vi ? "trước" : "före"} ${deadline}` : vi ? "ngay" : "nu",
+    "{ingen}": canSkip ? `${vi ? "hoặc bấm" : "eller tryck"} "Ingen beställning"` : ""
+  };
+  const template = texts[language] ?? (kind === "check" ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language];
+  return template.replace(/([ \t]*)(\{[^{}]*\})/g, (all, space, field) => {
+    const value = values[normalizeField(field)];
+    if (value === void 0) return all;
+    return value && space + value;
+  }).trim();
 }
 var reminderTitle = (kind, locationName) => kind === "check" ? `Saknas fortfarande · ${locationName}` : `Dags att beställa · ${locationName}`;
 var reminderSms = (text, url) => `${text.trim()}
@@ -1326,11 +1361,14 @@ function autoSendSummary(c, dryRun, vendors = []) {
 export {
   AUTO_HOLD_TEXT,
   DEFAULT_FLOW_SETTINGS,
+  DEFAULT_REMINDER_TEXTS,
   EXPECT_DEFAULTS,
   EXTRA_WAIT_MINUTES,
   HISTORY_SIZE,
   MONDAY_FIRST,
   NO_ORDER_BUTTON_VENDOR,
+  REMINDER_FIELDS,
+  REMINDER_TEMPLATE_MAX,
   REMINDER_TEXT_MAX,
   SMS_AFTER_MINUTES,
   SMS_FALLBACK_AVAILABLE,
@@ -1387,6 +1425,7 @@ export {
   reminderPath,
   reminderRecipients,
   reminderSms,
+  reminderTemplateProblem,
   reminderText,
   reminderTextFromSms,
   reminderTitle,

@@ -1,8 +1,19 @@
 import { create } from 'zustand'
 import type { CartItem, Product } from '../types'
 
+/** Varorna AI-förslaget har lagt i korgen. Gäller en butik och en dag. */
+export interface CartSuggestion {
+  locationId: string
+  /** 'YYYY-MM-DD' */
+  day: string
+  ids: string[]
+}
+
 interface CartStore {
   items: CartItem[]
+  /** null när förslaget inte har lagt något i korgen. Nollas när korgen töms. */
+  suggestion: CartSuggestion | null
+  setSuggestion: (suggestion: CartSuggestion | null) => void
   addItem: (product: Product) => void
   removeItem: (productId: string) => void
   updateQuantity: (productId: string, quantity: number) => void
@@ -14,6 +25,9 @@ interface CartStore {
 
 export const useCartStore = create<CartStore>((set, get) => ({
   items: [],
+  suggestion: null,
+
+  setSuggestion: suggestion => set({ suggestion: suggestion?.ids.length ? suggestion : null }),
 
   addItem: (product) => {
     const existing = get().items.find(i => i.product_id === product.id)
@@ -33,9 +47,10 @@ export const useCartStore = create<CartStore>((set, get) => ({
   },
 
   removeItem: (productId) => {
-    set(state => ({
-      items: state.items.filter(i => i.product_id !== productId),
-    }))
+    set(state => {
+      const items = state.items.filter(i => i.product_id !== productId)
+      return items.length ? { items } : { items, suggestion: null }
+    })
   },
 
   updateQuantity: (productId, quantity) => {
@@ -63,7 +78,7 @@ export const useCartStore = create<CartStore>((set, get) => ({
     }))
   },
 
-  clearCart: () => set({ items: [] }),
+  clearCart: () => set({ items: [], suggestion: null }),
 
   totalItems: () => get().items.reduce((sum, i) => sum + i.quantity, 0),
 }))

@@ -10,6 +10,8 @@ import { useSubmitOrder } from '../../hooks/useOrders'
 import { useProducts } from '../../hooks/useProducts'
 import { useOrderHistoryStats } from '../../hooks/useOrderHistory'
 import { checkCart } from '../../lib/suggest'
+import { useStaffText } from '../../store/languageStore'
+import BoldText from './BoldText'
 
 interface Props {
   open: boolean
@@ -19,9 +21,10 @@ interface Props {
 }
 
 export default function OrderModal({ open, onClose, locationId, employeeId }: Props) {
+  const t = useStaffText()
   const [note, setNote] = useState('')
   const [submitted, setSubmitted] = useState(false)
-  const { items, updateQuantity, setItem, clearCart } = useCartStore()
+  const { items, updateQuantity, setItem, clearCart, setSuggestion } = useCartStore()
   const submit = useSubmitOrder()
 
   // Rimlighetskoll mot butikens historik: konstiga antal och glömda produkter.
@@ -75,6 +78,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
     }
     try {
       await submit.mutateAsync({ locationId, employeeId, note, items })
+      setSuggestion(null) // skickat: förslaget ska inte längre hålla koll på varorna
       setSubmitted(true)
       setTimeout(() => {
         clearCart()
@@ -82,13 +86,13 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
         setNote('')
         setShowWarnings(false)
         onClose()
-        toast.success('Order submitted successfully!')
+        toast.success(t.submittedTitle)
       }, 1800)
     } catch (err) {
       const msg = err instanceof Error
         ? err.message
         : (err as Record<string, unknown>)?.message as string ?? JSON.stringify(err)
-      toast.error(`Failed to submit order: ${msg}`)
+      toast.error(t.submitFailed(msg))
     }
   }
 
@@ -123,7 +127,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
 
   if (submitted) {
     return (
-      <Modal open={open} onClose={() => {}} title="Order Submitted">
+      <Modal open={open} onClose={() => {}} title={t.submittedTitle}>
         <div className="flex flex-col items-center py-8 gap-3">
           <motion.div
             initial={{ scale: 0 }}
@@ -132,15 +136,15 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
           >
             <CheckCircle size={56} className="text-emerald-500" />
           </motion.div>
-          <p className="text-lg font-semibold text-slate-900 dark:text-zinc-100">Order sent!</p>
-          <p className="text-slate-400 dark:text-zinc-500 text-sm">Your order has been received.</p>
+          <p className="text-lg font-semibold text-slate-900 dark:text-zinc-100">{t.submitted}</p>
+          <p className="text-slate-400 dark:text-zinc-500 text-sm">{t.submittedNote}</p>
         </div>
       </Modal>
     )
   }
 
   const byVendor = items.reduce<Record<string, typeof items>>((acc, item) => {
-    const v = item.product.vendor ?? 'Övrigt'
+    const v = item.product.vendor || t.noVendor
     acc[v] = [...(acc[v] ?? []), item]
     return acc
   }, {})
@@ -148,7 +152,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
   return (
     <>
     {scrubberOverlay}
-    <Modal open={open} onClose={onClose} title="Your Order">
+    <Modal open={open} onClose={onClose} title={t.yourOrder}>
       <div className="space-y-4">
         <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
           {Object.entries(byVendor).map(([vendor, vendorItems]) => (
@@ -174,7 +178,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
                         onPointerMove={onQtyPointerMove}
                         onPointerUp={onQtyPointerUp}
                         onPointerCancel={onQtyPointerUp}
-                        title="Drag up/down to change quantity"
+                        title={t.dragQuantity}
                       >{item.quantity}</span>
                       <button
                         onClick={() => updateQuantity(item.product_id, item.quantity + 1)}
@@ -191,11 +195,11 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">Note (optional)</label>
+          <label className="block text-xs font-medium text-slate-500 dark:text-zinc-400 mb-1.5">{t.note}</label>
           <textarea
             value={note}
             onChange={e => setNote(e.target.value)}
-            placeholder="Any special instructions..."
+            placeholder={t.notePlaceholder}
             rows={2}
             className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
           />
@@ -204,7 +208,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
         <Collapse open={showWarnings && warnings.length > 0} className="!mt-0">
           <div className="mt-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 p-3 space-y-2">
             <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300 text-xs font-semibold">
-              <AlertTriangle size={13} /> Kolla en extra gång
+              <AlertTriangle size={13} /> {t.checkAgain}
             </div>
             <div className="space-y-1.5">
               {warnings.map(w => {
@@ -214,7 +218,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
                   return (
                     <div key={`f-${w.product_id}`} className="flex items-center gap-2 text-xs">
                       <span className="flex-1 min-w-0 text-amber-900 dark:text-amber-200">
-                        Glömt <b>{productName(w.product_id)}</b>? <span className="text-amber-600 dark:text-amber-400">Med i {w.orders} av {w.vendorOrders} {w.vendor}-beställningar</span>
+                        <BoldText text={t.forgotten(productName(w.product_id))} /> <span className="text-amber-600 dark:text-amber-400">{t.partOf(w.orders, w.vendorOrders, w.vendor === 'Övrigt' ? t.noVendor : w.vendor)}</span>
                       </span>
                       {p && (
                         <button onClick={() => setItem(p, w.quantity)} className="shrink-0 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors">
@@ -227,10 +231,10 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
                 return (
                   <div key={`q-${w.product_id}`} className="flex items-center gap-2 text-xs">
                     <span className="flex-1 min-w-0 text-amber-900 dark:text-amber-200">
-                      <b>{productName(w.product_id)}</b>: {w.quantity} {unit}, brukar vara {w.usual}
+                      <BoldText text={t.oddQuantity(productName(w.product_id), `${w.quantity} ${unit}`.trim(), w.usual)} />
                     </span>
                     <button onClick={() => updateQuantity(w.product_id, w.usual)} className="shrink-0 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors">
-                      Ändra till {w.usual}
+                      {t.changeTo(w.usual)}
                     </button>
                   </div>
                 )
@@ -245,7 +249,7 @@ export default function OrderModal({ open, onClose, locationId, employeeId }: Pr
           className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3.5 rounded-xl font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {submit.isPending ? <Spinner size={18} className="border-white border-t-white/30" /> : <Send size={18} />}
-          {submit.isPending ? 'Sending...' : showWarnings && warnings.length ? 'Skicka ändå' : 'Submit Order'}
+          {submit.isPending ? t.submitting : showWarnings && warnings.length ? t.submitAnyway : t.submit}
         </button>
       </div>
     </Modal>

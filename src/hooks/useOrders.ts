@@ -53,6 +53,7 @@ export function useOrders(filters?: { locationId?: string; status?: string; from
 }
 
 export function useSubmitOrder() {
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: async ({
       locationId,
@@ -83,6 +84,25 @@ export function useSubmitOrder() {
 
       return order
     },
+    // Leverantören räknas som beställd i dag direkt, så att förslaget på personalsidan stämmer
+    onSuccess: (_data, { locationId }) => {
+      qc.invalidateQueries({ queryKey: ['order-history', locationId] })
+      qc.invalidateQueries({ queryKey: ['location-orders', locationId] })
+    },
+  })
+}
+
+/** Butikens senaste ordrar för personalsidan, som är anonym och saknar läs-policy på orders (RPC, migration 030). */
+export function useLocationOrders(locationId: string) {
+  return useQuery({
+    queryKey: ['location-orders', locationId],
+    queryFn: async (): Promise<OrderWithDetails[]> => {
+      const { data, error } = await supabase.rpc('location_recent_orders', { p_location_id: locationId, p_limit: 10 })
+      if (error) throw error
+      return (data ?? []) as OrderWithDetails[]
+    },
+    enabled: !!locationId,
+    refetchInterval: 30_000,
   })
 }
 
@@ -99,7 +119,7 @@ export function useSubmitNoOrder() {
       if (error) {
         // Unikt index per butik/leverantör/dag (migration 030)
         if (error.code === '23505') {
-          throw new Error(`Backoffice har redan fått besked om ${vendor} idag`)
+          throw Object.assign(new Error(`Backoffice har redan fått besked om ${vendor} idag`), { code: error.code })
         }
         if (error.message?.includes('no_order_vendor')) {
           throw new Error('kolumnen no_order_vendor saknas — kör migration 028 i Supabase SQL editor')

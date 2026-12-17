@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { MapPin } from 'lucide-react'
 import { useLocations } from '../../hooks/useLocations'
+import { useStaffText } from '../../store/languageStore'
 import Spinner from '../ui/Spinner'
 
 interface Props {
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export default function LocationSelector({ selected, onSelect }: Props) {
+  const t = useStaffText()
   const { data: locations, isLoading } = useLocations()
 
   if (isLoading) {
@@ -19,7 +21,7 @@ export default function LocationSelector({ selected, onSelect }: Props) {
     <div>
       <div className="flex items-center gap-2 mb-3">
         <MapPin size={16} className="text-slate-400 dark:text-zinc-500" />
-        <span className="text-sm font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wide">Select Location</span>
+        <span className="text-sm font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wide">{t.pickStore}</span>
       </div>
       <div className="flex flex-wrap gap-2">
         {locations?.map(loc => (

@@ -2,6 +2,7 @@ import { useState, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Plus, Minus, Package, X, Trash2 } from 'lucide-react'
 import { useCartStore } from '../../store/cartStore'
+import { useStaffText } from '../../store/languageStore'
 import type { Product } from '../../types'
 
 function thumbUrl(url: string, px = 96) {
@@ -10,9 +11,12 @@ function thumbUrl(url: string, px = 96) {
 
 interface Props {
   product: Product
+  /** Visa bilden även när varan ligger i korgen, utan papperskorgen över. Minus tar bort den. */
+  plainImage?: boolean
 }
 
-export default function ProductCard({ product }: Props) {
+export default function ProductCard({ product, plainImage = false }: Props) {
+  const t = useStaffText()
   const { items, addItem, updateQuantity, removeItem } = useCartStore()
   const cartItem = items.find(i => i.product_id === product.id)
   const quantity = cartItem?.quantity ?? 0
@@ -118,7 +122,7 @@ export default function ProductCard({ product }: Props) {
             )}
           </div>
           <AnimatePresence>
-            {quantity > 0 && (
+            {quantity > 0 && !plainImage && (
               <motion.button
                 key="trash"
                 initial={{ opacity: 0, scale: 0.7 }}
@@ -177,7 +181,7 @@ export default function ProductCard({ product }: Props) {
                   onPointerMove={onQtyPointerMove}
                   onPointerUp={onQtyPointerUp}
                   onPointerCancel={onQtyPointerUp}
-                  title="Drag up/down to change quantity"
+                  title={t.dragQuantity}
                 >{quantity}</span>
                 <button
                   onClick={() => addItem(product)}

@@ -1,22 +1,29 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
+import { flushSync } from 'react-dom'
 import { useParams, Link, useLocation } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ChefHat, Bell, MapPin, X, ChevronDown, LayoutDashboard } from 'lucide-react'
+import { ChefHat, Bell, MapPin, X, ChevronDown, LayoutDashboard, User } from 'lucide-react'
 import LocationSelector from '../components/employee/LocationSelector'
 import EmployeeSelector from '../components/employee/EmployeeSelector'
-import ProductGrid from '../components/employee/ProductGrid'
 import CartBar from '../components/employee/CartBar'
 import OrderModal from '../components/employee/OrderModal'
-import LocationOrders from '../components/employee/LocationOrders'
+import OrderToday from '../components/employee/OrderToday'
+import AllGoods, { REVIEW_ID } from '../components/employee/AllGoods'
 import NoOrderButton from '../components/employee/NoOrderButton'
-import SuggestedOrder from '../components/employee/SuggestedOrder'
+import LanguagePicker from '../components/employee/LanguagePicker'
 import ReminderOptIn from '../components/employee/ReminderOptIn'
 import Collapse from '../components/ui/Collapse'
+import Spinner from '../components/ui/Spinner'
 import { useLocationAlarms } from '../hooks/useLocationAlarms'
 import { useAdminLocations } from '../hooks/useAdminData'
 import { useEmployees } from '../hooks/useEmployees'
+import { useLocationOrders } from '../hooks/useOrders'
+import { useOrderPlan, useToday } from '../hooks/useOrderHistory'
+import { useCartStore } from '../store/cartStore'
+import { useLanguageStore, useStaffText } from '../store/languageStore'
 import { supabase } from '../lib/supabase'
-import { joinSwedish, parseReminderParams } from '../lib/orderFlow'
+import { NO_ORDER_BUTTON_VENDOR, parseReminderParams, stockholmDay } from '../lib/orderFlow'
 import { toSlug } from '../lib/slug'
 import type { LocationAlarm } from '../hooks/useLocationAlarms'
 
@@ -71,6 +78,7 @@ function useAlarmSound(playing: boolean) {
 // ── Alarm modal ───────────────────────────────────────────────────────────────
 
 function AlarmModal({ locationId }: { locationId: string }) {
+  const t = useStaffText()
   const { data: alarms } = useLocationAlarms(locationId)
   const [active, setActive] = useState<LocationAlarm | null>(null)
   const fired = useRef(new Set<string>())
@@ -164,7 +172,7 @@ function AlarmModal({ locationId }: { locationId: string }) {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1, transition: { delay: 0.25 } }}
               >
-                Time to place your supply order
+                {t.alarm}
               </motion.p>
             </div>
 
@@ -177,13 +185,13 @@ function AlarmModal({ locationId }: { locationId: string }) {
                 onClick={dismiss}
                 className="flex-1 py-3.5 rounded-2xl border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 text-sm font-medium hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all"
               >
-                No order today
+                {t.alarmSkip}
               </button>
               <button
                 onClick={dismiss}
                 className="flex-1 py-3.5 rounded-2xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 active:scale-95 transition-all"
               >
-                Order Now
+                {t.alarmOrder}
               </button>
             </motion.div>
           </motion.div>
@@ -198,7 +206,12 @@ function AlarmModal({ locationId }: { locationId: string }) {
 const LS_LOCATION = 'order_location_id'
 const LS_EMPLOYEE = 'order_employee_id'
 
+const NONE: string[] = []
+const sameVendor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
 export default function OrderPage() {
+  const t = useStaffText()
+  const language = useLanguageStore(s => s.language)
   const { slug } = useParams<{ slug?: string }>()
   const { data: locations } = useAdminLocations()
 
@@ -209,17 +222,43 @@ export default function OrderPage() {
     : (localStorage.getItem(LS_LOCATION) ?? '')
 
   const [locationId, setLocationId] = useState('')
-  const [employeeId, setEmployeeId] = useState('')
+  const [pickedEmployee, setEmployeeId] = useState('')
   const [cartOpen, setCartOpen] = useState(false)
-  const [showLocationPicker, setShowLocationPicker] = useState(false)
-  // Leverantörer vars förslag lades i korgen från en påminnelse (null = inte klart än)
-  const [prefilled, setPrefilled] = useState<string[] | null>(null)
+  // Arket längst ner: byt butik eller byt namn
+  const [picker, setPicker] = useState<'store' | 'name' | null>(null)
+
+  // Varorna AI-förslaget har lagt i korgen. De ligger i korgens minne, så de följer med till
+  // Backoffice och tillbaka, men gäller bara den här butiken och dagen.
+  const today = useToday()
+  const { suggestion, setSuggestion } = useCartStore()
+  const review = suggestion?.locationId === locationId && suggestion.day === today ? suggestion.ids : NONE
+  useEffect(() => {
+    if (!suggestion || !locationId) return
+    if (suggestion.locationId !== locationId) {
+      // Förslaget gällde en annan butik: varorna ska inte följa med hit
+      const { removeItem } = useCartStore.getState()
+      suggestion.ids.forEach(removeItem)
+      setSuggestion(null)
+    } else if (suggestion.day !== today) {
+      // Midnatt: det som ligger i korgen ligger kvar, men räknas inte längre till förslaget
+      setSuggestion(null)
+    }
+  }, [suggestion, setSuggestion, locationId, today])
+  const handleReview = (ids: string[], jump: boolean) => {
+    const next = { locationId, day: today, ids }
+    if (!jump) { setSuggestion(next); return }
+    flushSync(() => setSuggestion(next)) // listan måste finnas innan skärmen kan flyttas dit
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    document.getElementById(REVIEW_ID)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth' })
+  }
 
   // Länk från en påminnelse: ?leverantor=Kho&anstalld=<id>&paminn=<token>
   const { search } = useLocation()
   const reminder = useMemo(() => parseReminderParams(search), [search])
   const { data: locEmployees } = useEmployees(locationId || undefined)
-  const employeeName = locEmployees?.find(e => e.id === employeeId)?.name ?? ''
+  // En gammal påminnelselänk kan gälla någon som slutat eller bytt butik: då får man välja namn
+  const employeeName = locEmployees?.find(e => e.id === pickedEmployee)?.name ?? ''
+  const employeeId = locEmployees && !employeeName ? '' : pickedEmployee
 
   // Set locationId once locations load (needed for slug-based pages)
   useEffect(() => {
@@ -254,45 +293,81 @@ export default function OrderPage() {
     return () => { if (before) link.setAttribute('href', before) }
   }, [])
 
+  // Språket på sidan: webbläsaren ska inte erbjuda sig att översätta, och skärmläsare läser rätt
+  useEffect(() => {
+    const before = document.documentElement.lang
+    document.documentElement.lang = language
+    return () => { document.documentElement.lang = before }
+  }, [language])
+
   const handleLocationChange = (id: string) => {
+    if (id === locationId) return
     setLocationId(id)
     setEmployeeId('')
     localStorage.removeItem(LS_EMPLOYEE)
   }
 
   const locationName = locations?.find(l => l.id === locationId)?.name
+
+  const plan = useOrderPlan(locationId, today)
+  const { data: recentOrders } = useLocationOrders(locationId)
+  // Den listan hämtas var 30:e sekund. Dyker en ny order upp (en kollega på en annan telefon)
+  // hämtas historiken om, så att förslaget vet vad som redan är beställt.
+  const newestOrder = recentOrders?.length ? `${locationId} ${recentOrders[0].id}` : ''
+  const seenOrder = useRef('')
+  const qc = useQueryClient()
+  useEffect(() => {
+    if (!newestOrder) return
+    const changed = seenOrder.current.startsWith(`${locationId} `) && seenOrder.current !== newestOrder
+    seenOrder.current = newestOrder
+    if (changed) qc.invalidateQueries({ queryKey: ['order-history', locationId] })
+  }, [newestOrder, locationId, qc])
+  const noOrderTold = recentOrders?.some(o => o.no_order_vendor === NO_ORDER_BUTTON_VENDOR && stockholmDay(o.created_at) === today) ?? false
+
+  // Det påminnelsen gällde och som fortfarande saknas
+  const missing = reminder.vendors.filter(v =>
+    !plan.plans.some(p => p.orderedToday && sameVendor(p.vendor, v))
+    && !(noOrderTold && sameVendor(v, NO_ORDER_BUTTON_VENDOR)))
+  const reminded = plan.plans
+    .filter(p => p.usual.length > 0 && !p.orderedToday && missing.some(v => sameVendor(v, p.vendor)))
+    .map(p => p.vendor)
   const ready = locationId && employeeId
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-zinc-950">
       {locationId && <AlarmModal locationId={locationId} />}
 
-      {/* Scroll gradient fades */}
-      <div className="fixed top-[69px] left-0 right-0 h-10 bg-gradient-to-b from-slate-50 dark:from-zinc-950 to-transparent pointer-events-none z-20" />
+      {/* Scroll gradient fade (the top one hangs under the header) */}
       <div className="fixed bottom-0 left-0 right-0 h-28 bg-gradient-to-t from-slate-50 dark:from-zinc-950 to-transparent pointer-events-none z-20" />
 
       <header className="bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 sticky top-0 z-30">
-        <div className="max-w-4xl mx-auto px-4 py-4 flex items-center gap-3">
+        <div className="absolute top-full left-0 right-0 h-6 bg-gradient-to-b from-slate-50 dark:from-zinc-950 to-transparent pointer-events-none" />
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center gap-2 sm:gap-3">
           <div className="w-9 h-9 bg-indigo-600 rounded-xl flex items-center justify-center shrink-0">
             <ChefHat size={20} className="text-white" />
           </div>
           <div className="flex-1 min-w-0">
             <h1 className="font-bold text-slate-900 dark:text-zinc-100 leading-tight">Staff Orders</h1>
             {locationId && locationName ? (
-              <button
-                onClick={() => setShowLocationPicker(true)}
-                className="text-xs text-indigo-500 dark:text-indigo-400 flex items-center gap-1 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors"
-              >
-                <MapPin size={10} /> {locationName} <ChevronDown size={10} />
-              </button>
+              <div className="flex items-center gap-3 text-sm text-indigo-600 dark:text-indigo-400">
+                <button onClick={() => setPicker('store')} aria-label={`${t.changeStore}: ${locationName}`} className="min-w-0 min-h-[36px] inline-flex items-center gap-1">
+                  <MapPin size={12} className="hidden sm:block shrink-0" /> <span className="truncate">{locationName}</span> <ChevronDown size={12} className="shrink-0" />
+                </button>
+                {employeeName && (
+                  <button onClick={() => setPicker('name')} aria-label={`${t.changeName}: ${employeeName}`} className="shrink-0 max-w-[50%] min-h-[36px] inline-flex items-center gap-1">
+                    <User size={12} className="hidden sm:block shrink-0" /> <span className="truncate">{employeeName}</span> <ChevronDown size={12} className="shrink-0" />
+                  </button>
+                )}
+              </div>
             ) : (
-              <p className="text-xs text-slate-400 dark:text-zinc-500">Internal supply ordering</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">{t.subtitle}</p>
             )}
           </div>
+          <LanguagePicker />
           <Link
             to="/admin"
             title="Backoffice"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-500 dark:text-zinc-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950 transition-colors shrink-0"
+            className="flex items-center gap-1.5 px-2 sm:px-3 py-2 rounded-xl text-xs font-medium text-slate-500 dark:text-zinc-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950 transition-colors shrink-0"
           >
             <LayoutDashboard size={14} />
             <span className="hidden sm:inline">Backoffice</span>
@@ -301,19 +376,7 @@ export default function OrderPage() {
       </header>
 
       <main className="max-w-4xl mx-auto px-4 py-6 space-y-4">
-        <AnimatePresence>
-          {locationId && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-            >
-              <LocationOrders locationId={locationId} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm p-5 space-y-5">
+        {!ready && <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm p-5 space-y-5">
           {!fixedLocation && (
             <LocationSelector selected={locationId} onSelect={handleLocationChange} />
           )}
@@ -326,7 +389,7 @@ export default function OrderPage() {
               />
             </div>
           </Collapse>
-        </div>
+        </div>}
 
         <AnimatePresence>
           {ready ? (
@@ -336,31 +399,51 @@ export default function OrderPage() {
               exit={{ opacity: 0, y: 16 }}
               className="space-y-4"
             >
-              {reminder.vendors.length > 0 && (
+              {missing.length > 0 && !plan.isLoading && (
                 <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 px-4 py-3 flex items-start gap-3">
                   <Bell size={18} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
+                  <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                      Beställningen till {joinSwedish(reminder.vendors)} saknas i dag
+                      {t.reminderMissing(missing)}
                     </p>
                     <p className="text-xs text-amber-800 dark:text-amber-200 mt-0.5">
-                      {prefilled?.length
-                        ? `Förslaget för ${joinSwedish(prefilled)} ligger i korgen. Kolla antalen och skicka.`
-                        : 'Lägg till det ni behöver och skicka.'}
+                      {reminded.length && review.length ? t.reminderInCart : t.reminderAdd}
                     </p>
+                    {missing.some(v => sameVendor(v, NO_ORDER_BUTTON_VENDOR)) && (
+                      <div className="mt-2">
+                        <NoOrderButton locationId={locationId} employeeId={employeeId} locationName={locationName ?? ''} />
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
-              {/* Bara Kho: personalen kan meddela backoffice att de inte beställer idag */}
-              <NoOrderButton key={locationId} locationId={locationId} employeeId={employeeId} locationName={locationName ?? ''} />
-              <SuggestedOrder
-                locationId={locationId}
-                prefillVendors={reminder.vendors}
-                prefillKey={reminder.token ?? search}
-                onPrefilled={setPrefilled}
-              />
-              <ReminderOptIn employeeId={employeeId} employeeName={employeeName} />
-              <ProductGrid locationId={locationId} />
+              {plan.isLoading ? (
+                <div className="flex justify-center py-16"><Spinner size={32} /></div>
+              ) : (
+                <>
+                  <OrderToday
+                    key={`${locationId} ${today}`}
+                    plan={plan}
+                    locationId={locationId}
+                    employeeId={employeeId}
+                    locationName={locationName ?? ''}
+                    reminded={reminded}
+                    reminderKey={reminder.token ?? search}
+                    noOrderTold={noOrderTold}
+                    review={review}
+                    onReview={handleReview}
+                  />
+                  <ReminderOptIn employeeId={employeeId} employeeName={employeeName} />
+                  <AllGoods
+                    plan={plan}
+                    locationId={locationId}
+                    employeeId={employeeId}
+                    locationName={locationName ?? ''}
+                    noOrderTold={noOrderTold}
+                    review={review}
+                  />
+                </>
+              )}
             </motion.div>
           ) : (
             <motion.div
@@ -368,7 +451,7 @@ export default function OrderPage() {
               animate={{ opacity: 1 }}
               className="text-center py-16 text-slate-400 dark:text-zinc-500 text-sm"
             >
-              {!locationId ? 'Select your location to get started' : 'Select your name to continue'}
+              {!locationId ? t.startWithStore : t.startWithName}
             </motion.div>
           )}
         </AnimatePresence>
@@ -381,23 +464,27 @@ export default function OrderPage() {
           <CartBar onOpen={() => setCartOpen(true)} />
           <OrderModal
             open={cartOpen}
-            onClose={() => setCartOpen(false)}
+            onClose={() => {
+              setCartOpen(false)
+              // Skickad: upp till rutan, där det står vad som är beställt
+              if (!useCartStore.getState().items.length) window.scrollTo({ top: 0 })
+            }}
             locationId={locationId}
             employeeId={employeeId}
           />
         </>
       )}
 
-      {/* Location picker bottom sheet */}
+      {/* Store / name picker bottom sheet */}
       <AnimatePresence>
-        {showLocationPicker && (
+        {picker && (
           <div className="fixed inset-0 z-50 flex items-end justify-center">
             <motion.div
               className="absolute inset-0 bg-black/40 backdrop-blur-sm"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setShowLocationPicker(false)}
+              onClick={() => setPicker(null)}
             />
             <motion.div
               className="relative bg-white dark:bg-zinc-900 rounded-t-3xl p-6 w-full max-w-lg shadow-2xl"
@@ -407,15 +494,16 @@ export default function OrderPage() {
               transition={{ type: 'spring', damping: 28, stiffness: 300 }}
             >
               <div className="flex items-center justify-between mb-5">
-                <h2 className="font-semibold text-slate-900 dark:text-zinc-100">Change Location</h2>
-                <button onClick={() => setShowLocationPicker(false)} className="p-1.5 rounded-xl text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors">
+                <h2 className="font-semibold text-slate-900 dark:text-zinc-100">{picker === 'store' ? t.changeStore : t.changeName}</h2>
+                <button onClick={() => setPicker(null)} aria-label={t.close} className="p-3 -m-1.5 rounded-xl text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors">
                   <X size={16} />
                 </button>
               </div>
-              <LocationSelector
-                selected={locationId}
-                onSelect={id => { handleLocationChange(id); setShowLocationPicker(false) }}
-              />
+              {picker === 'store' ? (
+                <LocationSelector selected={locationId} onSelect={id => { handleLocationChange(id); setPicker(null) }} />
+              ) : (
+                <EmployeeSelector locationId={locationId} selected={employeeId} onSelect={id => { setEmployeeId(id); setPicker(null) }} />
+              )}
             </motion.div>
           </div>
         )}

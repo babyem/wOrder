@@ -1,12 +1,14 @@
 import { motion, AnimatePresence } from 'framer-motion'
 import { ShoppingCart, ChevronUp, Trash2 } from 'lucide-react'
 import { useCartStore } from '../../store/cartStore'
+import { useStaffText } from '../../store/languageStore'
 
 interface Props {
   onOpen: () => void
 }
 
 export default function CartBar({ onOpen }: Props) {
+  const t = useStaffText()
   const items = useCartStore(s => s.items)
   const clearCart = useCartStore(s => s.clearCart)
   const total = items.reduce((sum, i) => sum + i.quantity, 0)
@@ -25,7 +27,7 @@ export default function CartBar({ onOpen }: Props) {
             <button
               onClick={clearCart}
               className="shrink-0 w-14 h-14 flex items-center justify-center bg-red-500 text-white rounded-2xl shadow-2xl shadow-red-500/30 hover:bg-red-600 active:scale-95 transition-all"
-              title="Clear cart"
+              title={t.clearCart}
             >
               <Trash2 size={20} />
             </button>
@@ -41,8 +43,8 @@ export default function CartBar({ onOpen }: Props) {
                 </span>
               </div>
               <div className="text-left">
-                <p className="font-semibold">View Order</p>
-                <p className="text-indigo-200 text-xs">{items.length} product{items.length !== 1 ? 's' : ''}</p>
+                <p className="font-semibold">{t.viewOrder}</p>
+                <p className="text-indigo-200 text-xs">{t.goods(items.length)}</p>
               </div>
             </div>
             <ChevronUp size={20} className="text-indigo-300" />

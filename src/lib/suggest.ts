@@ -1,4 +1,5 @@
-// Ren logik bakom "Vanlig beställning" och rimlighetskollen i personalappen.
+// Ren logik bakom rimlighetskollen i personalappen (korgen mot butikens historik).
+// Dagens förslag räknas fram i orderPlan.ts.
 // Ingen React här — testas i src/lib/__tests__/suggest.test.ts.
 
 export interface HistoryRow {
@@ -38,22 +39,6 @@ export interface VendorStat {
 export interface OrderStats {
   products: Map<string, ProductStat>
   vendors: Map<string, VendorStat>
-}
-
-export interface SuggestedItem {
-  product_id: string
-  quantity: number
-  unit: string | null
-  /** t.ex. 8 av 12 */
-  orders: number
-  vendorOrders: number
-}
-
-export interface VendorSuggestion {
-  vendor: string
-  basedOn: number
-  lastOrdered: string
-  items: SuggestedItem[]
 }
 
 export type CartWarning =
@@ -139,55 +124,11 @@ export function buildStats(rows: HistoryRow[]): OrderStats {
   return { products, vendors }
 }
 
-export interface SuggestOptions {
-  /** Datum förslaget gäller — styr veckodagsjusterat antal */
-  now?: Date
-  /** Minsta andel av leverantörens ordrar produkten måste finnas i */
-  minShare?: number
-  /** Minsta antal ordrar produkten måste finnas i */
-  minOrders?: number
-  /** Minsta antal ordrar från leverantören för att föreslå något alls */
-  minVendorOrders?: number
-}
-
-/** Föreslaget antal: median för samma veckodag om det finns minst två datapunkter, annars total median. */
+/** Vanligt antal: median för samma veckodag om det finns minst två datapunkter, annars total median. */
 export function usualQuantity(stat: ProductStat, now: Date): number {
   const sameDay = stat.byWeekday.get(now.getDay()) ?? []
   const q = sameDay.length >= 2 ? median(sameDay) : stat.median
   return Math.max(1, Math.round(q))
-}
-
-/** "Vanlig beställning" per leverantör: produkter som brukar vara med, med typiskt antal. */
-export function suggestUsualOrder(stats: OrderStats, opts: SuggestOptions = {}): VendorSuggestion[] {
-  const now = opts.now ?? new Date()
-  const minShare = opts.minShare ?? 0.5
-  const minOrders = opts.minOrders ?? 2
-  const minVendorOrders = opts.minVendorOrders ?? 3
-
-  const byVendor = new Map<string, SuggestedItem[]>()
-  for (const stat of stats.products.values()) {
-    if (stat.vendorOrders < minVendorOrders) continue
-    if (stat.orders < minOrders || stat.share < minShare) continue
-    const list = byVendor.get(stat.vendor) ?? []
-    list.push({
-      product_id: stat.product_id,
-      quantity: usualQuantity(stat, now),
-      unit: stat.unit,
-      orders: stat.orders,
-      vendorOrders: stat.vendorOrders,
-    })
-    byVendor.set(stat.vendor, list)
-  }
-
-  const result: VendorSuggestion[] = []
-  for (const [vendor, items] of byVendor) {
-    const v = stats.vendors.get(vendor)!
-    items.sort((a, b) => b.orders - a.orders || a.product_id.localeCompare(b.product_id))
-    result.push({ vendor, basedOn: v.orders, lastOrdered: v.lastOrdered, items })
-  }
-  // Leverantörer man beställer oftast från först
-  result.sort((a, b) => b.basedOn - a.basedOn || a.vendor.localeCompare(b.vendor))
-  return result
 }
 
 export interface CheckOptions {

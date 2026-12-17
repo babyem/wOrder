@@ -1,35 +1,22 @@
-import { useQuery } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { Clock, CheckCircle, AlertCircle, Ban } from 'lucide-react'
-import { supabase } from '../../lib/supabase'
+import { useLocationOrders } from '../../hooks/useOrders'
+import { useStaffText } from '../../store/languageStore'
 import type { OrderWithDetails } from '../../types'
-
-function useLocationOrders(locationId: string) {
-  return useQuery({
-    queryKey: ['location-orders', locationId],
-    queryFn: async (): Promise<OrderWithDetails[]> => {
-      // Personalsidan är anonym och har ingen läs-policy på orders. RPC:n
-      // (migration 030) returnerar bara den här butikens senaste ordrar.
-      const { data, error } = await supabase.rpc('location_recent_orders', { p_location_id: locationId, p_limit: 10 })
-      if (error) throw error
-      return (data ?? []) as OrderWithDetails[]
-    },
-    enabled: !!locationId,
-    refetchInterval: 30_000,
-  })
-}
+import Spinner from '../ui/Spinner'
 
 function OrderCard({ order }: { order: OrderWithDetails }) {
+  const t = useStaffText()
   const isPending = order.status === 'pending'
   const isStopped = order.status === 'stopped'
 
   const byVendor = new Map<string, typeof order.items>()
   for (const item of order.items) {
-    const v = item.product?.vendor ?? 'Övrigt'
+    const v = item.product?.vendor || t.noVendor
     byVendor.set(v, [...(byVendor.get(v) ?? []), item])
   }
 
-  const time = new Date(order.created_at).toLocaleString([], {
+  const time = new Date(order.created_at).toLocaleString(t.locale, {
     month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit', hour12: false,
   })
@@ -44,13 +31,13 @@ function OrderCard({ order }: { order: OrderWithDetails }) {
       {/* Status bar */}
       <div className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold ${isPending ? 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400' : isStopped ? 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400' : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400'}`}>
         {isPending ? <Clock size={9} /> : isStopped ? <Ban size={9} /> : <CheckCircle size={9} />}
-        {isPending ? 'Pending' : isStopped ? 'Ingen beställning' : 'Done'}
+        {isPending ? t.pending : isStopped ? t.stopped : t.done}
         <span className="ml-auto font-normal opacity-70 tabular-nums">{time}</span>
       </div>
 
       {/* Employee */}
       <div className="px-3 pt-2 pb-1">
-        <p className="font-semibold text-slate-800 dark:text-zinc-200 text-sm truncate">{order.employee?.name ?? 'Unknown'}</p>
+        <p className="font-semibold text-slate-800 dark:text-zinc-200 text-sm truncate">{order.employee?.name ?? t.unknown}</p>
       </div>
 
       {/* Products by vendor */}
@@ -58,7 +45,7 @@ function OrderCard({ order }: { order: OrderWithDetails }) {
         {order.no_order_vendor && (
           <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-300">
             <Ban size={11} className="text-slate-400 dark:text-zinc-500 shrink-0" />
-            <span>Ingen {order.no_order_vendor}-beställning</span>
+            <span>{t.noOrderFrom(order.no_order_vendor)}</span>
           </div>
         )}
         {[...byVendor.entries()].map(([vendor, items]) => (
@@ -94,30 +81,28 @@ function OrderCard({ order }: { order: OrderWithDetails }) {
 }
 
 export default function LocationOrders({ locationId }: { locationId: string }) {
+  const t = useStaffText()
   const { data: orders, isLoading } = useLocationOrders(locationId)
 
-  if (isLoading || !orders?.length) return null
+  if (isLoading) return <div className="flex justify-center py-6"><Spinner /></div>
+  if (!orders?.length) return <p className="px-1 py-2 text-sm text-slate-500 dark:text-zinc-400">{t.noRecentOrders}</p>
 
   return (
-    <div className="space-y-2">
-      <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500 px-1">Recent Orders</p>
-
-      {/* Horizontal scroll on all screen sizes — 2.5 cols mobile, ~4.5 cols desktop */}
-      <div className="relative">
-        <div
-          className="no-scrollbar flex gap-2 overflow-x-auto"
-          style={{ scrollbarWidth: 'none' }}
-        >
-          {orders.map(order => (
-            <div key={order.id} className="w-[42vw] md:w-56 shrink-0">
-              <OrderCard order={order} />
-            </div>
-          ))}
-        </div>
-
-        {/* Right fade gradient */}
-        <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-slate-50 dark:from-zinc-950 to-transparent" />
+    // Horizontal scroll on all screen sizes — 2.5 cols mobile, ~4.5 cols desktop
+    <div className="relative">
+      <div
+        className="no-scrollbar flex gap-2 overflow-x-auto"
+        style={{ scrollbarWidth: 'none' }}
+      >
+        {orders.map(order => (
+          <div key={order.id} className="w-[42vw] md:w-56 shrink-0">
+            <OrderCard order={order} />
+          </div>
+        ))}
       </div>
+
+      {/* Right fade gradient */}
+      <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent" />
     </div>
   )
 }

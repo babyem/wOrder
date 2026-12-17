@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { User } from 'lucide-react'
 import { useEmployees } from '../../hooks/useEmployees'
+import { useStaffText } from '../../store/languageStore'
 import Spinner from '../ui/Spinner'
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export default function EmployeeSelector({ locationId, selected, onSelect }: Props) {
+  const t = useStaffText()
   const { data: employees, isLoading } = useEmployees(locationId)
 
   if (isLoading) {
@@ -19,7 +21,7 @@ export default function EmployeeSelector({ locationId, selected, onSelect }: Pro
   if (!employees?.length) {
     return (
       <div className="text-center py-6 text-slate-400 dark:text-zinc-500 text-sm">
-        No employees found for this location.
+        {t.noStaff}
       </div>
     )
   }
@@ -28,7 +30,7 @@ export default function EmployeeSelector({ locationId, selected, onSelect }: Pro
     <div>
       <div className="flex items-center gap-2 mb-3">
         <User size={16} className="text-slate-400 dark:text-zinc-500" />
-        <span className="text-sm font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wide">Who are you?</span>
+        <span className="text-sm font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wide">{t.whoAreYou}</span>
       </div>
       <div className="flex flex-wrap gap-2">
         {employees.map(emp => (

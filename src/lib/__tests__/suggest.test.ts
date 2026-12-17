@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildStats, suggestUsualOrder, checkCart, usualQuantity, median, type HistoryRow } from '../suggest'
+import { buildStats, checkCart, usualQuantity, median, type HistoryRow } from '../suggest'
 
 // Helpers: en order = flera rader med samma order_id och datum
 let seq = 0
@@ -57,28 +57,6 @@ describe('buildStats', () => {
   it('tar vanligaste enheten', () => {
     expect(stats.products.get('prov')!.unit).toBe('påsar')
     expect(stats.products.get('lax')!.median).toBe(15)
-  })
-})
-
-describe('suggestUsualOrder', () => {
-  const suggestions = suggestUsualOrder(stats, { now: new Date('2026-09-09T12:00:00Z') })
-
-  it('föreslår produkter som brukar vara med, oftast beställda först', () => {
-    const garden = suggestions.find(s => s.vendor === 'Gården')!
-    expect(garden.basedOn).toBe(6)
-    expect(garden.items.map(i => i.product_id)).toEqual(['avo', 'prov', 'gurka'])
-    expect(garden.items.find(i => i.product_id === 'prov')!.quantity).toBe(5)
-    expect(garden.items.find(i => i.product_id === 'avo')!.quantity).toBe(1)
-  })
-
-  it('hoppar över sällanköp och leverantörer med för lite underlag', () => {
-    const garden = suggestions.find(s => s.vendor === 'Gården')!
-    expect(garden.items.some(i => i.product_id === 'tomat')).toBe(false)
-    expect(suggestions.some(s => s.vendor === 'Nassim')).toBe(false)
-  })
-
-  it('sorterar leverantörer efter hur ofta man beställer', () => {
-    expect(suggestions.map(s => s.vendor)).toEqual(['Gården', 'FDC'])
   })
 })
 

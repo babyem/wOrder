@@ -132,8 +132,9 @@ export async function loadDay(now = new Date()) {
       `select=id,location_id,created_at,status,deleted_at,no_order_vendor,items:order_items(vendor_override,product:products(vendor))&deleted_at=is.null&created_at=gte.${since}`),
     sbSelect("order_gap_dismissals", `select=location_id,vendor&day=eq.${day}`),
     sbSelect("order_flow_runs", `select=step,status&day=eq.${day}`),
-    // Tiden i påminnelsens text. Går den inte att läsa skickas texten utan tid.
-    sbSelect("vendors", "select=id,name,send_weekday,send_weekend").catch(() => null),
+    // Vilka leverantörer som påminner personalen, och tiden i påminnelsens text. Går de inte att
+    // läsa avbryts anropet innan steget är taget, och klockan försöker igen om fem minuter.
+    sbSelect("vendors", "select=id,name,send_weekday,send_weekend,remind_staff"),
   ]);
 
   let schema = null;

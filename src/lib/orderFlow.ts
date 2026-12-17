@@ -927,6 +927,18 @@ export function reminderRecipients(kind: ReminderKind, p: ReminderPeople): Remin
   return list
 }
 
+/**
+ * Det som väntas och saknas, men bara för leverantörerna med "Påminn personalen" på
+ * (vendors.remind_staff, migration 053). De andra syns som saknade på tavlan utan att någon får
+ * en påminnelse. En leverantör som inte finns i listan räknas som av.
+ */
+export function remindedOnly<T extends { vendor: string }>(
+  waiting: T[], vendors: { name: string; remind_staff?: boolean | null }[],
+): T[] {
+  const on = new Set(vendors.filter(v => v.remind_staff).map(v => v.name))
+  return waiting.filter(w => on.has(w.vendor))
+}
+
 export interface ReminderNotice {
   locationId: string
   recipient: string

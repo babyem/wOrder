@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 import { legacyContactFields, type VendorContact } from '../lib/vendorContacts'
 import type { SplitRule } from '../lib/vendorSplit'
 
-export interface MetaItem { id: string; name: string; sort_order?: number; email?: string; phone?: string; contacts?: VendorContact[] | null; hide_unit?: boolean; use_chefsculinar?: boolean; split_rules?: SplitRule[] | null; send_weekday?: string | null; send_weekend?: string | null; send_changed_at?: string | null; created_at: string }
+export interface MetaItem { id: string; name: string; sort_order?: number; email?: string; phone?: string; contacts?: VendorContact[] | null; hide_unit?: boolean; use_chefsculinar?: boolean; split_rules?: SplitRule[] | null; send_weekday?: string | null; send_weekend?: string | null; send_changed_at?: string | null; remind_staff?: boolean; created_at: string }
 type MetaTable = 'vendors' | 'categories' | 'units'
 
 function useMetaList(table: MetaTable) {
@@ -50,7 +50,7 @@ export function useDeleteVendor() { return useDeleteMeta('vendors') }
 export function useUpdateVendor() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async ({ id, ...fields }: { id: string; contacts?: VendorContact[]; hide_unit?: boolean; use_chefsculinar?: boolean; split_rules?: SplitRule[]; send_weekday?: string | null; send_weekend?: string | null }) => {
+    mutationFn: async ({ id, ...fields }: { id: string; contacts?: VendorContact[]; hide_unit?: boolean; use_chefsculinar?: boolean; split_rules?: SplitRule[]; send_weekday?: string | null; send_weekend?: string | null; remind_staff?: boolean }) => {
       // email/phone-kolumnerna speglar första kontakten av varje typ — telegram-boten läser dem
       const payload = fields.contacts ? { ...fields, ...legacyContactFields(fields.contacts) } : fields
       const { error } = await supabase.from('vendors').update(payload).eq('id', id)

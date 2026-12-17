@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
-  dueReminderStep, reminderRecipients, planReminderNotices, type ReminderPeople,
+  dueReminderStep, reminderRecipients, planReminderNotices, remindedOnly, type ReminderPeople,
   joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTemplateProblem, reminderTitle, DEFAULT_REMINDER_TEXTS, reminderPath, parseReminderParams,
   toE164, findByName, smsFallbackDue, type SentReminderRow,
 } from '../orderFlow'
@@ -98,6 +98,20 @@ describe('reminderRecipients', () => {
     expect(reminderRecipients('check', people({ orderer: 'Bao', responsible: 'Bao', regulars: ['Lan'] }))).toEqual([
       { name: 'Bao', role: 'responsible' },
     ])
+  })
+})
+
+describe('remindedOnly', () => {
+  const waiting = [{ locationId: 'L1', vendor: 'Kho' }, { locationId: 'L1', vendor: 'Gården Malmö' }, { locationId: 'L2', vendor: 'Okänd' }]
+
+  it('behåller bara leverantörer med påminnelse på', () => {
+    expect(remindedOnly(waiting, [{ name: 'Kho', remind_staff: true }, { name: 'Gården Malmö', remind_staff: false }]))
+      .toEqual([{ locationId: 'L1', vendor: 'Kho' }])
+  })
+
+  it('utan val påminner ingen', () => {
+    expect(remindedOnly(waiting, [{ name: 'Kho' }, { name: 'Gården Malmö', remind_staff: null }])).toEqual([])
+    expect(remindedOnly(waiting, [])).toEqual([])
   })
 })
 

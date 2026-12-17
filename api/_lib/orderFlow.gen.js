@@ -958,6 +958,10 @@ function reminderRecipients(kind, p) {
   add(p.orderer, "orderer");
   return list;
 }
+function remindedOnly(waiting, vendors) {
+  const on = new Set(vendors.filter((v) => v.remind_staff).map((v) => v.name));
+  return waiting.filter((w) => on.has(w.vendor));
+}
 function planReminderNotices(kind, waiting, peopleFor) {
   const notices = [];
   for (const { locationId, vendor } of waiting) {
@@ -1421,6 +1425,7 @@ export {
   planExtraSends,
   planReminderNotices,
   readChefsResponse,
+  remindedOnly,
   reminderDeadline,
   reminderPath,
   reminderRecipients,

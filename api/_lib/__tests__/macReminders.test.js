@@ -96,7 +96,7 @@ function fakeDb({ mac = "sent", online = true, phone = "070-123 45 67", staffPus
       case "employees": return json([{ id: "e1", name: "Bao Nguyen", active: true, location_id: "L1", employee_locations: [] }]);
       case "employee_contacts": return json(phone ? [{ employee_id: "e1", phone, language }] : []);
       case "staff_push_subscriptions": return json(staffPush ? [STAFF_SUB] : []);
-      case "vendors": return json([{ id: "v1", name: "Kho", send_weekday: "13:30", send_weekend: "13:00" }]);
+      case "vendors": return json([{ id: "v1", name: "Kho", send_weekday: "13:30", send_weekend: "13:00", remind_staff: true }]);
       case "push_subscriptions": return json([OFFICE_SUB]);
       case "order_expectations": return json([{ location_id: "L1", vendor: "Kho", mode: "fixed", weekdays: [1, 2, 3, 4, 5, 6, 7], responsible_id: null, reserve_id: null }]);
       case "order_location_settings": return json([{ location_id: "L1", responsible_id: "e1", reserve_id: null, schema_mode: "auto", schema_restaurant_id: null }]);

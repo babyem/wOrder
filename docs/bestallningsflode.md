@@ -81,6 +81,9 @@ butik/leverantör/dag (migration 030).
   redan passerat i dag körs inte. `order_flow_runs` (dag, steg) gör att varje steg körs en gång.
 - Påminnelse: till den som beställer i dag. Kontroll: ansvarig och reserv (utan inställning de som
   oftast beställer), plus dagens beställare. En notis per person och butik med alla leverantörer.
+- **Vilka leverantörer** (2026-12-17, migration 053): bara de med `vendors.remind_staff` påminner personalen
+  automatiskt (Settings → Beställningsflöde → Påminn personalen om). Kho, Gustav och Easy Asia är på, nya
+  leverantörer börjar som av. De andra syns som saknade på tavlan, och "Påminn nu" fungerar för alla.
 - Varje notis loggas i `order_reminders` innan den skickas. Unikt index (dag, steg, butik, leverantör,
   mottagare) gör att samma påminnelse aldrig går två gånger. "Påminn nu" (`/api/order-remind`)
   loggas som steg `manual` och får skickas igen.

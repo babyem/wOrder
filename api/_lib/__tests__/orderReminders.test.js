@@ -158,6 +158,39 @@ describe("flowTick", () => {
     ]);
   });
 
+  it("påminner bara om leverantörer med Påminn personalen på", async () => {
+    const tables = {
+      order_automation_settings: [{
+        id: 1, reminders_enabled: true, auto_send: false, mac_sms: false,
+        weekday_remind: "11:00", weekday_check: "13:00", weekday_send: "19:30",
+        weekend_remind: "11:00", weekend_check: "11:30", weekend_send: "13:00",
+      }],
+      locations: [{ id: "L1", name: "Woso Triangeln" }],
+      employees: [{ id: "e1", name: "Bao", active: true, location_id: "L1", employee_locations: [] }],
+      // Båda väntas på torsdagar och ingen av dem är beställd
+      order_expectations: ["Kho", "Gården Malmö"].map(vendor => ({ location_id: "L1", vendor, mode: "fixed", weekdays: [4], responsible_id: null, reserve_id: null })),
+      "rpc/location_orderers": [{ location_id: "L1", employee_name: "Bao" }],
+    };
+    const run = async (now, vendors) => {
+      vi.stubGlobal("fetch", vi.fn(async url => {
+        const path = new URL(String(url)).pathname.replace("/rest/v1/", "");
+        return new Response(JSON.stringify(path === "vendors" ? vendors : tables[path] ?? []), { status: 200 });
+      }));
+      const res = { code: 0, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; }, end() { return this; } };
+      await flowTick({ query: { dry: "1", now }, method: "POST", headers: { authorization: "Bearer cron-test" } }, res);
+      return res.body;
+    };
+    const vendors = [{ id: "v1", name: "Kho", remind_staff: true }, { id: "v2", name: "Gården Malmö", remind_staff: false }];
+
+    for (const [now, step] of [["2026-12-17T10:02:00Z", "remind"], ["2026-12-17T12:02:00Z", "check"]]) {
+      const body = await run(now, vendors);
+      expect(body.step).toBe(step);
+      expect(body.notices.map(n => [n.recipient, n.vendors])).toEqual([["Bao", ["Kho"]]]);
+    }
+    const off = await run("2026-12-17T10:02:00Z", vendors.map(v => ({ ...v, remind_staff: false })));
+    expect(off).toMatchObject({ step: "remind", notices: [] });
+  });
+
   it("kräver CRON_SECRET eller inloggad admin", async () => {
     mockFetch();
     const res = { code: 0, status(c) { this.code = c; return this; }, json() { return this; }, end() { return this; } };

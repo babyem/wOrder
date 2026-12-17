@@ -8,7 +8,8 @@
 // flowTick — klockan bakom "Dagens flöde". Anropas med "Authorization: Bearer <CRON_SECRET>".
 //   - Vid påminnelsetiden: den som beställer i dag påminns, för varje butik × leverantör som
 //     väntas och saknar både order och "ingen beställning". SMS från Macen om den är på och
-//     personen har ett nummer, annars push i mobilen (deliverNotice).
+//     personen har ett nummer, annars push i mobilen (deliverNotice). Bara leverantörer med
+//     "Påminn personalen" på (vendors.remind_staff).
 //   - Vid kontrolltiden: det som fortfarande saknas påminns igen, till ansvarig och reserv.
 //     Gick en påminnelse inte att skicka alls får backoffice en notis om vem.
 //   - Varje anrop: SMS till den som inte öppnat sin push inom 30 minuter (om det fortfarande saknas;
@@ -37,7 +38,7 @@ import {
   loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
 import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, macSmsFollowUp } from "./orderAutoSend.js";
-import { inSendRun, planReminderNotices, reminderRecipients, REMINDER_TEXT_MAX } from "./orderFlow.gen.js";
+import { inSendRun, planReminderNotices, remindedOnly, reminderRecipients, REMINDER_TEXT_MAX } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -89,7 +90,7 @@ export async function flowTick(req, res) {
 
     if (due.run && (dry || await claimRun(ctx.day, due.run))) {
       try {
-        const waiting = waitingPairs(ctx);
+        const waiting = remindedOnly(waitingPairs(ctx), ctx.sendTimes);
         const notices = planReminderNotices(due.run, waiting, (l, v) => peopleFor(ctx, l, v));
         for (const n of notices) result.notices.push(await deliverNotice(ctx, due.run, n, { dry }));
         if (!dry) {

@@ -25,7 +25,7 @@ import { isChefsVendor } from '../../lib/chefsOrder'
 import {
   toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, AUTO_HOLD_TEXT,
   DEFAULT_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
-  sendTimeFor, stockholmDay, type AutoRoute, type FlowSettings, type ReminderLanguage,
+  sendTimeFor, stockholmDay, joinSwedish, type AutoRoute, type FlowSettings, type ReminderLanguage,
 } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
@@ -947,6 +947,51 @@ function SwitchRow({ title, on, disabled, onToggle, children }: {
   )
 }
 
+// Vilka leverantörer som ger en automatisk påminnelse till personalen (vendors.remind_staff).
+// Sparas direkt vid tryck. "Påminn" på tavlan fungerar för alla.
+function ReminderVendors({ remindersEnabled }: { remindersEnabled: boolean }) {
+  const { data: vendors } = useVendors()
+  const update = useUpdateVendor()
+  if (!vendors) return <div className={`${cardCls} flex justify-center py-6`}><Spinner /></div>
+
+  const none = !vendors.some(v => v.remind_staff)
+  const toggle = (id: string, on: boolean) => update.mutate({ id, remind_staff: on }, {
+    onError: err => toast.error(err instanceof Error ? err.message : 'Kunde inte spara'),
+  })
+
+  return (
+    <div className={`${cardCls} px-4 sm:px-5 py-4 space-y-3`}>
+      <p className={bodyCls}>
+        Saknas en order från en vald leverantör påminns personalen automatiskt. De andra syns bara som saknade på
+        tavlan, och där kan du alltid trycka på Påminn själv.
+      </p>
+      <div role="group" aria-label="Leverantörer som påminner personalen" className="flex flex-wrap gap-2">
+        {vendors.map(v => {
+          // Visa det nya läget medan det sparas
+          const saving = update.isPending && update.variables?.id === v.id
+          const on = saving ? !!update.variables?.remind_staff : !!v.remind_staff
+          return (
+            <button key={v.id} aria-pressed={on} disabled={update.isPending} onClick={() => toggle(v.id, !on)}
+              className={`min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-xl border text-sm font-semibold transition-colors ${on
+                ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+                : 'bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-600 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
+              {on && <Check size={15} />}
+              {v.name}
+            </button>
+          )
+        })}
+      </div>
+      {(none || !remindersEnabled) && vendors.length > 0 && (
+        <p role="status" className="rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+          {remindersEnabled
+            ? 'Ingen leverantör är vald, så personalen får inga automatiska påminnelser.'
+            : 'Påminnelser till personalen är avstängt, så inget skickas automatiskt.'}
+        </p>
+      )}
+    </div>
+  )
+}
+
 // Texten i påminnelserna till personalen, en per språk. Fälten ({namn} …) fylls i när den skickas.
 function ReminderTextEditor({ settings }: { settings: FlowSettings }) {
   const update = useUpdateFlowSettings()
@@ -1092,7 +1137,7 @@ function OrderFlowTab() {
     if (!remindersEnabled) {
       const ok = await confirmDialog({
         title: 'Slå på påminnelser?',
-        message: `Den som beställer får ${macSms ? 'ett SMS från Macen' : 'en notis'} ${weekday.remind} (helg ${weekend.remind}) för leverantörer som saknas. ${weekday.check} (helg ${weekend.check}) påminns ansvarig och reserv om det som fortfarande saknas.${macSms && withPhone.length < active.length ? ` Telefonnummer saknas för ${active.length - withPhone.length} av ${active.length} i personalen.` : ''}`,
+        message: `Den som beställer får ${macSms ? 'ett SMS från Macen' : 'en notis'} ${weekday.remind} (helg ${weekend.remind}) när en order saknas från ${remindNames || 'en vald leverantör'}. ${weekday.check} (helg ${weekend.check}) påminns ansvarig och reserv om det som fortfarande saknas.${macSms && withPhone.length < active.length ? ` Telefonnummer saknas för ${active.length - withPhone.length} av ${active.length} i personalen.` : ''}`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -1168,6 +1213,9 @@ function OrderFlowTab() {
   const chefsStores = (locations ?? []).filter(l => l.chefsculinar_customer_id).map(l => l.name)
   const noArticle = (products ?? []).filter(p => p.active && isChefsVendor(p.vendor ?? '') && !p.chefsculinar_id).map(p => p.name)
 
+  // Leverantörerna som påminner personalen (ReminderVendors)
+  const remindNames = joinSwedish((vendors ?? []).filter(v => v.remind_staff).map(v => v.name))
+
   const active = (employees ?? []).filter(e => e.active)
   const withPush = active.filter(e => (pushCounts?.get(e.id) ?? 0) > 0)
   const withPhone = active.filter(e => phones?.has(e.id))
@@ -1204,8 +1252,9 @@ function OrderFlowTab() {
           <SwitchRow title="Påminnelser till personalen" on={remindersEnabled} disabled={update.isPending} onToggle={toggleReminders}>
             <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{macSms && `Telefonnummer: ${withPhone.length} av ${active.length} · `}Notiser i mobilen: {withPush.length} av {active.length}.</>}>
               <p>
-                Vid påminnelsetiden påminns den som beställer i dag, och vid kontrollen ansvarig och reserv, för
-                leverantörer som väntas men saknas.
+                Vid påminnelsetiden påminns den som beställer i dag, och vid kontrollen ansvarig och reserv, när en
+                väntad order saknas. {remindNames ? `Gäller ${remindNames}.` : 'Ingen leverantör är vald än.'} Välj
+                leverantörer längre ner.
               </p>
               <p>
                 {macSms
@@ -1359,6 +1408,10 @@ function OrderFlowTab() {
           </div>
         </Section>
       )}
+
+      <Section title="Påminn personalen om">
+        <ReminderVendors remindersEnabled={remindersEnabled} />
+      </Section>
 
       <Section title="Påminnelsens text">
         <ReminderTextEditor settings={data.settings} />

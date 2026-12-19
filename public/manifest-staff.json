@@ -1,7 +1,6 @@
 {
   "name": "Staff Orders",
   "short_name": "Orders",
-  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f8fafc",

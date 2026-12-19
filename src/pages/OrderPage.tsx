@@ -284,7 +284,8 @@ export default function OrderPage() {
     if (reminder.token) supabase.rpc('mark_reminder_opened', { p_token: reminder.token }).then(() => {}, () => {})
   }, [reminder.token])
 
-  // Läggs sidan på hemskärmen ska appen starta på personalsidan, inte i backoffice
+  // Läggs sidan på hemskärmen ska appen starta på just den här sidan, inte i backoffice.
+  // manifest-staff.json saknar start_url, så den sparade adressen blir sidans egen.
   useEffect(() => {
     const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
     if (!link) return

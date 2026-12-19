@@ -5,7 +5,16 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Staff Orders</title>
-    <link rel="manifest" href="/manifest.json" />
+    <script>
+      // The manifest is chosen before Safari reads it: backoffice starts on /admin/orders,
+      // every other page (e.g. /order/lager) is saved to the home screen as the page itself.
+      (function () {
+        var link = document.createElement('link')
+        link.rel = 'manifest'
+        link.href = location.pathname.indexOf('/admin') === 0 ? '/manifest.json' : '/manifest-staff.json'
+        document.head.appendChild(link)
+      })()
+    </script>
     <meta name="theme-color" content="#4f46e5" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

@@ -63,7 +63,7 @@ export default function DailyFlowBar({ settings, missing, waiting, duplicates, d
     if (turningOn && !settings.dryRun) {
       const ok = await confirmDialog({
         title: 'Slå på automatiskt utskick?',
-        message: 'Öppna ordrar utan flagga skickas till leverantörerna vid utskickstiden, eller leverantörens egen tid. Ordrar som kommer senare samma dag skickas för sig, 10 minuter efter att de lagts.',
+        message: 'Öppna ordrar utan flagga skickas till leverantörerna vid utskickstiden, eller leverantörens egen tid. Ordrar som kommer senare samma dag följer leverantörens inställning för sena ordrar: samlat vid sista tiden, för sig efter några minuter, eller med nästa dags utskick.',
         confirmLabel: 'Slå på',
       })
       if (!ok) return

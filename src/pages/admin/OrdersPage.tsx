@@ -455,7 +455,7 @@ export default function OrdersPage() {
       chefs: flow.settings.chefsAuto,
       tried: new Set((sendLog ?? []).filter(e => e.channel === 'chefs' && !e.auto).flatMap(e => e.order_ids)),
     }
-    // Ordrar som kom efter leverantörens utskick i dag: går för sig, tio minuter senare
+    // Ordrar som kom efter leverantörens utskick i dag: samlat vid sista tiden eller efter X minuter (vendors, migration 056)
     const autoExtra = planExtraSends({
       ...input,
       repeats: new Set(repeats.keys()),

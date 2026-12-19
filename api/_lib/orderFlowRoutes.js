@@ -10,16 +10,20 @@
 //     väntas och saknar både order och "ingen beställning". SMS från Macen om den är på och
 //     personen har ett nummer, annars push i mobilen (deliverNotice). Bara leverantörer med
 //     "Påminn personalen" på (vendors.remind_staff).
-//   - Vid kontrolltiden: det som fortfarande saknas påminns igen, till ansvarig och reserv.
+//   - Vid kontrolltiden: det som fortfarande saknas påminns igen, till ansvarig (och dagens
+//     beställare). Reserven får den bara när ordinarie inte jobbar i dag enligt schemat.
 //     Gick en påminnelse inte att skicka alls får backoffice en notis om vem.
+//   - Vid påminnelsetiden, om "Påminn dagen före" är på: ordinarie som jobbar i dag men är ledig
+//     i morgon får veta att morgondagens beställning ska läggas redan i dag (steget 'ahead').
 //   - Varje anrop: SMS till den som inte öppnat sin push inom 30 minuter (om det fortfarande saknas;
 //     bara om 46elks är påslaget, se SMS_FALLBACK_AVAILABLE).
 //   - Vid utskickstiden (fas 4): öppna ordrar skickas till leverantören, ett meddelande per
 //     leverantör (mail, eller SMS från Macen), eller i torrkörning sparas vad som skulle ha skickats
 //     (api/_lib/orderAutoSend.js). Sedan en sammanfattning till backoffice. Leverantörer med egen
 //     utskickstid (vendors.send_weekday/send_weekend) skickas på sin tid, som ett eget steg.
-//   - Varje anrop när ett utskick är gjort i dag: ordrar som kommit efteråt och väntat 10 minuter
-//     skickas för sig (runExtraSend), med en egen notis. Körs inte i samma anrop som ett vanligt
+//   - Varje anrop när ett utskick är gjort i dag: ordrar som kommit efteråt skickas vid leverantörens
+//     sista tid (samlat) eller efter leverantörens antal minuter (planExtraSends, migration 056),
+//     med en egen notis (runExtraSend). Körs inte i samma anrop som ett vanligt
 //     utskick: funktionen har 60 sekunder på sig, och nästa anrop kommer om fem minuter.
 //   - Varje anrop när SMS via Macen är på: notis om SMS som Macen skickat efter sammanfattningen,
 //     och SMS som Macen aldrig hämtade markeras som misslyckade. Gällde det en påminnelse går den
@@ -35,10 +39,10 @@
 
 import { requireAuth } from "./apiAuth.js";
 import {
-  loadFlowState, loadDay, waitingPairs, peopleFor, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
+  loadFlowState, loadDay, waitingPairs, peopleFor, aheadNotices, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
 import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, macSmsFollowUp } from "./orderAutoSend.js";
-import { inSendRun, planReminderNotices, remindedOnly, reminderRecipients, REMINDER_TEXT_MAX } from "./orderFlow.gen.js";
+import { inSendRun, planReminderNotices, remindedOnly, reminderRecipients, REMINDER_TEXT_MAX, AHEAD_STEP } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -58,6 +62,7 @@ export async function flowTick(req, res) {
       step: due.run,
       skipped: due.skip,
       notices: [],
+      ahead: state.aheadDue ? [] : null,
       sms: [],
       send: null,
       extra: null,
@@ -83,7 +88,7 @@ export async function flowTick(req, res) {
         result.extra = { error: err.message };
       }
     }
-    if (!due.run && !state.sms && !state.sendDue.steps.length) return res.status(200).json({ ...result, idle: !result.extra });
+    if (!due.run && !state.aheadDue && !state.sms && !state.sendDue.steps.length) return res.status(200).json({ ...result, idle: !result.extra });
 
     const ctx = await loadDay(now);
     result.schemaError = ctx.schemaError;
@@ -106,6 +111,24 @@ export async function flowTick(req, res) {
       } catch (err) {
         if (!dry) await finishRun(ctx.day, due.run, "failed", { error: err.message }).catch(() => {});
         throw err;
+      }
+    }
+
+    // Dagen före: går det fel (t.ex. schemat) stoppar det inte utskicket nedan
+    if (state.aheadDue && (dry || await claimRun(ctx.day, AHEAD_STEP))) {
+      try {
+        for (const n of await aheadNotices(ctx)) result.ahead.push(await deliverNotice(ctx, AHEAD_STEP, n, { dry }));
+        if (!dry) {
+          await finishRun(ctx.day, AHEAD_STEP, "done", {
+            notices: result.ahead.length,
+            sent: result.ahead.filter(n => n.status === "sent").length,
+            queued: result.ahead.filter(n => n.status === "queued").length,
+          });
+        }
+      } catch (err) {
+        console.error("[order-flow-tick] ahead", err);
+        result.ahead = { error: err.message };
+        if (!dry) await finishRun(ctx.day, AHEAD_STEP, "failed", { error: err.message }).catch(() => {});
       }
     }
 

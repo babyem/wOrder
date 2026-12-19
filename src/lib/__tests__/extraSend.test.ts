@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_FLOW_SETTINGS, extraSendSummary, findDuplicates, lateAutoSends, planExtraSends, stockholmClock, stockholmInstant,
+  DEFAULT_FLOW_SETTINGS, extraSendSummary, findDuplicates, lateAutoSends, lateRuleText, planExtraSends, stockholmClock, stockholmInstant,
   type AutoVendorInfo, type ExtraSendInput, type FlowSettings, type LastSend,
 } from '../orderFlow'
 import { cardAutoSendMap, sendsLater, vendorSendStatus } from '../autoSendCard'
@@ -14,9 +14,9 @@ const ON: FlowSettings = {
   ...DEFAULT_FLOW_SETTINGS, autoSend: true, dryRun: false, macSms: true, weekday: { remind: '10:00', check: '13:00', send: '19:30' },
 }
 const VENDORS: AutoVendorInfo[] = [
-  { id: 'kho', name: 'Kho', contacts: [{ type: 'phone', value: '0702' }], send_weekday: '13:30', send_weekend: '13:00' },
-  { name: 'FDC', contacts: [{ type: 'email', value: 'info@fdc.test' }] },
-  { name: 'Tingstad', contacts: [{ type: 'email', value: 'order@tingstad.test' }] },
+  { id: 'kho', name: 'Kho', contacts: [{ type: 'phone', value: '0702' }], send_weekday: '13:30', send_weekend: '13:00', extra_minutes: 10 },
+  { name: 'FDC', contacts: [{ type: 'email', value: 'info@fdc.test' }], extra_minutes: 10 },
+  { name: 'Tingstad', contacts: [{ type: 'email', value: 'order@tingstad.test' }], extra_minutes: 10 },
 ]
 const LAST: LastSend[] = [{ vendor_name: 'Kho', channel: 'sms', contact_value: '0702' }]
 const lax = product({ name: 'Lax Bowl', vendor: 'Kho' })
@@ -142,5 +142,41 @@ describe('extraSendSummary', () => {
       { vendor: 'Kho', status: 'held', reason: 'done', location: 'A' },
       { vendor: 'Kho', status: 'already' },
     ])).toBeNull()
+  })
+})
+
+describe('sena ordrar per leverantör', () => {
+  const withKho = (over: Partial<AutoVendorInfo>) => VENDORS.map(v => (v.name === 'Kho' ? { ...v, extra_minutes: null, ...over } : v))
+
+  it('sista tid: allt efter utskicket går samlat då', () => {
+    const vendors = withKho({ last_weekday: '17:30' })
+    const b = kho('b', '16:40', { locationName: 'Lets Grab' })
+    expect(short(run([kho('a', '14:10'), b], '16:45', { vendors }))).toEqual([['a', 'sms', '17:30'], ['b', 'sms', '17:30']])
+  })
+
+  it('en order efter sista tiden går inte i dag', () => {
+    const vendors = withKho({ last_weekday: '17:30' })
+    expect(short(run([kho('a', '14:10'), kho('b', '17:45', { locationName: 'Lets Grab' })], '17:50', { vendors }))).toEqual([['a', 'sms', '17:30']])
+    expect(run([kho('b', '17:45')], '17:50', { vendors })).toEqual([])
+  })
+
+  it('minuter och sista tid: för sig efter minuterna, senast vid sista tiden', () => {
+    const vendors = withKho({ extra_minutes: 30, last_weekday: '17:30' })
+    expect(short(run([kho('a', '14:02')], '14:05', { vendors }))).toEqual([['a', 'sms', '14:35']])
+    expect(short(run([kho('a', '17:20')], '17:22', { vendors }))).toEqual([['a', 'sms', '17:30']])
+    expect(run([kho('a', '17:40')], '17:42', { vendors })).toEqual([])
+  })
+
+  it('varken minuter eller sista tid: följer med nästa dag', () => {
+    expect(run([kho('a', '14:10')], '14:15', { vendors: withKho({}) })).toEqual([])
+    // Sista tid bara på helgen gäller inte en tisdag
+    expect(run([kho('a', '14:10')], '14:15', { vendors: withKho({ last_weekend: '17:30' }) })).toEqual([])
+  })
+
+  it('beskrivningen i Settings', () => {
+    expect(lateRuleText({ name: 'Kho' })).toBe('nästa dag')
+    expect(lateRuleText({ name: 'Kho', extra_minutes: 10 })).toBe('efter 10 min')
+    expect(lateRuleText({ name: 'Kho', last_weekday: '17:30', last_weekend: '15:00' })).toBe('samlat 17:30 · helg 15:00')
+    expect(lateRuleText({ name: 'Kho', extra_minutes: 15, last_weekday: '17:30', last_weekend: '17:30' })).toBe('efter 15 min, till 17:30')
   })
 })

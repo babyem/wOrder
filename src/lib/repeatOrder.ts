@@ -127,10 +127,12 @@ export interface ExtraOrderNote {
 /**
  * Det notisen om en ny order ska säga utöver varorna: extra beställning, samma varor igen, och
  * vad som händer när dagens utskick redan har gått (`plan` = planExtraSends för ordern). En post
- * per leverantör som det finns något att säga om.
+ * per leverantör som det finns något att säga om. `ran` = leverantörer vars utskick redan har gått
+ * i dag: finns ordern då inte i planen går den inte i dag (efter sista tiden, eller sena ordrar av).
  */
 export function extraOrderNotes(
   order: RepeatOrder, others: RepeatOrder[], plan: Pick<ExtraSend, 'vendor' | 'action' | 'reason' | 'at'>[],
+  ran: ReadonlySet<string> = new Set(),
 ): ExtraOrderNote[] {
   const vendors = [...new Set(order.items.map(effectiveVendor).filter((v): v is string => !!v))]
   return vendors.flatMap(vendor => {
@@ -143,6 +145,7 @@ export function extraOrderNotes(
       ...(sent.length ? [`Beställde även ${sent.map(e => e.at).join(' och ')}, redan skickat`] : []),
       ...(repeated.length ? [`Samma varor då: ${linesText(repeated)}`] : []),
       ...(next?.action === 'send' ? [`Skickas automatiskt ca ${stockholmClock(next.at)}`] : []),
+      ...(!next && ran.has(vendor) ? ['Kom efter dagens utskick: följer med i morgon om du inte skickar den för hand'] : []),
       // "Samma varor" står redan på raden ovanför
       ...(next?.action === 'hold' && holdsUnexpectedly(next.reason)
         ? [`Skickas inte av sig själv${next.reason === 'repeat' ? '' : ` (${AUTO_HOLD_TEXT[next.reason]})`}, kolla på tavlan`] : []),

@@ -53,6 +53,7 @@ export const STEP_TEXT: Record<ReminderNotice['step'], string> = {
   remind: 'Påminnelse',
   check: 'Kontroll',
   manual: 'Påminn nu',
+  ahead: 'Dagen före',
 }
 
 export const ROLE_TEXT: Record<ReminderNotice['role'], string> = {

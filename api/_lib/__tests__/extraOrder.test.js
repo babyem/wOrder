@@ -66,8 +66,8 @@ function mockWorld({ order = SECOND, others = [FIRST], settings = SETTINGS, item
     if (path.startsWith("order_flow_runs")) return json(ran ? [{ step: "send:v-kho", status: "done", started_at: "2026-12-15T12:30:01Z" }] : []);
     if (path.startsWith("vendors")) {
       return json([
-        { id: "v-kho", name: "Kho", contacts: [{ type: "phone", value: "0702" }], send_weekday: "13:30", send_weekend: "13:00" },
-        { id: "v-g", name: "Gården Malmö", contacts: [{ type: "email", value: "order@garden.test" }] },
+        { id: "v-kho", name: "Kho", contacts: [{ type: "phone", value: "0702" }], send_weekday: "13:30", send_weekend: "13:00", extra_minutes: 10 },
+        { id: "v-g", name: "Gården Malmö", contacts: [{ type: "email", value: "order@garden.test" }], extra_minutes: 10 },
       ]);
     }
     if (path === "rpc/vendor_last_sends") return json([{ vendor_name: "Kho", channel: "sms", contact_value: "0702" }]);

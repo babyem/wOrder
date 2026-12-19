@@ -71,7 +71,7 @@ function WaitingItem({ status, locationId, locationName, orderer, sendTime }: It
         </p>
       )}
       {sendTime && e?.usualTime && sendTime < e.usualTime && (
-        <p className="text-xs text-orange-700 dark:text-orange-300">Utskicket går {sendTime}, före den vanliga tiden. Kommer ordern senare skickas den för sig, 10 minuter efter att den lagts.</p>
+        <p className="text-xs text-orange-700 dark:text-orange-300">Utskicket går {sendTime}, före den vanliga tiden. Kommer ordern senare gäller leverantörens inställning för sena ordrar.</p>
       )}
       <div className="flex gap-1.5 pt-0.5">
         <button onClick={() => setReminding(true)} disabled={busy} className={btn}>Påminn</button>

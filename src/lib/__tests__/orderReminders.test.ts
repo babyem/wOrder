@@ -3,7 +3,7 @@ import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
   dueReminderStep, reminderRecipients, planReminderNotices, remindedOnly, type ReminderPeople,
   joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTemplateProblem, reminderTitle, DEFAULT_REMINDER_TEXTS, reminderPath, parseReminderParams,
-  toE164, findByName, smsFallbackDue, type SentReminderRow,
+  toE164, findByName, smsFallbackDue, type SentReminderRow, planAheadNotices, dueAheadStep, orderedAhead,
 } from '../orderFlow'
 import { groupReminders, reminderStatusText } from '../reminderLog'
 
@@ -71,8 +71,17 @@ describe('reminderRecipients', () => {
     expect(reminderRecipients('remind', people({}))).toEqual([])
   })
 
-  it('kontrollen går till ansvarig, reserv och dagens beställare', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Hai', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+  it('kontrollen går inte till reserven när ansvarig jobbar i dag', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Michelle', responsible: 'Michelle', reserve: 'Hai' }))).toEqual([
+      { name: 'Michelle', role: 'responsible' },
+    ])
+    expect(reminderRecipients('check', people({ orderer: 'Bao', regulars: ['Bao', 'Lan'] }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
+    ])
+  })
+
+  it('kontrollen går till ansvarig, reserv och dagens beställare när ansvarig är ledig', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Hai', regularOff: true, responsible: 'Bao', reserve: 'Lan' }))).toEqual([
       { name: 'Bao', role: 'responsible' },
       { name: 'Lan', role: 'reserve' },
       { name: 'Hai', role: 'orderer' },
@@ -80,14 +89,14 @@ describe('reminderRecipients', () => {
   })
 
   it('samma person påminns bara en gång', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Bao Nguyen', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+    expect(reminderRecipients('check', people({ orderer: 'Bao Nguyen', regularOff: true, responsible: 'Bao', reserve: 'Lan' }))).toEqual([
       { name: 'Bao', role: 'responsible' },
       { name: 'Lan', role: 'reserve' },
     ])
   })
 
   it('utan inställning är de två som oftast beställer ansvarig och reserv', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Hai', regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([
+    expect(reminderRecipients('check', people({ orderer: 'Hai', regularOff: true, regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([
       { name: 'Bao', role: 'responsible' },
       { name: 'Lan', role: 'reserve' },
       { name: 'Hai', role: 'orderer' },
@@ -95,7 +104,7 @@ describe('reminderRecipients', () => {
   })
 
   it('med inställd ansvarig men ingen reserv tas ingen reserv ur historiken', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Bao', responsible: 'Bao', regulars: ['Lan'] }))).toEqual([
+    expect(reminderRecipients('check', people({ orderer: 'Bao', regularOff: true, responsible: 'Bao', regulars: ['Lan'] }))).toEqual([
       { name: 'Bao', role: 'responsible' },
     ])
   })
@@ -315,5 +324,63 @@ describe('missedReminders', () => {
       title: '2 påminnelser gick inte iväg',
       body: 'Bao · Woso Triangeln: Kho (Macen är av)\nSu · Woso Triangeln: Kho (nummer och notiser saknas)',
     })
+  })
+})
+
+describe('påminnelsen dagen före', () => {
+  const shift = (name: string) => ({ name, start: '10:00', end: '20:00' })
+  const base = {
+    tomorrow: [{ locationId: 'L1', vendor: 'Easy Asia' }],
+    today: new Set<string>(),
+    regularFor: () => 'Michelle',
+    shiftsToday: () => [shift('Michelle'), shift('Hai')],
+    shiftsTomorrow: () => [shift('Hai')],
+  }
+
+  it('ordinarie som jobbar i dag men är ledig i morgon får en notis', () => {
+    expect(planAheadNotices(base)).toEqual([
+      { locationId: 'L1', recipient: 'Michelle', items: [{ vendor: 'Easy Asia', role: 'responsible' }] },
+    ])
+  })
+
+  it('ingen notis när ordinarie jobbar i morgon, eller är ledig i dag', () => {
+    expect(planAheadNotices({ ...base, shiftsTomorrow: () => [shift('Michelle Tran')] })).toEqual([])
+    expect(planAheadNotices({ ...base, shiftsToday: () => [shift('Hai')] })).toEqual([])
+  })
+
+  it('ingen notis när schemat inte säger något säkert', () => {
+    expect(planAheadNotices({ ...base, shiftsTomorrow: () => null })).toEqual([])
+    expect(planAheadNotices({ ...base, shiftsTomorrow: () => [] })).toEqual([])
+    expect(planAheadNotices({ ...base, shiftsToday: () => null })).toEqual([])
+  })
+
+  it('ingen notis när leverantören väntas eller redan är beställd i dag', () => {
+    expect(planAheadNotices({ ...base, today: new Set(['L1|Easy Asia']) })).toEqual([])
+  })
+
+  it('körs vid påminnelsetiden, en gång, bara när brytaren är på', () => {
+    const on: FlowSettings = { ...ON, remindDayBefore: true }
+    expect(dueAheadStep(on, at(MONDAY, '10:05'), new Set())).toBe(true)
+    expect(dueAheadStep(on, at(MONDAY, '09:55'), new Set())).toBe(false)
+    expect(dueAheadStep(on, at(MONDAY, '10:35'), new Set())).toBe(false)
+    expect(dueAheadStep(on, at(MONDAY, '10:05'), new Set(['ahead']))).toBe(false)
+    expect(dueAheadStep(ON, at(MONDAY, '10:05'), new Set())).toBe(false)
+  })
+
+  it('texten säger att beställningen ska läggas i dag', () => {
+    expect(reminderText({
+      kind: 'ahead', vendors: ['Easy Asia'], recipient: 'Michelle Tran', locationName: 'Izakai Emporia',
+      language: 'sv', deadline: null, texts: { sv: 'Egen text {namn}', vi: null },
+    })).toBe('Hej Michelle! Du jobbar inte i morgon, men Easy Asia ska beställas i morgon. Lägg beställningen redan i dag.')
+  })
+
+  it('en order i går efter notisen räknas som dagens', () => {
+    const order = (created_at: string, vendor: string, status = 'pending') =>
+      ({ location_id: 'L1', created_at, status, deleted_at: null, items: [{ vendor_override: null, product: { vendor } }] })
+    const rows = [{ location_id: 'L1', vendor: 'Easy Asia' }]
+    expect([...orderedAhead(rows, [order('2026-12-18T14:00:00Z', 'Easy Asia')], '2026-12-19')]).toEqual(['L1|Easy Asia'])
+    expect(orderedAhead(rows, [order('2026-12-18T14:00:00Z', 'Kho')], '2026-12-19').size).toBe(0)
+    expect(orderedAhead(rows, [order('2026-12-17T14:00:00Z', 'Easy Asia')], '2026-12-19').size).toBe(0)
+    expect(orderedAhead(rows, [order('2026-12-18T14:00:00Z', 'Easy Asia', 'stopped')], '2026-12-19').size).toBe(0)
   })
 })

@@ -12,6 +12,7 @@ import {
   DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
   resolveRestaurant, reminderText, reminderTitle, reminderSms, reminderTextFromSms, reminderDeadline, reminderPath, toE164, findByName, smsFallbackDue,
   SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSends, planExtraSends, stockholmInstant,
+  dueAheadStep, planAheadNotices, orderedAhead, remindedOnly, addDays,
 } from "./orderFlow.gen.js";
 
 const APP_URL = (process.env.PUBLIC_APP_URL || "https://worder.woso.se").replace(/\/$/, "");
@@ -31,6 +32,7 @@ export function settingsFromRow(r) {
     macSms: r.mac_sms ?? false,
     chefsAuto: r.chefs_auto ?? false,
     reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
+    remindDayBefore: r.remind_day_before ?? false,
     timesChangedAt: r.times_changed_at ?? null,
   };
 }
@@ -42,7 +44,7 @@ export function smsEnabled(settings) {
 
 /**
  * Det lilla som behövs för att avgöra om klockan har något att göra: inställningarna, dagens
- * körda steg och leverantörerna med egen utskickstid (tre små frågor). Resten (loadDay) hämtas
+ * körda steg och leverantörernas tider (tre små frågor). Resten (loadDay) hämtas
  * bara när ett steg faktiskt ska köras. Går tiderna inte att läsa avbryts anropet: annars hade
  * en leverantör med egen tid kunnat följa med i det vanliga utskicket.
  */
@@ -52,13 +54,14 @@ export async function loadFlowState(now = new Date()) {
     sbSelect("order_automation_settings", "select=*&id=eq.1"),
     sbSelect("order_flow_runs", `select=step,status,started_at&day=eq.${day}`),
     sbSelect("vendors",
-      "select=id,name,send_weekday,send_weekend,send_changed_at&or=(send_weekday.not.is.null,send_weekend.not.is.null)"),
+      "select=id,name,send_weekday,send_weekend,send_changed_at,last_weekday,last_weekend,extra_minutes"),
   ]);
   const settings = settingsFromRow(settingsRows[0]);
   const handled = new Set(runs.map(r => r.step));
   const due = dueReminderStep(settings, now, handled, settings.timesChangedAt);
   const sendDue = dueSends(settings, now, handled, settings.timesChangedAt, sendTimes);
-  return { day, now, settings, runs: sendRuns(runs), due, sendDue, sendTimes, sms: smsEnabled(settings) };
+  const aheadDue = dueAheadStep(settings, now, handled, settings.timesChangedAt);
+  return { day, now, settings, runs: sendRuns(runs), due, aheadDue, sendDue, sendTimes, sms: smsEnabled(settings) };
 }
 
 /** Dagens gjorda utskick: steg → när det kördes. Ett utskick som avbröts räknas inte. */
@@ -117,7 +120,7 @@ export async function loadDay(now = new Date()) {
   const day = stockholmDay(now);
   const since = encodeURIComponent(new Date(now.getTime() - 36 * 3600_000).toISOString());
   const [
-    settingsRows, locations, employees, contacts, subs, activity, configs, locSettings, orderers, orders, gaps, runs, sendTimes,
+    settingsRows, locations, employees, contacts, subs, activity, configs, locSettings, orderers, orders, gaps, runs, sendTimes, aheadRows,
   ] = await Promise.all([
     sbSelect("order_automation_settings", "select=*&id=eq.1"),
     sbSelect("locations", "select=id,name&order=name"),
@@ -135,6 +138,8 @@ export async function loadDay(now = new Date()) {
     // Vilka leverantörer som påminner personalen, och tiden i påminnelsens text. Går de inte att
     // läsa avbryts anropet innan steget är taget, och klockan försöker igen om fem minuter.
     sbSelect("vendors", "select=id,name,send_weekday,send_weekend,remind_staff"),
+    // Gårdagens påminnelser dagen före: det som då beställdes i förväg saknas inte i dag
+    sbSelect("order_reminders", `select=location_id,vendor&step=eq.ahead&day=eq.${addDays(day, -1)}`),
   ]);
 
   let schema = null;
@@ -142,12 +147,17 @@ export async function loadDay(now = new Date()) {
   try { schema = await loadSchemaDay(day); } catch (err) { schemaError = err.message; }
 
   const locSettingById = new Map(locSettings.map(s => [s.location_id, s]));
-  const shifts = new Map();
-  for (const loc of locations) {
-    const s = locSettingById.get(loc.id);
-    const r = schema ? resolveRestaurant(loc.name, schema.restaurants, s?.schema_mode ?? "auto", s?.schema_restaurant_id ?? null) : null;
-    shifts.set(loc.id, r ? (schema.byRestaurant.get(r.id) ?? []) : null);
-  }
+  // Butikens pass en dag enligt schemat; null = butiken finns inte i schemat (eller schemat gick inte att läsa)
+  const shiftsFrom = sch => {
+    const map = new Map();
+    for (const loc of locations) {
+      const s = locSettingById.get(loc.id);
+      const r = sch ? resolveRestaurant(loc.name, sch.restaurants, s?.schema_mode ?? "auto", s?.schema_restaurant_id ?? null) : null;
+      map.set(loc.id, r ? (sch.byRestaurant.get(r.id) ?? []) : null);
+    }
+    return map;
+  };
+  const shifts = shiftsFrom(schema);
 
   const regulars = new Map();
   for (const r of orderers) regulars.set(r.location_id, [...(regulars.get(r.location_id) ?? []), r.employee_name]);
@@ -177,9 +187,14 @@ export async function loadDay(now = new Date()) {
     locSettingById,
     regulars,
     orders,
-    hiddenGaps: new Set(gaps.map(g => `${g.location_id}|${g.vendor}`)),
+    hiddenGaps: new Set([
+      ...gaps.map(g => `${g.location_id}|${g.vendor}`),
+      ...orderedAhead(aheadRows, orders, day),
+    ]),
     runs,
     shifts,
+    // Morgondagens pass, för påminnelsen dagen före. Hämtas bara när den ska köras (aheadNotices).
+    loadShiftsTomorrow: async () => shiftsFrom(await loadSchemaDay(addDays(day, 1))),
     schemaPeople: schema?.people ?? [],
     schemaError,
   };
@@ -211,7 +226,39 @@ export function peopleFor(ctx, locationId, vendor) {
   );
   const regulars = ctx.regulars.get(locationId) ?? [];
   const pick = pickOrderer({ responsible, reserve, regulars, shifts: ctx.shifts.get(locationId) ?? null });
-  return { orderer: pick.name, responsible, reserve, regulars };
+  return { orderer: pick.name, regularOff: pick.regularOff, responsible, reserve, regulars };
+}
+
+/**
+ * Påminnelserna dagen före: det som väntas i morgon (bara leverantörer med "Påminn personalen"
+ * på) där ordinarie jobbar i dag men är ledig i morgon. Läser morgondagens schema; går det inte
+ * att läsa kastas felet och steget markeras som misslyckat.
+ */
+export async function aheadNotices(ctx) {
+  const tomorrowDay = addDays(ctx.day, 1);
+  const tomorrow = remindedOnly(
+    resolveExpectations(ctx.activity, tomorrowDay, ctx.expectConfigs).map(e => ({ locationId: e.locationId, vendor: e.vendor })),
+    ctx.sendTimes,
+  );
+  if (!tomorrow.length) return [];
+  const columns = buildColumns({
+    locationIds: ctx.locations.map(l => l.id),
+    orders: ctx.orders,
+    expectations: resolveExpectations(ctx.activity, ctx.day, ctx.expectConfigs),
+    hiddenGaps: new Set(),
+    duplicates: [],
+    today: ctx.day,
+  });
+  // Väntas eller är redan beställt (eller avböjt) i dag
+  const today = new Set([...columns.values()].flatMap(c => c.vendors.map(v => `${c.locationId}|${v.vendor}`)));
+  const shiftsTomorrow = await ctx.loadShiftsTomorrow();
+  return planAheadNotices({
+    tomorrow,
+    today,
+    regularFor: (l, v) => { const p = peopleFor(ctx, l, v); return p.responsible || p.regulars[0] || null; },
+    shiftsToday: l => ctx.shifts.get(l) ?? null,
+    shiftsTomorrow: l => shiftsTomorrow.get(l) ?? null,
+  });
 }
 
 /** wOrder-personen bakom ett namn (butikens personal först), deras push-enheter, telefon och språk. */

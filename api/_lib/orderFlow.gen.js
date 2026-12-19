@@ -454,7 +454,7 @@ function findRepeats(orders) {
   }
   return out;
 }
-function extraOrderNotes(order, others, plan) {
+function extraOrderNotes(order, others, plan, ran = /* @__PURE__ */ new Set()) {
   const vendors = [...new Set(order.items.map(effectiveVendor).filter((v) => !!v))];
   return vendors.flatMap((vendor) => {
     const lines = linesTo(order, vendor);
@@ -466,6 +466,7 @@ function extraOrderNotes(order, others, plan) {
       ...sent.length ? [`Beställde även ${sent.map((e) => e.at).join(" och ")}, redan skickat`] : [],
       ...repeated.length ? [`Samma varor då: ${linesText(repeated)}`] : [],
       ...next?.action === "send" ? [`Skickas automatiskt ca ${stockholmClock(next.at)}`] : [],
+      ...!next && ran.has(vendor) ? ["Kom efter dagens utskick: följer med i morgon om du inte skickar den för hand"] : [],
       // "Samma varor" står redan på raden ovanför
       ...next?.action === "hold" && holdsUnexpectedly(next.reason) ? [`Skickas inte av sig själv${next.reason === "repeat" ? "" : ` (${AUTO_HOLD_TEXT[next.reason]})`}, kolla på tavlan`] : []
     ];
@@ -884,7 +885,8 @@ var DEFAULT_FLOW_SETTINGS = {
   smsFallback: false,
   macSms: false,
   chefsAuto: false,
-  reminderTexts: { sv: null, vi: null }
+  reminderTexts: { sv: null, vi: null },
+  remindDayBefore: false
 };
 var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validateTimes(t) {
@@ -942,6 +944,15 @@ function dueReminderStep(settings, now, handled, timesChangedAt = null) {
   if (!due.length) return { run: null, skip: [] };
   return { run: due[due.length - 1], skip: due.slice(0, -1) };
 }
+var AHEAD_STEP = "ahead";
+function dueAheadStep(settings, now, handled, timesChangedAt = null) {
+  if (!settings.remindersEnabled || !settings.remindDayBefore || handled.has(AHEAD_STEP)) return false;
+  const today = stockholmDay(now);
+  const nowMin = toMinutes(stockholmClock(now));
+  const t = toMinutes(timesFor(settings, today).remind);
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1;
+  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t;
+}
 function reminderRecipients(kind, p) {
   if (kind !== "check") {
     const name = p.orderer || p.responsible || p.regulars[0] || null;
@@ -954,7 +965,7 @@ function reminderRecipients(kind, p) {
     if (name && !list.some((r) => sameName(r.name, name))) list.push({ name, role });
   };
   add(responsible, "responsible");
-  add(reserve, "reserve");
+  if (p.regularOff) add(reserve, "reserve");
   add(p.orderer, "orderer");
   return list;
 }
@@ -976,6 +987,34 @@ function planReminderNotices(kind, waiting, peopleFor) {
   }
   for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, "sv"));
   return notices;
+}
+function planAheadNotices({ tomorrow, today, regularFor, shiftsToday, shiftsTomorrow }) {
+  const notices = [];
+  for (const { locationId, vendor } of tomorrow) {
+    if (today.has(pairKey(locationId, vendor))) continue;
+    const regular = regularFor(locationId, vendor);
+    const now = shiftsToday(locationId);
+    const next = shiftsTomorrow(locationId);
+    if (!regular || !now || !next?.length) continue;
+    if (!now.some((s) => sameName(s.name, regular)) || next.some((s) => sameName(s.name, regular))) continue;
+    let n = notices.find((x) => x.locationId === locationId && normalizeName(x.recipient) === normalizeName(regular));
+    if (!n) {
+      n = { locationId, recipient: regular, items: [] };
+      notices.push(n);
+    }
+    if (!n.items.some((i) => i.vendor === vendor)) n.items.push({ vendor, role: "responsible" });
+  }
+  for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, "sv"));
+  return notices;
+}
+function orderedAhead(aheadRows, orders, today) {
+  const yesterday = addDays(today, -1);
+  const covered = /* @__PURE__ */ new Set();
+  for (const r of aheadRows) {
+    const hit = orders.some((o) => o.location_id === r.location_id && !o.deleted_at && o.status !== "stopped" && stockholmDay(o.created_at) === yesterday && o.items.some((i) => (i.vendor_override ?? i.product?.vendor ?? null) === r.vendor));
+    if (hit) covered.add(pairKey(r.location_id, r.vendor));
+  }
+  return covered;
 }
 function joinNames(list, and) {
   if (list.length <= 1) return list[0] ?? "";
@@ -1007,6 +1046,10 @@ var DEFAULT_CHECK_TEXTS = {
   sv: "Hej {namn}! {leverantör} saknas fortfarande i dag. Beställ {när} {ingen}.",
   vi: "Hej {namn}! Hôm nay vẫn chưa có đơn cho {leverantör}. Đặt {när} {ingen}."
 };
+var AHEAD_REMINDER_TEXTS = {
+  sv: "Hej {namn}! Du jobbar inte i morgon, men {leverantör} ska beställas i morgon. Lägg beställningen redan i dag.",
+  vi: "Hej {namn}! Ngày mai bạn không đi làm, nhưng ngày mai cần đặt hàng {leverantör}. Hãy đặt luôn trong hôm nay."
+};
 var normalizeField = (field) => field.normalize("NFC").toLowerCase();
 function reminderTemplateProblem(template) {
   const text = template.trim();
@@ -1026,14 +1069,14 @@ function reminderText({ kind, vendors, recipient, locationName, language, deadli
     "{när}": deadline ? `${vi ? "trước" : "före"} ${deadline}` : vi ? "ngay" : "nu",
     "{ingen}": canSkip ? `${vi ? "hoặc bấm" : "eller tryck"} "Ingen beställning"` : ""
   };
-  const template = texts[language] ?? (kind === "check" ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language];
+  const template = kind === "ahead" ? AHEAD_REMINDER_TEXTS[language] : texts[language] ?? (kind === "check" ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language];
   return template.replace(/([ \t]*)(\{[^{}]*\})/g, (all, space, field) => {
     const value = values[normalizeField(field)];
     if (value === void 0) return all;
     return value && space + value;
   }).trim();
 }
-var reminderTitle = (kind, locationName) => kind === "check" ? `Saknas fortfarande · ${locationName}` : `Dags att beställa · ${locationName}`;
+var reminderTitle = (kind, locationName) => kind === "check" ? `Saknas fortfarande · ${locationName}` : kind === "ahead" ? `Beställ redan i dag · ${locationName}` : `Dags att beställa · ${locationName}`;
 var reminderSms = (text, url) => `${text.trim()}
 ${url}`;
 var reminderTextFromSms = (body) => body.replace(/\s*https?:\/\/\S+\s*$/, "").trim();
@@ -1122,6 +1165,14 @@ function stockholmInstant(day, time) {
     t += wanted - Date.UTC(ly, lm - 1, ld, lh, lmi);
   }
   return new Date(t);
+}
+var lastTimeFor = (vendor, day) => (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null;
+var EXTRA_MINUTES_MIN = 5;
+var EXTRA_MINUTES_MAX = 240;
+function lateRuleText(v) {
+  const last = v.last_weekday && v.last_weekend ? v.last_weekday === v.last_weekend ? v.last_weekday : `${v.last_weekday} · helg ${v.last_weekend}` : v.last_weekday ? `${v.last_weekday} vardag` : v.last_weekend ? `${v.last_weekend} helg` : null;
+  if (v.extra_minutes != null) return `efter ${v.extra_minutes} min${last ? `, till ${last}` : ""}`;
+  return last ? `samlat ${last}` : "nästa dag";
 }
 var ownSendTime = (vendor, day) => (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null;
 function ownTimesText(v) {
@@ -1286,12 +1337,29 @@ function planExtraSends(input, { settings, now, runs }) {
     since: (v) => new Date(ranAt(v).getTime() - JUST_BEFORE_MS),
     include: (v) => runs.has(sendStepKey(byName.get(v), today))
   });
+  const tick = (ms) => Math.ceil(ms / TICK_MS) * TICK_MS;
+  const lastAt = (vendor) => {
+    const t = lastTimeFor(byName.get(vendor), today);
+    return t ? stockholmInstant(today, t).getTime() : null;
+  };
+  const inTime = plan.filter((d) => {
+    const last = lastAt(d.vendor);
+    if (last !== null) return created.get(d.orderId) <= last;
+    return byName.get(d.vendor)?.extra_minutes != null;
+  });
   const newest = /* @__PURE__ */ new Map();
-  for (const d of plan) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)));
-  return plan.map((d) => ({
+  for (const d of inTime) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)));
+  const goesAt = (vendor) => {
+    const last = lastAt(vendor);
+    const minutes = byName.get(vendor)?.extra_minutes;
+    if (minutes == null) return tick(last);
+    const soon = tick(newest.get(vendor) + minutes * 6e4);
+    return last !== null ? Math.min(soon, tick(last)) : soon;
+  };
+  return inTime.map((d) => ({
     ...d,
     ...d.action === "send" && input.repeats.has(`${d.orderId}|${d.vendor}`) && { action: "hold", reason: "repeat", channel: null, contact: null, contactLabel: null },
-    at: new Date(Math.ceil((newest.get(d.vendor) + EXTRA_WAIT_MINUTES * 6e4) / TICK_MS) * TICK_MS)
+    at: new Date(goesAt(d.vendor))
   })).filter((d) => stockholmDay(d.at) === today && now.getTime() < d.at.getTime() + STEP_GRACE_MINUTES * 6e4);
 }
 function lateAutoSends(input, opts) {
@@ -1363,10 +1431,14 @@ function autoSendSummary(c, dryRun, vendors = []) {
   };
 }
 export {
+  AHEAD_REMINDER_TEXTS,
+  AHEAD_STEP,
   AUTO_HOLD_TEXT,
   DEFAULT_FLOW_SETTINGS,
   DEFAULT_REMINDER_TEXTS,
   EXPECT_DEFAULTS,
+  EXTRA_MINUTES_MAX,
+  EXTRA_MINUTES_MIN,
   EXTRA_WAIT_MINUTES,
   HISTORY_SIZE,
   MONDAY_FIRST,
@@ -1388,6 +1460,7 @@ export {
   buildColumns,
   chefsErrorIsUnclear,
   chefsOrder,
+  dueAheadStep,
   dueReminderStep,
   dueSendStep,
   dueSends,
@@ -1408,17 +1481,21 @@ export {
   inSendRun,
   isWeekend,
   joinSwedish,
+  lastTimeFor,
   lateAutoSends,
+  lateRuleText,
   matchRestaurant,
   missedReminders,
   normPhone,
   normalizeName,
   orderEmail,
+  orderedAhead,
   ownSendTime,
   ownTimesText,
   pairStats,
   parseReminderParams,
   pickOrderer,
+  planAheadNotices,
   planAutoSend,
   planDuplicateMerge,
   planDuplicateRemove,

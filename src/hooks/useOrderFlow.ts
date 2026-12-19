@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import {
-  DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay,
+  DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay, addDays, orderedAhead, stockholmInstant,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
   type FlowSettings, type ReminderLanguage, type SchemaMode, type ShiftInfo,
   type LastSend, type SendChannel,
@@ -33,6 +33,7 @@ interface SettingsRow {
   chefs_auto?: boolean
   reminder_text_sv?: string | null
   reminder_text_vi?: string | null
+  remind_day_before?: boolean
   times_changed_at?: string | null
 }
 
@@ -47,6 +48,7 @@ const fromRow = (r: SettingsRow): FlowSettings => ({
   macSms: r.mac_sms ?? false,
   chefsAuto: r.chefs_auto ?? false,
   reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
+  remindDayBefore: r.remind_day_before ?? false,
 })
 
 const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
@@ -59,6 +61,7 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
   ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
   ...(s.macSms !== undefined && { mac_sms: s.macSms }),
   ...(s.chefsAuto !== undefined && { chefs_auto: s.chefsAuto }),
+  ...(s.remindDayBefore !== undefined && { remind_day_before: s.remindDayBefore }),
   ...(s.reminderTexts && { reminder_text_sv: s.reminderTexts.sv, reminder_text_vi: s.reminderTexts.vi }),
   // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
   ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
@@ -142,7 +145,21 @@ export function useHiddenGapsToday() {
     queryFn: async (): Promise<Set<string>> => {
       const { data, error } = await supabase.from('order_gap_dismissals').select('location_id, vendor').eq('day', today)
       if (error) return new Set()
-      return new Set((data ?? []).map(r => `${r.location_id}|${r.vendor}`))
+      const hidden = new Set((data ?? []).map(r => `${r.location_id}|${r.vendor}`))
+      // Beställt i förväg i går efter påminnelsen dagen före: saknas inte i dag (orderedAhead)
+      const yesterday = addDays(today, -1)
+      const { data: ahead } = await supabase.from('order_reminders').select('location_id, vendor').eq('step', 'ahead').eq('day', yesterday)
+      if (ahead?.length) {
+        const { data: orders } = await supabase.from('orders')
+          .select('location_id, created_at, status, deleted_at, items:order_items(vendor_override, product:products(vendor))')
+          .is('deleted_at', null)
+          .in('location_id', [...new Set(ahead.map(r => r.location_id as string))])
+          .gte('created_at', stockholmInstant(yesterday, '00:00').toISOString())
+          .lt('created_at', stockholmInstant(today, '00:00').toISOString())
+        type Row = Parameters<typeof orderedAhead>[1][number]
+        for (const key of orderedAhead(ahead, (orders ?? []) as unknown as Row[], today)) hidden.add(key)
+      }
+      return hidden
     },
     refetchInterval: 60_000,
   })
@@ -365,7 +382,7 @@ export const REMINDER_LOG_KEY = ['order-reminders'] as const
 export interface ReminderLogEntry {
   id: string
   day: string
-  step: 'remind' | 'check' | 'manual'
+  step: 'remind' | 'check' | 'manual' | 'ahead'
   location_id: string
   vendor: string
   employee_id: string | null

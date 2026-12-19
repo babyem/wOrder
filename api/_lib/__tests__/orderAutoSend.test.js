@@ -35,8 +35,8 @@ const ORDER_2 = {
   items: [item(product("Tomat", "Gården Malmö"), 3), item(product("Ris", "Kho"), 2)],
 };
 const VENDORS = [
-  { name: "Gården Malmö", contacts: [{ type: "email", value: "order@garden.test" }, { type: "phone", value: "0701" }] },
-  { name: "Kho", contacts: [{ type: "email", value: "kho@test" }, { type: "phone", value: "0702" }] },
+  { name: "Gården Malmö", contacts: [{ type: "email", value: "order@garden.test" }, { type: "phone", value: "0701" }], extra_minutes: 10 },
+  { name: "Kho", contacts: [{ type: "email", value: "kho@test" }, { type: "phone", value: "0702" }], extra_minutes: 10 },
 ];
 const LAST = [
   { vendor_name: "Gården Malmö", channel: "email", contact_value: "order@garden.test" },

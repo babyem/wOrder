@@ -762,6 +762,8 @@ export interface FlowSettings {
   chefsAuto: boolean
   /** Egen text i påminnelserna per språk, null = standardtexten (DEFAULT_REMINDER_TEXTS) */
   reminderTexts: Record<ReminderLanguage, string | null>
+  /** Dagen före: ordinarie som är ledig i morgon får veta att beställningen ska läggas redan i dag */
+  remindDayBefore: boolean
 }
 
 export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
@@ -775,6 +777,7 @@ export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
   macSms: false,
   chefsAuto: false,
   reminderTexts: { sv: null, vi: null },
+  remindDayBefore: false,
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -860,7 +863,8 @@ export const SMS_AFTER_MINUTES = 30
 export const SMS_FALLBACK_AVAILABLE = false
 
 export type ReminderStep = 'remind' | 'check'
-export type ReminderKind = ReminderStep | 'manual'
+/** 'ahead' = dagen före, till ordinarie som är ledig i morgon (planAheadNotices) */
+export type ReminderKind = ReminderStep | 'manual' | 'ahead'
 export type ReminderRole = 'orderer' | 'responsible' | 'reserve'
 
 export interface DueReminder {
@@ -893,9 +897,30 @@ export function dueReminderStep(
   return { run: due[due.length - 1], skip: due.slice(0, -1) }
 }
 
+/** Steget i order_flow_runs för påminnelsen dagen före */
+export const AHEAD_STEP = 'ahead'
+
+/**
+ * Ska påminnelsen dagen före köras nu? Samma tid som dagens påminnelse, och samma regler som
+ * dueReminderStep: en gång per dag, STEP_GRACE_MINUTES framåt, och en tid som ändrats i dag efter
+ * att den passerat väntar till i morgon.
+ */
+export function dueAheadStep(
+  settings: FlowSettings, now: Date, handled: ReadonlySet<string>, timesChangedAt: Date | string | null = null,
+): boolean {
+  if (!settings.remindersEnabled || !settings.remindDayBefore || handled.has(AHEAD_STEP)) return false
+  const today = stockholmDay(now)
+  const nowMin = toMinutes(stockholmClock(now))
+  const t = toMinutes(timesFor(settings, today).remind)
+  const changedMin = timesChangedAt && stockholmDay(timesChangedAt) === today ? toMinutes(stockholmClock(timesChangedAt)) : -1
+  return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t
+}
+
 export interface ReminderPeople {
   /** Den som beställer i dag enligt pickOrderer */
   orderer: string | null
+  /** Ordinarie (ansvarig, annars den som oftast beställer) jobbar inte i dag enligt schemat (pickOrderer) */
+  regularOff?: boolean
   /** Inställd ansvarig och reserv (responsibleFor) */
   responsible: string | null
   reserve: string | null
@@ -907,8 +932,9 @@ export interface ReminderRecipient { name: string; role: ReminderRole }
 
 /**
  * Vem som får en påminnelse. Vid påminnelsetiden (och "Påminn nu") den som beställer i dag.
- * Vid kontrollen ansvarig och reserv (utan inställning: de två som oftast beställer) och
- * dessutom dagens beställare, om det är någon annan.
+ * Vid kontrollen ansvarig (utan inställning: den som oftast beställer) och dagens beställare, om
+ * det är någon annan. Reserven (utan inställning: nästa som brukar beställa) får den bara när
+ * ordinarie inte jobbar i dag enligt schemat.
  */
 export function reminderRecipients(kind: ReminderKind, p: ReminderPeople): ReminderRecipient[] {
   if (kind !== 'check') {
@@ -922,7 +948,7 @@ export function reminderRecipients(kind: ReminderKind, p: ReminderPeople): Remin
     if (name && !list.some(r => sameName(r.name, name))) list.push({ name, role })
   }
   add(responsible, 'responsible')
-  add(reserve, 'reserve')
+  if (p.regularOff) add(reserve, 'reserve')
   add(p.orderer, 'orderer')
   return list
 }
@@ -968,6 +994,69 @@ export function planReminderNotices(
   }
   for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, 'sv'))
   return notices
+}
+
+export interface AheadInput {
+  /** Det som väntas i morgon (resolveExpectations för morgondagen, bara leverantörer som påminner) */
+  tomorrow: { locationId: string; vendor: string }[]
+  /** Par (pairKey) som väntas i dag, eller redan har en order i dag */
+  today: ReadonlySet<string>
+  /** Ordinarie för paret: inställd ansvarig, annars den som oftast beställer */
+  regularFor: (locationId: string, vendor: string) => string | null
+  /** Butikens pass i dag och i morgon; null = butiken finns inte i schemat */
+  shiftsToday: (locationId: string) => ShiftInfo[] | null
+  shiftsTomorrow: (locationId: string) => ShiftInfo[] | null
+}
+
+/**
+ * Påminnelsen dagen före: ordinarie jobbar i dag men inte i morgon, och i morgon väntas en
+ * beställning. Hen får veta det i dag och kan lägga den direkt. En notis per person och butik.
+ *
+ * Ingen notis när schemat inte säger något säkert (butiken saknas i schemat, eller morgondagen
+ * har inga pass inlagda), eller när leverantören väntas eller redan är beställd i dag: då är
+ * dagens order just dagens.
+ */
+export function planAheadNotices({ tomorrow, today, regularFor, shiftsToday, shiftsTomorrow }: AheadInput): ReminderNotice[] {
+  const notices: ReminderNotice[] = []
+  for (const { locationId, vendor } of tomorrow) {
+    if (today.has(pairKey(locationId, vendor))) continue
+    const regular = regularFor(locationId, vendor)
+    const now = shiftsToday(locationId)
+    const next = shiftsTomorrow(locationId)
+    if (!regular || !now || !next?.length) continue
+    if (!now.some(s => sameName(s.name, regular)) || next.some(s => sameName(s.name, regular))) continue
+    let n = notices.find(x => x.locationId === locationId && normalizeName(x.recipient) === normalizeName(regular))
+    if (!n) {
+      n = { locationId, recipient: regular, items: [] }
+      notices.push(n)
+    }
+    if (!n.items.some(i => i.vendor === vendor)) n.items.push({ vendor, role: 'responsible' })
+  }
+  for (const n of notices) n.items.sort((a, b) => a.vendor.localeCompare(b.vendor, 'sv'))
+  return notices
+}
+
+/**
+ * Par som redan är beställda i förväg: i går fick ordinarie påminnelsen dagen före (`aheadRows`
+ * = gårdagens rader i order_reminders med steget 'ahead'), och samma dag lades en order till
+ * leverantören. De räknas inte som saknade i dag, så reserven får ingen påminnelse.
+ */
+export function orderedAhead(
+  aheadRows: { location_id: string; vendor: string }[],
+  orders: {
+    location_id: string; created_at: string; status: string; deleted_at?: string | null
+    items: { vendor_override?: string | null; product?: { vendor?: string | null } | null }[]
+  }[],
+  today: string,
+): Set<string> {
+  const yesterday = addDays(today, -1)
+  const covered = new Set<string>()
+  for (const r of aheadRows) {
+    const hit = orders.some(o => o.location_id === r.location_id && !o.deleted_at && o.status !== 'stopped'
+      && stockholmDay(o.created_at) === yesterday && o.items.some(i => (i.vendor_override ?? i.product?.vendor ?? null) === r.vendor))
+    if (hit) covered.add(pairKey(r.location_id, r.vendor))
+  }
+  return covered
 }
 
 function joinNames(list: string[], and: string): string {
@@ -1024,6 +1113,12 @@ const DEFAULT_CHECK_TEXTS: Record<ReminderLanguage, string> = {
   vi: 'Hej {namn}! Hôm nay vẫn chưa có đơn cho {leverantör}. Đặt {när} {ingen}.',
 }
 
+/** Texten dagen före (planAheadNotices). Den egna texten i Settings gäller inte här. */
+export const AHEAD_REMINDER_TEXTS: Record<ReminderLanguage, string> = {
+  sv: 'Hej {namn}! Du jobbar inte i morgon, men {leverantör} ska beställas i morgon. Lägg beställningen redan i dag.',
+  vi: 'Hej {namn}! Ngày mai bạn không đi làm, nhưng ngày mai cần đặt hàng {leverantör}. Hãy đặt luôn trong hôm nay.',
+}
+
 const normalizeField = (field: string) => field.normalize('NFC').toLowerCase()
 
 /** Varför en text inte går att spara, på svenska, eller null om den är bra. */
@@ -1063,7 +1158,9 @@ export function reminderText({ kind, vendors, recipient, locationName, language,
     '{när}': deadline ? `${vi ? 'trước' : 'före'} ${deadline}` : vi ? 'ngay' : 'nu',
     '{ingen}': canSkip ? `${vi ? 'hoặc bấm' : 'eller tryck'} "Ingen beställning"` : '',
   }
-  const template = texts[language] ?? (kind === 'check' ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language]
+  const template = kind === 'ahead'
+    ? AHEAD_REMINDER_TEXTS[language]
+    : texts[language] ?? (kind === 'check' ? DEFAULT_CHECK_TEXTS : DEFAULT_REMINDER_TEXTS)[language]
   return template.replace(/([ \t]*)(\{[^{}]*\})/g, (all, space: string, field: string) => {
     const value = values[normalizeField(field)]
     if (value === undefined) return all
@@ -1073,7 +1170,9 @@ export function reminderText({ kind, vendors, recipient, locationName, language,
 
 /** Rubriken i notisen. Texten under är reminderText. */
 export const reminderTitle = (kind: ReminderKind, locationName: string): string =>
-  kind === 'check' ? `Saknas fortfarande · ${locationName}` : `Dags att beställa · ${locationName}`
+  kind === 'check' ? `Saknas fortfarande · ${locationName}`
+    : kind === 'ahead' ? `Beställ redan i dag · ${locationName}`
+    : `Dags att beställa · ${locationName}`
 
 /** SMS:et: texten och länken på egen rad. */
 export const reminderSms = (text: string, url: string): string => `${text.trim()}\n${url}`
@@ -1241,6 +1340,28 @@ export interface VendorSendTimes {
   send_weekend?: string | null
   /** När tiden senast ändrades (sätts av databasen) */
   send_changed_at?: string | null
+  /** Sista tid för dagen (migration 056): det som kommit efter utskicket skickas samlat då */
+  last_weekday?: string | null
+  last_weekend?: string | null
+  /** Skicka varje sen order för sig efter så här många minuter; null = av */
+  extra_minutes?: number | null
+}
+
+/** Leverantörens sista tid den dagen, eller null om ingen är satt. */
+export const lastTimeFor = (vendor: VendorSendTimes | null | undefined, day: string): string | null =>
+  (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null
+
+/** Gränserna för "skicka efter X minuter" (samma i databasen, migration 056) */
+export const EXTRA_MINUTES_MIN = 5
+export const EXTRA_MINUTES_MAX = 240
+
+/** Vad som händer med ordrar efter utskicket: "samlat 17:30 · helg 15:00", "efter 10 min", "nästa dag" */
+export function lateRuleText(v: VendorSendTimes): string {
+  const last = v.last_weekday && v.last_weekend
+    ? (v.last_weekday === v.last_weekend ? v.last_weekday : `${v.last_weekday} · helg ${v.last_weekend}`)
+    : v.last_weekday ? `${v.last_weekday} vardag` : v.last_weekend ? `${v.last_weekend} helg` : null
+  if (v.extra_minutes != null) return `efter ${v.extra_minutes} min${last ? `, till ${last}` : ''}`
+  return last ? `samlat ${last}` : 'nästa dag'
 }
 
 /** Leverantörens egen utskickstid den dagen, eller null om den vanliga gäller. */
@@ -1512,7 +1633,7 @@ export function planAutoSend({
 
 // ── Extra utskick: ordrar som kommer efter dagens utskick ────────────────────
 
-/** Så länge väntar en sen order, så att fler hinner med i samma utskick och du hinner stoppa den. */
+/** Förvalet när "skicka efter X minuter" slås på för en leverantör (vendors.extra_minutes) */
 export const EXTRA_WAIT_MINUTES = 10
 /** Klockan (pg_cron) går var femte minut: tiden på kortet är när den faktiskt går */
 const TICK_MS = 5 * 60_000
@@ -1535,8 +1656,13 @@ export interface ExtraSend extends AutoSendDecision {
 }
 
 /**
- * Ordrar som kommit efter leverantörens utskick i dag: de skickas för sig, EXTRA_WAIT_MINUTES
- * efter den senaste av dem, så att flera butiker blir ett meddelande. Samma regler som det
+ * Ordrar som kommit efter leverantörens utskick i dag. När de går bestäms per leverantör:
+ *   - sista tid satt (lastTimeFor): allt som kommit dit skickas samlat då, ett meddelande.
+ *   - extra_minutes satt: de skickas för sig, så många minuter efter den senaste av dem (flera
+ *     butiker blir ett meddelande), dock senast vid sista tiden om en sådan finns.
+ *   - inget av dem, eller ordern kom efter sista tiden: inget extra utskick, ordern följer med
+ *     nästa dags utskick (lateAutoSends).
+ * Samma regler som det
  * vanliga utskicket, och dessutom hålls en order kvar om butiken redan fått någon av varorna
  * skickad i dag. Bara ordrar som lagts efter utskicket räknas: det som lades före och ändå är öppet
  * är något du har rört, och en ihopslagen order likaså. Det som inte hinner före midnatt, eller
@@ -1562,14 +1688,32 @@ export function planExtraSends(input: ExtraSendInput, { settings, now, runs }: {
     since: v => new Date(ranAt(v).getTime() - JUST_BEFORE_MS),
     include: v => runs.has(sendStepKey(byName.get(v), today)),
   })
+  const tick = (ms: number) => Math.ceil(ms / TICK_MS) * TICK_MS
+  const lastAt = (vendor: string): number | null => {
+    const t = lastTimeFor(byName.get(vendor), today)
+    return t ? stockholmInstant(today, t).getTime() : null
+  }
+  // Kom ordern efter sista tiden, eller har leverantören varken sista tid eller minuter: nästa dag
+  const inTime = plan.filter(d => {
+    const last = lastAt(d.vendor)
+    if (last !== null) return created.get(d.orderId)! <= last
+    return byName.get(d.vendor)?.extra_minutes != null
+  })
   const newest = new Map<string, number>()
-  for (const d of plan) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)!))
-  return plan
+  for (const d of inTime) newest.set(d.vendor, Math.max(newest.get(d.vendor) ?? 0, created.get(d.orderId)!))
+  const goesAt = (vendor: string): number => {
+    const last = lastAt(vendor)
+    const minutes = byName.get(vendor)?.extra_minutes
+    if (minutes == null) return tick(last!)
+    const soon = tick(newest.get(vendor)! + minutes * 60_000)
+    return last !== null ? Math.min(soon, tick(last)) : soon
+  }
+  return inTime
     .map((d): ExtraSend => ({
       ...d,
       ...(d.action === 'send' && input.repeats.has(`${d.orderId}|${d.vendor}`)
         && { action: 'hold', reason: 'repeat', channel: null, contact: null, contactLabel: null }),
-      at: new Date(Math.ceil((newest.get(d.vendor)! + EXTRA_WAIT_MINUTES * 60_000) / TICK_MS) * TICK_MS),
+      at: new Date(goesAt(d.vendor)),
     }))
     .filter(d => stockholmDay(d.at) === today && now.getTime() < d.at.getTime() + STEP_GRACE_MINUTES * 60_000)
 }

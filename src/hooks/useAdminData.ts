@@ -13,6 +13,22 @@ export function useAdminLocations() {
   })
 }
 
+/** Slår AI-förslaget på personalsidan av eller på för en butik */
+export function useSetLocationAi() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, on }: { id: string; on: boolean }) => {
+      const { data, error } = await supabase.from('locations').update({ ai_suggestions: on }).eq('id', id).select('id')
+      if (error) throw error
+      if (!data?.length) throw new Error('Not saved')
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin', 'locations'] })
+      qc.invalidateQueries({ queryKey: ['locations'] })
+    },
+  })
+}
+
 export function useAdminEmployees() {
   return useQuery({
     queryKey: ['admin', 'employees'],

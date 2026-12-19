@@ -53,7 +53,7 @@ export const order = (
     admin_note: null,
     created_at: '2026-09-06T10:00:00Z',
     completed_at: null,
-    location: { id: location_id, name: locationName, created_at: '', chefsculinar_customer_id: null, sort_order: 0 },
+    location: { id: location_id, name: locationName, created_at: '', chefsculinar_customer_id: null, sort_order: 0, ai_suggestions: true },
     employee: null,
     items: [],
     ...rest,

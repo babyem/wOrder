@@ -370,7 +370,7 @@ describe('Chefs Culinar', () => {
   const bo = product({ name: 'Bo', vendor: CC, chefsculinar_id: '158', chefsculinar_unit: 'st', chefsculinar_unit_qty: 2.5 })
   const chevre = product({ name: 'Chevre', vendor: CC, chefsculinar_id: '168' })
   const rodbetor = product({ name: 'Rodbetor', vendor: CC })
-  const store = (name: string, customer: string | null) => ({ id: `loc-${name}`, name, created_at: '', chefsculinar_customer_id: customer, sort_order: 0 })
+  const store = (name: string, customer: string | null) => ({ id: `loc-${name}`, name, created_at: '', chefsculinar_customer_id: customer, sort_order: 0, ai_suggestions: true })
   const cc = (name: string, customer: string | null, items: ReturnType<typeof item>[]) =>
     order({ created_at: at(MONDAY, '11:00').toISOString(), location_id: `loc-${name}`, location: store(name, customer), items })
   const plan = (orders: ReturnType<typeof order>[], chefs = true) => planAutoSend({

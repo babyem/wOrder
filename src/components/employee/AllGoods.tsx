@@ -9,7 +9,6 @@ import { MAYBE, NO_VENDOR } from '../../lib/orderPlan'
 import { NO_ORDER_BUTTON_VENDOR } from '../../lib/orderFlow'
 import type { Product } from '../../types'
 import ProductCard from './ProductCard'
-import LocationOrders from './LocationOrders'
 import NoOrderButton from './NoOrderButton'
 import Spinner from '../ui/Spinner'
 import EmptyState from '../ui/EmptyState'
@@ -24,7 +23,7 @@ const CARD = 'bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark
 
 /**
  * Överst varorna från AI-förslaget, att kontrollera. Under dem alla varor med en hopfälld rad per
- * leverantör, och sist de senaste beställningarna.
+ * leverantör.
  */
 interface Props {
   plan: OrderPlan
@@ -34,9 +33,11 @@ interface Props {
   noOrderTold: boolean
   /** Varorna förslaget har lagt i korgen */
   review: string[]
+  /** Av för butiken: inga gissningar, alltså ingen "Lägg till det vanliga" */
+  ai: boolean
 }
 
-export default function AllGoods({ plan, locationId, employeeId, locationName, noOrderTold, review }: Props) {
+export default function AllGoods({ plan, locationId, employeeId, locationName, noOrderTold, review, ai }: Props) {
   const t = useStaffText()
   const { data: products, isLoading, error } = useProducts(true, locationId)
   const { data: vendorList } = useVendors()
@@ -113,7 +114,7 @@ export default function AllGoods({ plan, locationId, employeeId, locationName, n
             const inCart = items.filter(i => own.some(p => p.id === i.product_id)).length
             const vendorPlan = plan.plans.find(p => p.vendor === vendor)
             // Leverantörer som inte är på tur i dag: det vanliga med ett tryck
-            const usual = vendorPlan && vendorPlan.chance < MAYBE && vendorPlan.usual.length > 1 ? vendorPlan.usual : []
+            const usual = ai && vendorPlan && vendorPlan.chance < MAYBE && vendorPlan.usual.length > 1 ? vendorPlan.usual : []
             const missing = usual.filter(l => !items.some(i => i.product_id === l.product_id))
             const canSkip = vendor === NO_ORDER_BUTTON_VENDOR && !noOrderTold && !vendorPlan?.orderedToday
             return row(vendor, title(vendor), inCart > 0 && (
@@ -139,10 +140,6 @@ export default function AllGoods({ plan, locationId, employeeId, locationName, n
           })}
         </div>
       </section>
-
-      <div className={CARD}>
-        {row('recent', t.recentOrders, null, <div className="px-3 pb-3"><LocationOrders locationId={locationId} /></div>)}
-      </div>
     </>
   )
 }

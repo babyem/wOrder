@@ -9,6 +9,7 @@ import EmployeeSelector from '../components/employee/EmployeeSelector'
 import CartBar from '../components/employee/CartBar'
 import OrderModal from '../components/employee/OrderModal'
 import OrderToday from '../components/employee/OrderToday'
+import LocationOrders from '../components/employee/LocationOrders'
 import AllGoods, { REVIEW_ID } from '../components/employee/AllGoods'
 import NoOrderButton from '../components/employee/NoOrderButton'
 import LanguagePicker from '../components/employee/LanguagePicker'
@@ -231,7 +232,9 @@ export default function OrderPage() {
   // Backoffice och tillbaka, men gäller bara den här butiken och dagen.
   const today = useToday()
   const { suggestion, setSuggestion } = useCartStore()
-  const review = suggestion?.locationId === locationId && suggestion.day === today ? suggestion.ids : NONE
+  // AI-förslaget kan stängas av per butik i Backoffice (locations.ai_suggestions, migration 054)
+  const aiOn = locations?.find(l => l.id === locationId)?.ai_suggestions !== false
+  const review = aiOn && suggestion?.locationId === locationId && suggestion.day === today ? suggestion.ids : NONE
   useEffect(() => {
     if (!suggestion || !locationId) return
     if (suggestion.locationId !== locationId) {
@@ -377,6 +380,9 @@ export default function OrderPage() {
       </header>
 
       <main className="max-w-4xl mx-auto px-4 py-6 space-y-4">
+        {/* Senaste beställningar: alltid överst och alltid synliga */}
+        {locationId && <LocationOrders locationId={locationId} />}
+
         {!ready && <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm p-5 space-y-5">
           {!fixedLocation && (
             <LocationSelector selected={locationId} onSelect={handleLocationChange} />
@@ -422,7 +428,7 @@ export default function OrderPage() {
                 <div className="flex justify-center py-16"><Spinner size={32} /></div>
               ) : (
                 <>
-                  <OrderToday
+                  {aiOn && <OrderToday
                     key={`${locationId} ${today}`}
                     plan={plan}
                     locationId={locationId}
@@ -433,7 +439,7 @@ export default function OrderPage() {
                     noOrderTold={noOrderTold}
                     review={review}
                     onReview={handleReview}
-                  />
+                  />}
                   <ReminderOptIn employeeId={employeeId} employeeName={employeeName} />
                   <AllGoods
                     plan={plan}
@@ -442,6 +448,7 @@ export default function OrderPage() {
                     locationName={locationName ?? ''}
                     noOrderTold={noOrderTold}
                     review={review}
+                    ai={aiOn}
                   />
                 </>
               )}

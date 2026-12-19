@@ -3,7 +3,6 @@ import { Clock, CheckCircle, AlertCircle, Ban } from 'lucide-react'
 import { useLocationOrders } from '../../hooks/useOrders'
 import { useStaffText } from '../../store/languageStore'
 import type { OrderWithDetails } from '../../types'
-import Spinner from '../ui/Spinner'
 
 function OrderCard({ order }: { order: OrderWithDetails }) {
   const t = useStaffText()
@@ -84,25 +83,28 @@ export default function LocationOrders({ locationId }: { locationId: string }) {
   const t = useStaffText()
   const { data: orders, isLoading } = useLocationOrders(locationId)
 
-  if (isLoading) return <div className="flex justify-center py-6"><Spinner /></div>
-  if (!orders?.length) return <p className="px-1 py-2 text-sm text-slate-500 dark:text-zinc-400">{t.noRecentOrders}</p>
+  if (isLoading || !orders?.length) return null
 
   return (
-    // Horizontal scroll on all screen sizes — 2.5 cols mobile, ~4.5 cols desktop
-    <div className="relative">
-      <div
-        className="no-scrollbar flex gap-2 overflow-x-auto"
-        style={{ scrollbarWidth: 'none' }}
-      >
-        {orders.map(order => (
-          <div key={order.id} className="w-[42vw] md:w-56 shrink-0">
-            <OrderCard order={order} />
-          </div>
-        ))}
-      </div>
+    <div className="space-y-2">
+      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 px-1">{t.recentOrders}</p>
 
-      {/* Right fade gradient */}
-      <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent" />
+      {/* Horizontal scroll on all screen sizes — 2.5 cols mobile, ~4.5 cols desktop */}
+      <div className="relative">
+        <div
+          className="no-scrollbar flex gap-2 overflow-x-auto"
+          style={{ scrollbarWidth: 'none' }}
+        >
+          {orders.map(order => (
+            <div key={order.id} className="w-[42vw] md:w-56 shrink-0">
+              <OrderCard order={order} />
+            </div>
+          ))}
+        </div>
+
+        {/* Right fade gradient */}
+        <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-slate-50 dark:from-zinc-950 to-transparent" />
+      </div>
     </div>
   )
 }

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Plus, Trash2, Bell } from 'lucide-react'
-import { useAdminLocations } from '../../hooks/useAdminData'
+import { ArrowLeft, Plus, Trash2, Bell, Sparkles } from 'lucide-react'
+import { useAdminLocations, useSetLocationAi } from '../../hooks/useAdminData'
 import {
   useLocationAlarms, useCreateAlarm, useUpdateAlarm, useDeleteAlarm,
 } from '../../hooks/useLocationAlarms'
@@ -98,6 +98,7 @@ export default function LocationPage() {
   const { data: locations } = useAdminLocations()
   const { data: alarms, isLoading } = useLocationAlarms(locationId!)
   const createAlarm = useCreateAlarm()
+  const setAi = useSetLocationAi()
 
   const location = locations?.find(l => l.id === locationId)
 
@@ -128,6 +129,35 @@ export default function LocationPage() {
           <p className="text-slate-400 dark:text-zinc-500 text-sm mt-0.5">Alarms &amp; schedules</p>
         </div>
       </div>
+
+      {location && (() => {
+        const on = location.ai_suggestions !== false
+        return (
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm px-5 py-4 flex items-center gap-3">
+            <Sparkles size={18} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+            <div className="flex-1 min-w-0">
+              <h2 className="font-semibold text-slate-900 dark:text-zinc-100">AI-förslag</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                {on
+                  ? 'Personalsidan visar "Att beställa i dag" med förslag från butikens historik.'
+                  : 'Avstängt. Personalen ser bara senaste beställningar och alla varor.'}
+              </p>
+            </div>
+            <button
+              role="switch"
+              aria-checked={on}
+              aria-label="AI-förslag"
+              disabled={setAi.isPending}
+              onClick={() => setAi.mutate({ id: location.id, on: !on }, { onError: () => toast.error('Kunde inte spara') })}
+              className="shrink-0 w-11 h-11 -mr-1 flex items-center justify-center disabled:opacity-50"
+            >
+              <span className={`relative w-11 h-6 rounded-full transition-colors ${on ? 'bg-indigo-600' : 'bg-slate-200 dark:bg-zinc-700'}`}>
+                <span className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+              </span>
+            </button>
+          </div>
+        )
+      })()}
 
       <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-50 dark:border-zinc-800">

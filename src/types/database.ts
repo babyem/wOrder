@@ -36,6 +36,8 @@ export interface Location {
   created_at: string
   chefsculinar_customer_id: string | null
   sort_order: number
+  /** AI-förslaget "Att beställa i dag" på personalsidan (migration 054) */
+  ai_suggestions: boolean
 }
 
 export interface Employee {

@@ -16,7 +16,7 @@ export interface FlowBranch {
 }
 
 export interface FlowExampleStep {
-  key: 'remind' | 'check' | 'send' | 'late'
+  key: 'ahead' | 'remind' | 'check' | 'send' | 'late'
   /** Klockslag, eller "Efter 16:00" */
   time: string
   /** Liten etikett vid klockslaget, t.ex. "ons 23/12" */
@@ -48,6 +48,8 @@ export interface FlowExampleInput {
   days: number[]
   /** Dagarna är valda för hand (annars räknade ur historiken) */
   fixed: boolean
+  /** Butikens brytare "Påminn dagen före" */
+  remindDayBefore: boolean
   /** Parets avvikande dagar */
   overrides: LocationDayOverride[]
   /** YYYY-MM-DD */
@@ -98,7 +100,7 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
     })
     const off = o.none ?? (reminds ? o.nobody ?? null : noRemind)
     // I klockordning: en avvikande dag kan lägga utskicket före kontrollen
-    const at = (x: FlowExampleStep) => (x.key === 'remind' ? t.remind : x.key === 'check' ? t.check : x.key === 'send' ? send : `${send}~`)
+    const at = (x: FlowExampleStep) => (x.key === 'ahead' ? '' : x.key === 'remind' ? t.remind : x.key === 'check' ? t.check : x.key === 'send' ? send : `${send}~`)
     const list: FlowExampleStep[] = [
       {
         key: 'remind', time: t.remind, tag: o.tag, title: 'Påminnelse', skipped: !!off,
@@ -146,18 +148,33 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
     }),
   }
 
+  // Dagen före: ansvarig som jobbar då men är ledig på beställningsdagen får veta det i förväg
+  const dayBefore = addDays(usualDay, -1)
+  const aheadOff = !reminds ? noRemind : input.remindDayBefore ? null : `Påminn dagen före är av för ${locationName}.`
+  const ahead: FlowExampleStep = {
+    key: 'ahead', time: timesFor(settings, dayBefore).remind, tag: 'dagen före', title: 'Påminn dagen före', skipped: !!aheadOff,
+    text: aheadOff ?? `SMS till ${lead}: "${reminderText({
+      kind: 'ahead', vendors: [name], recipient: lead, locationName, language: 'sv', deadline: null, texts: settings.reminderTexts,
+    })}"`,
+    branches: [
+      { label: `${lead} jobbar dagen före`, text: 'Får meddelandet och kan lägga ordern direkt.', hit: !aheadOff },
+      { label: 'Ordern läggs dagen före', text: 'Räknas som dagens. Ingen påminns på beställningsdagen.', hit: false },
+      { label: `${lead} är ledig båda dagarna`, text: 'Inget meddelande dagen före.', hit: false },
+    ],
+  }
+
   const off: FlowCase = {
     key: 'off',
     name: `${lead === 'Den som beställer' ? 'Ansvarig' : lead} är ledig`,
     summary: `${cap(dayName)}, men ${lead === 'Den som beställer' ? 'ansvarig' : lead} står inte på schemat. ${input.reserve
       ? `${backup} är reserv och får alla påminnelser den dagen. ${lead} får inga.`
       : 'Ingen reserv är vald, så ingen påminns. Du får en notis i backoffice om att beställningen saknas.'}`,
-    steps: steps(usualDay, vendor, {
+    steps: [ahead, ...steps(usualDay, vendor, {
       to: backup ?? lead, toHit: 'off', ordered: false,
       nobody: backup ? undefined : 'Ingen reserv är vald. Ingen påminns, du får en notis.',
       checkText: `Ordern saknas. SMS till ${backup}, inte till ${lead} som är ledig.`,
       sendText: `Ordern som lades efter kontrollen skickas till ${name}.`,
-    }),
+    })],
   }
 
   // Närmaste inlagda avvikelse; finns ingen visas ett påhittat exempel

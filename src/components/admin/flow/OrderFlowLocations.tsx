@@ -175,6 +175,7 @@ function LocationRow({
       regular: regulars[0] ?? null,
       days: daysFor(vendor),
       fixed: c?.mode === 'fixed',
+      remindDayBefore: setting.remindDayBefore,
       overrides: overrides.filter(o => o.vendor === vendor),
       today,
     }

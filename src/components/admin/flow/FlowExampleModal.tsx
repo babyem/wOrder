@@ -55,7 +55,7 @@ export default function FlowExampleModal({ open, onClose, locationName, vendors,
 
           <p className="rounded-xl bg-slate-100 dark:bg-zinc-800 px-4 py-3 text-sm text-slate-800 dark:text-zinc-100">{shown.summary}</p>
 
-          <ol className="grid gap-3 lg:grid-cols-4 lg:gap-0">
+          <ol className={`grid gap-3 lg:gap-0 ${shown.steps.length > 4 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
             {shown.steps.map((s, i) => <Step key={s.key} step={s} last={i === shown.steps.length - 1} />)}
           </ol>
 
@@ -84,7 +84,7 @@ function Step({ step, last }: { step: FlowExampleStep; last: boolean }) {
   return (
     <li className="relative lg:px-2.5 first:lg:pl-0 last:lg:pr-0">
       <div className="flex items-baseline gap-2 mb-1.5 min-h-[1.75rem]">
-        <span className="text-base font-semibold tabular-nums text-slate-900 dark:text-zinc-100">{step.time}</span>
+        <span className="text-base font-semibold tabular-nums whitespace-nowrap text-slate-900 dark:text-zinc-100">{step.time}</span>
         {step.tag && (
           <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-xs font-semibold text-amber-800 dark:text-amber-300">{step.tag}</span>
         )}

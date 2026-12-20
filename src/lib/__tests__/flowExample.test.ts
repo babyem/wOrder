@@ -14,6 +14,7 @@ const input = (o: Partial<FlowExampleInput> = {}): FlowExampleInput => ({
   regular: null,
   days: [6],
   fixed: true,
+  remindDayBefore: true,
   overrides: [],
   today: TODAY,
   ...o,
@@ -40,6 +41,16 @@ describe('flowExample', () => {
     expect(remind.text).toContain('SMS till Hai')
     expect(remind.branches.find(b => b.hit)?.label).toBe('Michelle är ledig')
     expect(step(cases, 'off', 'check').text).toBe('Ordern saknas. SMS till Hai, inte till Michelle som är ledig.')
+  })
+
+  it('ansvarig ledig: dagen före står först, med meddelandet eller varför det inte går', () => {
+    const first = (o: Partial<FlowExampleInput> = {}) => flowExample(input(o))[1].steps[0]
+    expect(first()).toMatchObject({ key: 'ahead', time: '10:00', tag: 'dagen före', skipped: false })
+    expect(first().text).toBe('SMS till Michelle: "Hej Michelle! Du jobbar inte i morgon, men Easy Asia ska beställas i morgon. Lägg beställningen redan i dag."')
+    expect(first({ remindDayBefore: false })).toMatchObject({ skipped: true, text: 'Påminn dagen före är av för Izakai Emporia.' })
+    expect(first({ settings: { ...settings, remindersEnabled: false } }).text).toBe('Påminnelser till personalen är avstängt.')
+    // Bara i fallet där ansvarig är ledig
+    expect(flowExample(input())[0].steps.some(s => s.key === 'ahead')).toBe(false)
   })
 
   it('utan reserv: ingen påminns och backoffice får en notis', () => {

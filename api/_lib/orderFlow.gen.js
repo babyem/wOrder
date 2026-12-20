@@ -554,7 +554,29 @@ function pairStats(activity, day, opts = EXPECT_DEFAULTS) {
   }
   return result.sort(byUsualTime);
 }
-function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS) {
+var daysBetween = (from, to) => Math.round((parseDay(to) - parseDay(from)) / 864e5);
+var EARLY_MIN_ORDER_DAYS = 4;
+function orderedEarly(activity, day, opts = EXPECT_DEFAULTS) {
+  const from = addDays(day, -opts.weeks * 7);
+  const daysByPair = /* @__PURE__ */ new Map();
+  for (const row of activity) {
+    if (!row.vendor || row.kind !== "order" || row.day >= day || row.day < from) continue;
+    const key = pairKey(row.location_id, row.vendor);
+    daysByPair.set(key, (daysByPair.get(key) ?? /* @__PURE__ */ new Set()).add(row.day));
+  }
+  const covered = /* @__PURE__ */ new Map();
+  for (const [key, set] of daysByPair) {
+    if (set.size < EARLY_MIN_ORDER_DAYS) continue;
+    const days = [...set].sort();
+    const gaps = days.slice(1).map((d, i) => daysBetween(days[i], d)).sort((a, b) => a - b);
+    const usualGap = gaps[Math.floor((gaps.length - 1) / 2)];
+    const last = days[days.length - 1];
+    if (daysBetween(last, day) * 3 <= usualGap) covered.set(key, last);
+  }
+  return covered;
+}
+var dayOverride = (vendor, day) => vendor?.day_overrides?.find((o) => o.day === day) ?? null;
+function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS, vendors = []) {
   const stats = pairStats(activity, day, opts);
   const statByPair = new Map(stats.map((s) => [pairKey(s.locationId, s.vendor), s]));
   const configByPair = new Map(configs.map((c) => [pairKey(c.locationId, c.vendor), c]));
@@ -577,7 +599,35 @@ function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS) {
       source: "fixed"
     });
   }
-  return result.sort(byUsualTime);
+  const expectOf = new Map(vendors.map((v) => [v.name, dayOverride(v, day)?.expect ?? "normal"]));
+  const extra = new Set([...expectOf].filter(([, e]) => e === "extra").map(([name]) => name));
+  if (extra.size) {
+    const has = new Set(result.map((e) => pairKey(e.locationId, e.vendor)));
+    const add = (locationId, vendor) => {
+      const key = pairKey(locationId, vendor);
+      if (has.has(key)) return;
+      has.add(key);
+      const s = statByPair.get(key);
+      result.push({
+        locationId,
+        vendor,
+        hits: s?.hits ?? 0,
+        observed: s?.observed ?? 0,
+        usualTime: s?.usualTime ?? null,
+        lastDay: s?.lastDay ?? null,
+        source: "fixed"
+      });
+    };
+    for (const c of configs) if (c.mode === "fixed" && extra.has(c.vendor)) add(c.locationId, c.vendor);
+    for (let k = 1; k <= 6; k++) {
+      for (const s of pairStats(activity, addDays(day, k), opts)) {
+        const mode = configByPair.get(pairKey(s.locationId, s.vendor))?.mode ?? "auto";
+        if (s.expected && mode === "auto" && extra.has(s.vendor)) add(s.locationId, s.vendor);
+      }
+    }
+  }
+  const early = orderedEarly(activity, day, opts);
+  return result.filter((e) => expectOf.get(e.vendor) !== "none" && !(e.source === "auto" && early.has(pairKey(e.locationId, e.vendor)))).sort(byUsualTime);
 }
 function weekdayStats(activity, today, opts = EXPECT_DEFAULTS) {
   const out = /* @__PURE__ */ new Map();
@@ -1166,7 +1216,21 @@ function stockholmInstant(day, time) {
   }
   return new Date(t);
 }
-var lastTimeFor = (vendor, day) => (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null;
+function lastTimeFor(vendor, day) {
+  const o = dayOverride(vendor, day);
+  if (o?.last_time) return o.last_time;
+  const usual = (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null;
+  return usual && o?.send_time && usual <= o.send_time ? null : usual;
+}
+function dayOverrideText(o) {
+  const parts = [
+    o.expect === "none" ? "ingen beställning" : o.expect === "extra" ? "extra beställningsdag" : null,
+    o.expect !== "none" && o.send_time ? `utskick ${o.send_time}` : null,
+    o.expect !== "none" && o.last_time ? `sista tid ${o.last_time}` : null
+  ].filter((x) => !!x);
+  return parts.join(", ");
+}
+var upcomingOverrides = (vendor, today) => (vendor?.day_overrides ?? []).filter((o) => o.day >= today).sort((a, b) => a.day.localeCompare(b.day));
 var EXTRA_MINUTES_MIN = 5;
 var EXTRA_MINUTES_MAX = 240;
 function lateRuleText(v) {
@@ -1174,7 +1238,7 @@ function lateRuleText(v) {
   if (v.extra_minutes != null) return `efter ${v.extra_minutes} min${last ? `, till ${last}` : ""}`;
   return last ? `samlat ${last}` : "nästa dag";
 }
-var ownSendTime = (vendor, day) => (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null;
+var ownSendTime = (vendor, day) => dayOverride(vendor, day)?.send_time || (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null;
 function ownTimesText(v) {
   if (v.send_weekday && v.send_weekend) return v.send_weekday === v.send_weekend ? v.send_weekday : `${v.send_weekday} · helg ${v.send_weekend}`;
   if (v.send_weekday) return `${v.send_weekday} vardag`;
@@ -1200,11 +1264,13 @@ function sendPhase(time, now, ran, changedAt) {
 function vendorSendPhase(settings, vendor, now, handled, timesChangedAt = null) {
   const today = stockholmDay(now);
   const own = ownSendTime(vendor, today);
+  const o = dayOverride(vendor, today);
+  const changed = [vendor?.send_changed_at, o?.send_time ? o.updated_at : null].filter((x) => !!x).sort().pop() ?? null;
   return sendPhase(
     own ?? timesFor(settings, today).send,
     now,
     handled.has(sendStepKey(vendor, today)),
-    own ? vendor?.send_changed_at : timesChangedAt
+    own ? changed : timesChangedAt
   );
 }
 function dueSendStep(settings, now, handled, timesChangedAt = null) {
@@ -1436,6 +1502,7 @@ export {
   AUTO_HOLD_TEXT,
   DEFAULT_FLOW_SETTINGS,
   DEFAULT_REMINDER_TEXTS,
+  EARLY_MIN_ORDER_DAYS,
   EXPECT_DEFAULTS,
   EXTRA_MINUTES_MAX,
   EXTRA_MINUTES_MIN,
@@ -1460,6 +1527,8 @@ export {
   buildColumns,
   chefsErrorIsUnclear,
   chefsOrder,
+  dayOverride,
+  dayOverrideText,
   dueAheadStep,
   dueReminderStep,
   dueSendStep,
@@ -1490,6 +1559,7 @@ export {
   normalizeName,
   orderEmail,
   orderedAhead,
+  orderedEarly,
   ownSendTime,
   ownTimesText,
   pairStats,
@@ -1525,6 +1595,7 @@ export {
   timesFor,
   toE164,
   toMinutes,
+  upcomingOverrides,
   validateTimes,
   vendorSendPhase,
   waitingDeadline,

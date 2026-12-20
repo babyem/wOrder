@@ -185,12 +185,55 @@ export interface ExpectationConfig {
   reserveId: string | null
 }
 
+/** Antal dagar från `from` till `to` (YYYY-MM-DD) */
+const daysBetween = (from: string, to: string): number => Math.round((parseDay(to) - parseDay(from)) / 86_400_000)
+
+/** Så många olika orderdagar krävs innan takten mellan beställningarna går att lita på */
+export const EARLY_MIN_ORDER_DAYS = 4
+
+/**
+ * Par som redan är beställda inför `day`: den senaste ordern lades nyss, mätt mot hur ofta paret
+ * brukar beställa (medianen av dagarna mellan orderdagarna). En veckobeställning som lagts en
+ * eller två dagar tidigare än vanligt räknas alltså som veckans, medan en leverantör som beställs
+ * varannan dag eller oftare aldrig täcks av gårdagens order. Värdet är dagen ordern lades.
+ */
+export function orderedEarly(activity: ActivityRow[], day: string, opts: ExpectOptions = EXPECT_DEFAULTS): Map<string, string> {
+  const from = addDays(day, -opts.weeks * 7)
+  const daysByPair = new Map<string, Set<string>>()
+  for (const row of activity) {
+    if (!row.vendor || row.kind !== 'order' || row.day >= day || row.day < from) continue
+    const key = pairKey(row.location_id, row.vendor)
+    daysByPair.set(key, (daysByPair.get(key) ?? new Set<string>()).add(row.day))
+  }
+  const covered = new Map<string, string>()
+  for (const [key, set] of daysByPair) {
+    if (set.size < EARLY_MIN_ORDER_DAYS) continue
+    const days = [...set].sort()
+    const gaps = days.slice(1).map((d, i) => daysBetween(days[i], d)).sort((a, b) => a - b)
+    const usualGap = gaps[Math.floor((gaps.length - 1) / 2)]
+    const last = days[days.length - 1]
+    if (daysBetween(last, day) * 3 <= usualGap) covered.set(key, last)
+  }
+  return covered
+}
+
+/** Leverantörens avvikelse en viss dag (vendor_day_overrides, migration 057), eller null. */
+export const dayOverride = (vendor: VendorSendTimes | null | undefined, day: string): VendorDayOverride | null =>
+  vendor?.day_overrides?.find(o => o.day === day) ?? null
+
 /**
  * Dagens förväntade leverantörer med inställningarna: fasta dagar gäller oavsett historik,
  * "aldrig" stänger av, och par utan inställning (eller "vid behov") räknas ur historiken.
+ *
+ * Två saker justerar sedan dagen:
+ *  - Avvikande dagar (`vendors` med day_overrides): 'none' = ingen beställning från leverantören
+ *    den dagen, 'extra' = alla butiker som brukar beställa från leverantören väntas den dagen.
+ *  - Redan beställt (orderedEarly): ett par som räknas ur historiken väntas inte när veckans
+ *    order nyss har lagts. Fasta dagar och extra dagar är inställda för hand och väntas ändå.
  */
 export function resolveExpectations(
   activity: ActivityRow[], day: string, configs: ExpectationConfig[], opts: ExpectOptions = EXPECT_DEFAULTS,
+  vendors: VendorSendTimes[] = [],
 ): Expectation[] {
   const stats = pairStats(activity, day, opts)
   const statByPair = new Map(stats.map(s => [pairKey(s.locationId, s.vendor), s]))
@@ -215,7 +258,35 @@ export function resolveExpectations(
       source: 'fixed',
     })
   }
-  return result.sort(byUsualTime)
+
+  const expectOf = new Map(vendors.map(v => [v.name, dayOverride(v, day)?.expect ?? 'normal']))
+  const extra = new Set([...expectOf].filter(([, e]) => e === 'extra').map(([name]) => name))
+  if (extra.size) {
+    const has = new Set(result.map(e => pairKey(e.locationId, e.vendor)))
+    const add = (locationId: string, vendor: string) => {
+      const key = pairKey(locationId, vendor)
+      if (has.has(key)) return
+      has.add(key)
+      const s = statByPair.get(key)
+      result.push({
+        locationId, vendor, hits: s?.hits ?? 0, observed: s?.observed ?? 0,
+        usualTime: s?.usualTime ?? null, lastDay: s?.lastDay ?? null, source: 'fixed',
+      })
+    }
+    // Butikerna som brukar beställa från leverantören: fasta dagar, eller väntad någon veckodag
+    for (const c of configs) if (c.mode === 'fixed' && extra.has(c.vendor)) add(c.locationId, c.vendor)
+    for (let k = 1; k <= 6; k++) {
+      for (const s of pairStats(activity, addDays(day, k), opts)) {
+        const mode = configByPair.get(pairKey(s.locationId, s.vendor))?.mode ?? 'auto'
+        if (s.expected && mode === 'auto' && extra.has(s.vendor)) add(s.locationId, s.vendor)
+      }
+    }
+  }
+
+  const early = orderedEarly(activity, day, opts)
+  return result
+    .filter(e => expectOf.get(e.vendor) !== 'none' && !(e.source === 'auto' && early.has(pairKey(e.locationId, e.vendor))))
+    .sort(byUsualTime)
 }
 
 export interface WeekdayStat {
@@ -1345,11 +1416,50 @@ export interface VendorSendTimes {
   last_weekend?: string | null
   /** Skicka varje sen order för sig efter så här många minuter; null = av */
   extra_minutes?: number | null
+  /** Avvikande dagar (migration 057): andra tider eller annan förväntan en enstaka dag */
+  day_overrides?: VendorDayOverride[] | null
 }
 
-/** Leverantörens sista tid den dagen, eller null om ingen är satt. */
-export const lastTimeFor = (vendor: VendorSendTimes | null | undefined, day: string): string | null =>
-  (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null
+/** 'normal' = som vanligt, 'none' = ingen beställning den dagen, 'extra' = beställning väntas den dagen */
+export type DayExpect = 'normal' | 'none' | 'extra'
+
+export interface VendorDayOverride {
+  id?: string
+  /** YYYY-MM-DD */
+  day: string
+  /** Utskickstid den dagen; null = som vanligt */
+  send_time?: string | null
+  /** Sista tid den dagen; null = som vanligt */
+  last_time?: string | null
+  expect?: DayExpect | null
+  note?: string | null
+  updated_at?: string | null
+}
+
+/**
+ * Leverantörens sista tid den dagen, eller null om ingen är satt. En avvikande dag kan ha sin
+ * egen; flyttas bara utskicket den dagen förbi den vanliga sista tiden gäller ingen sista tid.
+ */
+export function lastTimeFor(vendor: VendorSendTimes | null | undefined, day: string): string | null {
+  const o = dayOverride(vendor, day)
+  if (o?.last_time) return o.last_time
+  const usual = (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null
+  return usual && o?.send_time && usual <= o.send_time ? null : usual
+}
+
+/** "2026-12-23: utskick 11:00, sista tid 12:00" / "ingen beställning" / "extra beställningsdag" */
+export function dayOverrideText(o: VendorDayOverride): string {
+  const parts = [
+    o.expect === 'none' ? 'ingen beställning' : o.expect === 'extra' ? 'extra beställningsdag' : null,
+    o.expect !== 'none' && o.send_time ? `utskick ${o.send_time}` : null,
+    o.expect !== 'none' && o.last_time ? `sista tid ${o.last_time}` : null,
+  ].filter((x): x is string => !!x)
+  return parts.join(', ')
+}
+
+/** Kommande avvikelser (från och med `today`), tidigast först */
+export const upcomingOverrides = (vendor: VendorSendTimes | null | undefined, today: string): VendorDayOverride[] =>
+  (vendor?.day_overrides ?? []).filter(o => o.day >= today).sort((a, b) => a.day.localeCompare(b.day))
 
 /** Gränserna för "skicka efter X minuter" (samma i databasen, migration 056) */
 export const EXTRA_MINUTES_MIN = 5
@@ -1364,9 +1474,9 @@ export function lateRuleText(v: VendorSendTimes): string {
   return last ? `samlat ${last}` : 'nästa dag'
 }
 
-/** Leverantörens egen utskickstid den dagen, eller null om den vanliga gäller. */
+/** Leverantörens egen utskickstid den dagen (en avvikande dag vinner), eller null om den vanliga gäller. */
 export const ownSendTime = (vendor: VendorSendTimes | null | undefined, day: string): string | null =>
-  (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null
+  dayOverride(vendor, day)?.send_time || (isWeekend(day) ? vendor?.send_weekend : vendor?.send_weekday) || null
 
 /** "14:00 · helg 11:00", "14:00 vardag", eller null när den vanliga tiden gäller alla dagar. */
 export function ownTimesText(v: VendorSendTimes): string | null {
@@ -1422,8 +1532,12 @@ export function vendorSendPhase(
 ): SendPhase {
   const today = stockholmDay(now)
   const own = ownSendTime(vendor, today)
+  // Tiden kan ha flyttats i dag på leverantören eller som en avvikande dag: den senaste ändringen gäller
+  const o = dayOverride(vendor, today)
+  const changed = [vendor?.send_changed_at, o?.send_time ? o.updated_at : null]
+    .filter((x): x is string => !!x).sort().pop() ?? null
   return sendPhase(own ?? timesFor(settings, today).send, now, handled.has(sendStepKey(vendor, today)),
-    own ? vendor?.send_changed_at : timesChangedAt)
+    own ? changed : timesChangedAt)
 }
 
 /** Ska det vanliga utskicket (alla utan egen tid) köras nu? */

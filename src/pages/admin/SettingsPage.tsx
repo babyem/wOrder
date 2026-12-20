@@ -25,7 +25,7 @@ import { isChefsVendor } from '../../lib/chefsOrder'
 import {
   toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, lateRuleText, AUTO_HOLD_TEXT,
   DEFAULT_REMINDER_TEXTS, AHEAD_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
-  sendTimeFor, stockholmDay, joinSwedish, type AutoRoute, type FlowSettings, type ReminderLanguage,
+  sendTimeFor, stockholmDay, joinSwedish, upcomingOverrides, dayOverrideText, type AutoRoute, type FlowSettings, type ReminderLanguage, type VendorDayOverride,
 } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
@@ -360,10 +360,11 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
   )
 }
 
-function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, flow, route, onDelete }: {
+function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, day_overrides, flow, route, onDelete }: {
   id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]
   send_weekday?: string | null; send_weekend?: string | null
   last_weekday?: string | null; last_weekend?: string | null; extra_minutes?: number | null
+  day_overrides?: VendorDayOverride[] | null
   flow: FlowSettings; route: AutoRoute; onDelete: () => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
@@ -377,8 +378,9 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
   const [adding, setAdding] = useState<ContactType | null>(null)
   const [splitOpen, setSplitOpen] = useState(false)
   const [timeOpen, setTimeOpen] = useState(false)
-  const times = { id, name, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes }
+  const times = { id, name, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, day_overrides }
   const ownTimes = ownTimesText(times)
+  const deviations = upcomingOverrides(times, stockholmDay(new Date())).length
 
   const saveName = () => {
     const trimmed = nameVal.trim()
@@ -510,10 +512,10 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
             <button
               onClick={() => setTimeOpen(true)}
               title="Utskickstid, sista tid och sena ordrar"
-              className={ownTimes ? pillOnCls : pillCls}
+              className={ownTimes || deviations ? pillOnCls : pillCls}
             >
               <Clock size={13} />
-              Skickas: {ownTimes ?? 'vanlig tid'} · sena: {lateRuleText(times)}
+              Skickas: {ownTimes ?? 'vanlig tid'} · sena: {lateRuleText(times)}{deviations ? ` · ${deviations} avvikande ${deviations === 1 ? 'dag' : 'dagar'}` : ''}
             </button>
           )}
           <VendorTimeModal vendor={timeOpen ? times : null} onClose={() => setTimeOpen(false)} settings={flow} />
@@ -601,6 +603,7 @@ function VendorsTab() {
                       last_weekday={v.last_weekday}
                       last_weekend={v.last_weekend}
                       extra_minutes={v.extra_minutes}
+                      day_overrides={v.day_overrides}
                       flow={flow?.settings ?? DEFAULT_FLOW_SETTINGS}
                       route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), on)}
                       onDelete={() => { void handleDelete(v.id, v.name) }}
@@ -1408,7 +1411,7 @@ function OrderFlowTab() {
         <Section title="Utskickstid per leverantör">
           <p className={`${hintCls} px-1 -mt-1 mb-2`}>
             Vanlig tid är {weekday.send} (helg {weekend.send}). Tryck på en leverantör för att ge den en egen tid, en
-            sista tid för dagen, och välja vad som händer med ordrar som kommer efter utskicket.
+            sista tid för dagen, välja vad som händer med ordrar som kommer efter utskicket, och lägga in avvikande dagar.
           </p>
           <div className={`${cardCls} ${rowsCls} overflow-hidden`}>
             {timed.map(r => {
@@ -1423,6 +1426,9 @@ function OrderFlowTab() {
                       {own ?? 'Vanlig tid'}
                     </span>
                     <span className={hintCls}>Sena: {lateRuleText(r.vendor)}</span>
+                    {upcomingOverrides(r.vendor, stockholmDay(new Date())).slice(0, 2).map(o => (
+                      <span key={o.day} className={`${hintCls} tabular-nums`}>{o.day}: {dayOverrideText(o)}</span>
+                    ))}
                   </span>
                   <ChevronRight size={16} className="shrink-0 text-slate-500 dark:text-zinc-400" />
                 </button>

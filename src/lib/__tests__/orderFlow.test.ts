@@ -9,6 +9,8 @@ import {
   buildColumns, sortColumns, waitingDeadline, waitingText,
   validateTimes, flowSteps, timesFor, DEFAULT_FLOW_SETTINGS,
   aggregateVendorLines,
+  orderedEarly, ownSendTime, lastTimeFor, sendStepKey, sendTimeFor, dayOverrideText, upcomingOverrides,
+  type VendorDayOverride, type VendorSendTimes,
 } from '../orderFlow'
 import { product, item, order } from './fixtures'
 
@@ -556,5 +558,100 @@ describe('aggregateVendorLines', () => {
     ]))
     expect(lines[0]).toEqual({ product: 'Hanh Tim', unit: 'St', total: 3, stores: [{ name: 'Lets Grab', quantity: 2 }, { name: 'Woso Triangeln', quantity: 1 }] })
     expect(lines).toHaveLength(3)
+  })
+})
+
+// ── Redan beställt och avvikande dagar ───────────────────────────────────────
+
+describe('orderedEarly', () => {
+  // TODAY är en måndag. Veckobeställning på måndagar i sex veckor.
+  const weekly = act('Easy Asia', [1, 2, 3, 4, 5, 6])
+  const on = (vendor: string, daysAgo: number): ActivityRow =>
+    ({ location_id: 'loc-a', vendor, day: addDays(TODAY, -daysAgo), first_time: '12:00', kind: 'order' })
+
+  it('veckans order som lades dagen före räknas som dagens', () => {
+    const rows = [...weekly, on('Easy Asia', 1)]
+    expect(orderedEarly(rows, TODAY).get('loc-a|Easy Asia')).toBe(addDays(TODAY, -1))
+    expect(resolveExpectations(rows, TODAY, [])).toEqual([])
+  })
+
+  it('två dagar före räcker för en veckobeställning, tre dagar gör det inte', () => {
+    expect(resolveExpectations([...weekly, on('Easy Asia', 2)], TODAY, [])).toEqual([])
+    expect(resolveExpectations([...weekly, on('Easy Asia', 3)], TODAY, [])).toHaveLength(1)
+  })
+
+  it('en leverantör som beställs varje dag täcks aldrig av gårdagens order', () => {
+    const daily = Array.from({ length: 30 }, (_, i) => on('Kho', i + 1))
+    expect(orderedEarly(daily, TODAY).size).toBe(0)
+    expect(resolveExpectations(daily, TODAY, [])).toHaveLength(1)
+  })
+
+  it('"ingen beställning" i går täcker inte dagens', () => {
+    const rows = [...weekly, { ...on('Easy Asia', 1), kind: 'no_order' as const }]
+    expect(resolveExpectations(rows, TODAY, [])).toHaveLength(1)
+  })
+
+  it('för få orderdagar: takten går inte att lita på', () => {
+    expect(orderedEarly([...act('Easy Asia', [1, 2]), on('Easy Asia', 1)], TODAY).size).toBe(0)
+  })
+
+  it('fasta dagar är inställda för hand och väntas ändå', () => {
+    const rows = [...weekly, on('Easy Asia', 1)]
+    expect(resolveExpectations(rows, TODAY, [config('Easy Asia', 'fixed', [1])])).toHaveLength(1)
+  })
+})
+
+describe('avvikande dagar', () => {
+  const kho = act('Kho', [1, 2, 3, 4, 5, 6])
+  const vendor = (over: Partial<VendorDayOverride> = {}, v: Partial<VendorSendTimes> = {}): VendorSendTimes =>
+    ({ id: 'v1', name: 'Kho', day_overrides: [{ day: TODAY, ...over }], ...v })
+
+  it('"ingen beställning" tar bort leverantören den dagen, i alla butiker', () => {
+    const rows = [...kho, ...act('Kho', [1, 2, 3, 4], { location_id: 'loc-b' }), ...act('FDC', [1, 2, 3, 4])]
+    const result = resolveExpectations(rows, TODAY, [], undefined, [vendor({ expect: 'none' })])
+    expect(result.map(e => e.vendor)).toEqual(['FDC'])
+    // Nästa vecka gäller det vanliga igen
+    expect(resolveExpectations(rows, addDays(TODAY, 7), [], undefined, [vendor({ expect: 'none' })]).map(e => e.vendor)).toContain('Kho')
+  })
+
+  it('"extra dag" väntar butikerna som brukar beställa, fast det inte är deras dag', () => {
+    // Kho beställs torsdagar (historiken) i loc-a och har fasta fredagar i loc-b
+    const thursdays = kho.map(r => ({ ...r, day: addDays(r.day, 3) }))
+    const configs = [config('Kho', 'fixed', [5], { locationId: 'loc-b' }), config('Kho', 'off', [], { locationId: 'loc-c' })]
+    expect(resolveExpectations(thursdays, TODAY, configs)).toEqual([])
+    const result = resolveExpectations(thursdays, TODAY, configs, undefined, [vendor({ expect: 'extra' })])
+    expect(result.map(e => e.locationId).sort()).toEqual(['loc-a', 'loc-b'])
+  })
+
+  it('den avvikande dagens tider vinner över veckans', () => {
+    const v = vendor({ send_time: '11:00', last_time: '12:00' }, { send_weekday: '14:00', last_weekday: '17:30' })
+    expect(ownSendTime(v, TODAY)).toBe('11:00')
+    expect(lastTimeFor(v, TODAY)).toBe('12:00')
+    expect(sendStepKey(v, TODAY)).toBe('send:v1')
+    // Dagen efter gäller det vanliga
+    expect(ownSendTime(v, addDays(TODAY, 1))).toBe('14:00')
+    expect(lastTimeFor(v, addDays(TODAY, 1))).toBe('17:30')
+  })
+
+  it('en leverantör med vanlig tid får eget utskick den avvikande dagen', () => {
+    const v = vendor({ send_time: '11:00' })
+    expect(sendTimeFor(DEFAULT_FLOW_SETTINGS, v, TODAY)).toBe('11:00')
+    expect(sendStepKey(v, addDays(TODAY, 1))).toBe('send')
+  })
+
+  it('utskick som flyttas förbi den vanliga sista tiden: ingen sista tid den dagen', () => {
+    const v = vendor({ send_time: '18:00' }, { send_weekday: '14:00', last_weekday: '17:30' })
+    expect(lastTimeFor(v, TODAY)).toBeNull()
+  })
+
+  it('beskriver avvikelsen', () => {
+    expect(dayOverrideText({ day: TODAY, send_time: '11:00', last_time: '12:00' })).toBe('utskick 11:00, sista tid 12:00')
+    expect(dayOverrideText({ day: TODAY, expect: 'none', send_time: '11:00' })).toBe('ingen beställning')
+    expect(dayOverrideText({ day: TODAY, expect: 'extra', send_time: '11:00' })).toBe('extra beställningsdag, utskick 11:00')
+  })
+
+  it('listar bara kommande avvikelser, tidigast först', () => {
+    const v: VendorSendTimes = { name: 'Kho', day_overrides: [{ day: addDays(TODAY, 3) }, { day: addDays(TODAY, -1) }, { day: TODAY }] }
+    expect(upcomingOverrides(v, TODAY).map(o => o.day)).toEqual([TODAY, addDays(TODAY, 3)])
   })
 })

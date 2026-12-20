@@ -395,7 +395,8 @@ export default function OrdersPage() {
   const { data: expectConfigs } = useExpectationConfigs()
   const { data: allEmployees } = useAdminEmployees()
   const shifts = useTodayShifts(sortedLocations, locFlow)
-  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? []), [activity, today, expectConfigs])
+  // Avvikande dagar per leverantör följer med vendorList (day_overrides)
+  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? [], undefined, vendorList ?? []), [activity, today, expectConfigs, vendorList])
   const duplicates = useMemo(() => (overview ? findDuplicates(orders ?? [], dupDismissed) : []), [overview, orders, dupDismissed])
   const vendorByName = useMemo(() => new Map((vendorList ?? []).map(v => [v.name, v])), [vendorList])
   const sendTime = useCallback(

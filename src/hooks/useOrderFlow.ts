@@ -33,7 +33,6 @@ interface SettingsRow {
   chefs_auto?: boolean
   reminder_text_sv?: string | null
   reminder_text_vi?: string | null
-  remind_day_before?: boolean
   times_changed_at?: string | null
 }
 
@@ -48,7 +47,6 @@ const fromRow = (r: SettingsRow): FlowSettings => ({
   macSms: r.mac_sms ?? false,
   chefsAuto: r.chefs_auto ?? false,
   reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
-  remindDayBefore: r.remind_day_before ?? false,
 })
 
 const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
@@ -61,7 +59,6 @@ const toRow = (s: Partial<FlowSettings>): Partial<SettingsRow> => ({
   ...(s.smsFallback !== undefined && { sms_fallback: s.smsFallback }),
   ...(s.macSms !== undefined && { mac_sms: s.macSms }),
   ...(s.chefsAuto !== undefined && { chefs_auto: s.chefsAuto }),
-  ...(s.remindDayBefore !== undefined && { remind_day_before: s.remindDayBefore }),
   ...(s.reminderTexts && { reminder_text_sv: s.reminderTexts.sv, reminder_text_vi: s.reminderTexts.vi }),
   // Ändrade tider gäller i dag bara för steg vars tid inte har passerat (se dueReminderStep)
   ...((s.weekday || s.weekend) && { times_changed_at: new Date().toISOString() }),
@@ -233,6 +230,8 @@ export interface LocationFlowSetting {
   reserveId: string | null
   schemaMode: SchemaMode
   schemaRestaurantId: string | null
+  /** Påminn dagen före när ansvarig är ledig i morgon (migration 059) */
+  remindDayBefore: boolean
 }
 
 export const LOCATION_FLOW_KEY = ['order-location-settings'] as const
@@ -245,7 +244,7 @@ export function useLocationFlowSettings() {
     queryFn: async (): Promise<Map<string, LocationFlowSetting>> => {
       const { data, error } = await supabase
         .from('order_location_settings')
-        .select('location_id, responsible_id, reserve_id, schema_mode, schema_restaurant_id')
+        .select('location_id, responsible_id, reserve_id, schema_mode, schema_restaurant_id, remind_day_before')
       const m = new Map<string, LocationFlowSetting>()
       if (error) return m
       for (const r of data ?? []) {
@@ -255,6 +254,7 @@ export function useLocationFlowSettings() {
           reserveId: r.reserve_id,
           schemaMode: r.schema_mode as SchemaMode,
           schemaRestaurantId: r.schema_restaurant_id,
+          remindDayBefore: !!r.remind_day_before,
         })
       }
       return m
@@ -273,6 +273,7 @@ export function useSaveLocationFlowSetting() {
         reserve_id: s.reserveId,
         schema_mode: s.schemaMode,
         schema_restaurant_id: s.schemaMode === 'manual' ? s.schemaRestaurantId : null,
+        remind_day_before: s.remindDayBefore,
         updated_at: new Date().toISOString(),
       })
       if (error) {

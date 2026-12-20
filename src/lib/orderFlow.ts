@@ -827,8 +827,6 @@ export interface FlowSettings {
   chefsAuto: boolean
   /** Egen text i påminnelserna per språk, null = standardtexten (DEFAULT_REMINDER_TEXTS) */
   reminderTexts: Record<ReminderLanguage, string | null>
-  /** Dagen före: ordinarie som är ledig i morgon får veta att beställningen ska läggas redan i dag */
-  remindDayBefore: boolean
 }
 
 export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
@@ -842,7 +840,6 @@ export const DEFAULT_FLOW_SETTINGS: FlowSettings = {
   macSms: false,
   chefsAuto: false,
   reminderTexts: { sv: null, vi: null },
-  remindDayBefore: false,
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -966,14 +963,16 @@ export function dueReminderStep(
 export const AHEAD_STEP = 'ahead'
 
 /**
- * Ska påminnelsen dagen före köras nu? Samma tid som dagens påminnelse, och samma regler som
+ * Ska påminnelsen dagen före köras nu? Den slås på per butik (order_location_settings,
+ * migration 059), så steget körs när påminnelser är på och butikerna väljs i aheadNotices.
+ * Samma tid som dagens påminnelse, och samma regler som
  * dueReminderStep: en gång per dag, STEP_GRACE_MINUTES framåt, och en tid som ändrats i dag efter
  * att den passerat väntar till i morgon.
  */
 export function dueAheadStep(
   settings: FlowSettings, now: Date, handled: ReadonlySet<string>, timesChangedAt: Date | string | null = null,
 ): boolean {
-  if (!settings.remindersEnabled || !settings.remindDayBefore || handled.has(AHEAD_STEP)) return false
+  if (!settings.remindersEnabled || handled.has(AHEAD_STEP)) return false
   const today = stockholmDay(now)
   const nowMin = toMinutes(stockholmClock(now))
   const t = toMinutes(timesFor(settings, today).remind)
@@ -996,26 +995,77 @@ export interface ReminderPeople {
 export interface ReminderRecipient { name: string; role: ReminderRole }
 
 /**
- * Vem som får en påminnelse. Vid påminnelsetiden (och "Påminn nu") den som beställer i dag.
- * Vid kontrollen ansvarig (utan inställning: den som oftast beställer) och dagens beställare, om
- * det är någon annan. Reserven (utan inställning: nästa som brukar beställa) får den bara när
- * ordinarie inte jobbar i dag enligt schemat.
+ * Vem som får en påminnelse. Är ordinarie (ansvarig, utan inställning den som oftast beställer)
+ * ledig i dag enligt schemat går allt till reserven (utan inställning: nästa som brukar beställa)
+ * och bara till hen, i alla steg. Annars:
+ *  - Påminnelsetiden och "Påminn nu": den som beställer i dag.
+ *  - Kontrollen: ansvarig, och dagens beställare om det är någon annan.
+ * Ledig ordinarie utan reserv: ingen påminns automatiskt och backoffice får en notis
+ * (unremindedPairs). "Påminn nu" går då till den som beställer i dag, annars ordinarie: du har
+ * själv tryckt.
  */
 export function reminderRecipients(kind: ReminderKind, p: ReminderPeople): ReminderRecipient[] {
-  if (kind !== 'check') {
-    const name = p.orderer || p.responsible || p.regulars[0] || null
-    return name ? [{ name, role: 'orderer' }] : []
-  }
   const responsible = p.responsible || p.regulars[0] || null
   const reserve = p.reserve || (p.responsible ? null : p.regulars.find(n => !responsible || !sameName(n, responsible)) ?? null)
+  if (p.regularOff) {
+    if (reserve) return [{ name: reserve, role: 'reserve' }]
+    const name = kind === 'manual' ? p.orderer || responsible : null
+    return name ? [{ name, role: 'orderer' }] : []
+  }
+  if (kind !== 'check') {
+    const name = p.orderer || responsible
+    return name ? [{ name, role: 'orderer' }] : []
+  }
   const list: ReminderRecipient[] = []
   const add = (name: string | null, role: ReminderRole) => {
     if (name && !list.some(r => sameName(r.name, name))) list.push({ name, role })
   }
   add(responsible, 'responsible')
-  if (p.regularOff) add(reserve, 'reserve')
   add(p.orderer, 'orderer')
   return list
+}
+
+export interface UnremindedPair {
+  locationId: string
+  vendor: string
+  /** Ordinarie (inställd ansvarig, annars den som oftast beställer), eller null om ingen finns */
+  responsible: string | null
+  /** Ordinarie är ledig i dag enligt schemat */
+  regularOff: boolean
+}
+
+/** Det som saknas men som ingen påminns om: ansvarig är ledig och ingen reserv finns, eller ingen är vald. */
+export function unremindedPairs(
+  kind: ReminderKind,
+  waiting: { locationId: string; vendor: string }[],
+  peopleFor: (locationId: string, vendor: string) => ReminderPeople,
+): UnremindedPair[] {
+  return waiting.flatMap(w => {
+    const p = peopleFor(w.locationId, w.vendor)
+    if (reminderRecipients(kind, p).length) return []
+    return [{ ...w, responsible: p.responsible || p.regulars[0] || null, regularOff: !!p.regularOff }]
+  })
+}
+
+/** Notisen till backoffice om det ingen påminns om, en rad per butik och orsak. Null om inget finns. */
+export function unremindedSummary(
+  pairs: UnremindedPair[], locationName: (locationId: string) => string,
+): { title: string; body: string } | null {
+  if (!pairs.length) return null
+  const why = (p: UnremindedPair) => !p.responsible ? 'ingen ansvarig är vald'
+    : p.regularOff ? `${firstNameOf(p.responsible)} är ledig och ingen reserv finns`
+    : `${firstNameOf(p.responsible)} går inte att nå`
+  const lines = new Map<string, { head: string; vendors: string[] }>()
+  for (const p of pairs) {
+    const key = `${p.locationId}|${why(p)}`
+    const line = lines.get(key) ?? { head: `${locationName(p.locationId)} (${why(p)})`, vendors: [] }
+    if (!line.vendors.includes(p.vendor)) line.vendors.push(p.vendor)
+    lines.set(key, line)
+  }
+  return {
+    title: pairs.length === 1 ? 'En beställning saknas och ingen påminns' : `${pairs.length} beställningar saknas och ingen påminns`,
+    body: [...lines.values()].map(l => `${l.head}: ${joinSwedish(l.vendors.sort((a, b) => a.localeCompare(b, 'sv')))}`).join('\n'),
+  }
 }
 
 /**

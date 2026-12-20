@@ -24,7 +24,7 @@ import {
 import { isChefsVendor } from '../../lib/chefsOrder'
 import {
   toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, lateRuleText, AUTO_HOLD_TEXT,
-  DEFAULT_REMINDER_TEXTS, AHEAD_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
+  DEFAULT_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
   sendTimeFor, stockholmDay, joinSwedish, type AutoRoute, type FlowSettings, type ReminderLanguage,
 } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
@@ -1115,7 +1115,7 @@ function OrderFlowTab() {
   if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
   if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
-  const { weekday, weekend, remindersEnabled, remindDayBefore, smsFallback, autoSend, dryRun, macSms, chefsAuto } = data.settings
+  const { weekday, weekend, remindersEnabled, smsFallback, autoSend, dryRun, macSms, chefsAuto } = data.settings
   const onError = (err: unknown) => toast.error(err instanceof Error ? err.message : 'Kunde inte spara')
   const toggle = () => update.mutate({ boardOverview: !on }, { onError })
 
@@ -1123,7 +1123,7 @@ function OrderFlowTab() {
     if (!remindersEnabled) {
       const ok = await confirmDialog({
         title: 'Slå på påminnelser?',
-        message: `Den som beställer får ${macSms ? 'ett SMS från Macen' : 'en notis'} ${weekday.remind} (helg ${weekend.remind}) när en order saknas från ${remindNames || 'en vald leverantör'}. ${weekday.check} (helg ${weekend.check}) påminns ansvarig om det som fortfarande saknas, och reserven om ansvarig är ledig.${macSms && withPhone.length < active.length ? ` Telefonnummer saknas för ${active.length - withPhone.length} av ${active.length} i personalen.` : ''}`,
+        message: `Den som beställer får ${macSms ? 'ett SMS från Macen' : 'en notis'} ${weekday.remind} (helg ${weekend.remind}) när en order saknas från ${remindNames || 'en vald leverantör'}. ${weekday.check} (helg ${weekend.check}) påminns ansvarig om det som fortfarande saknas. Är ansvarig ledig går allt bara till reserven.${macSms && withPhone.length < active.length ? ` Telefonnummer saknas för ${active.length - withPhone.length} av ${active.length} i personalen.` : ''}`,
         confirmLabel: 'Slå på',
       })
       if (!ok) return
@@ -1234,7 +1234,7 @@ function OrderFlowTab() {
             <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{macSms && `Telefonnummer: ${withPhone.length} av ${active.length} · `}Notiser i mobilen: {withPush.length} av {active.length}.</>}>
               <p>
                 Vid påminnelsetiden påminns den som beställer i dag, och vid kontrollen ansvarig, när en väntad
-                order saknas. Reserven påminns bara när ansvarig är ledig enligt schemat. {remindNames ? `Gäller ${remindNames}.` : 'Ingen leverantör är vald än.'} Välj
+                order saknas. Är ansvarig ledig enligt schemat går båda bara till reserven. Finns ingen reserv påminns ingen, och du får en notis. {remindNames ? `Gäller ${remindNames}.` : 'Ingen leverantör är vald än.'} Välj
                 leverantörer under Leverantörer.
               </p>
               <p>
@@ -1250,7 +1250,7 @@ function OrderFlowTab() {
             </MoreText>
           </StepCard>
           <StepCard step="2 · Kontroll" times={[weekday.check, weekend.check]} title="Följer påminnelsen">
-            <p className={bodyCls}>Saknas ordern fortfarande påminns ansvarig, och reserven om ansvarig är ledig.</p>
+            <p className={bodyCls}>Saknas ordern fortfarande påminns ansvarig. Är ansvarig ledig går det bara till reserven.</p>
           </StepCard>
           <StepCard step="3 · Utskick" times={[weekday.send, weekend.send]} title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
             <MoreText summary={vendors
@@ -1305,19 +1305,6 @@ function OrderFlowTab() {
               <Clock size={16} /> Ändra tider
             </button>
           </div>
-          <SwitchRow title="Påminn dagen före" on={remindDayBefore} disabled={update.isPending}
-            onToggle={() => update.mutate({ remindDayBefore: !remindDayBefore }, { onError })}>
-            <MoreText summary={remindersEnabled ? 'När ansvarig är ledig i morgon.' : 'Kräver Påminnelser till personalen.'}>
-              <p>
-                Ska en beställning göras i morgon men ansvarig är ledig då enligt schemat, får hen ett meddelande i dag
-                {' '}{weekday.remind} (helg {weekend.remind}): "{AHEAD_REMINDER_TEXTS.sv.replace('{namn}', 'Michelle').replace('{leverantör}', 'Easy Asia')}"
-              </p>
-              <p>
-                Gäller samma leverantörer som påminnelserna, och bara när ansvarig jobbar i dag och leverantören inte
-                redan beställs i dag. Läggs ordern i dag räknas den som morgondagens, och reserven påminns inte i morgon.
-              </p>
-            </MoreText>
-          </SwitchRow>
           <div>
             <button onClick={() => setShowMore(m => !m)} aria-expanded={showMore}
               className="w-full min-h-[52px] px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors">
@@ -1448,7 +1435,7 @@ function OrderFlowTab() {
 
       <Section title="3 · Butiker">
         <p className={`${hintCls} px-1 -mt-1 mb-2`}>
-          Vem som beställer, vilka dagar varje leverantör väntas och avvikande dagar. Tryck på en butik.
+          Vem som beställer, vilka dagar varje leverantör väntas, avvikande dagar och påminnelse dagen före. Tryck på en butik.
         </p>
         <div className={`${cardCls} overflow-hidden`}>
           <OrderFlowLocations settings={data.settings} />

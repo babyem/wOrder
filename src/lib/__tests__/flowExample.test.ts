@@ -34,18 +34,21 @@ describe('flowExample', () => {
     expect(step(cases, 'usual', 'send').skipped).toBe(false)
   })
 
-  it('ansvarig ledig: reserven får påminnelsen, kontrollen går till båda', () => {
+  it('ansvarig ledig: reserven får påminnelsen och kontrollen', () => {
     const cases = flowExample(input())
     const remind = step(cases, 'off', 'remind')
     expect(remind.text).toContain('SMS till Hai')
     expect(remind.branches.find(b => b.hit)?.label).toBe('Michelle är ledig')
-    expect(step(cases, 'off', 'check').text).toBe('Ordern saknas. SMS till Michelle och till Hai, eftersom Michelle är ledig.')
+    expect(step(cases, 'off', 'check').text).toBe('Ordern saknas. SMS till Hai, inte till Michelle som är ledig.')
   })
 
-  it('utan reserv: den med längst pass', () => {
+  it('utan reserv: ingen påminns och backoffice får en notis', () => {
     const cases = flowExample(input({ reserve: null }))
     expect(cases[1].summary).toContain('Ingen reserv är vald')
-    expect(step(cases, 'off', 'remind').text).toContain('SMS till Den med längst pass i butiken')
+    expect(step(cases, 'off', 'remind')).toMatchObject({ skipped: true, text: 'Ingen reserv är vald. Ingen påminns, du får en notis.' })
+    expect(step(cases, 'off', 'check').skipped).toBe(true)
+    // Utskicket går som vanligt
+    expect(step(cases, 'off', 'send').skipped).toBe(false)
   })
 
   it('avvikande dag: butikens tid flyttar hela leverantörens utskick', () => {

@@ -73,7 +73,7 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
   const name = vendor.name
   const who = input.responsible ?? input.regular
   const lead = who ? firstName(who) : 'Den som beställer'
-  const backup = input.reserve ? firstName(input.reserve) : 'den med längst pass i butiken'
+  const backup = input.reserve ? firstName(input.reserve) : null
   const reminds = settings.remindersEnabled && !!input.vendor.remind_staff
   const noRemind = !settings.remindersEnabled
     ? 'Påminnelser till personalen är avstängt.'
@@ -87,6 +87,8 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
   const steps = (day: string, v: VendorSendTimes, o: {
     to: string; toHit: 'works' | 'off'; ordered: boolean; checkText?: string; sendText: string; late?: string
     tag?: string; sendTag?: string; none?: string
+    /** Ingen att påminna (ansvarig ledig, ingen reserv): påminnelse och kontroll hoppas över */
+    nobody?: string
   }): FlowExampleStep[] => {
     const t = timesFor(settings, day)
     const send = sendTimeFor(settings, v, day)
@@ -94,7 +96,7 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
     const sms = reminderText({
       kind: 'remind', vendors: [name], recipient: o.to, locationName, language: 'sv', deadline, texts: settings.reminderTexts,
     })
-    const off = o.none ?? (reminds ? null : noRemind)
+    const off = o.none ?? (reminds ? o.nobody ?? null : noRemind)
     // I klockordning: en avvikande dag kan lägga utskicket före kontrollen
     const at = (x: FlowExampleStep) => (x.key === 'remind' ? t.remind : x.key === 'check' ? t.check : x.key === 'send' ? send : `${send}~`)
     const list: FlowExampleStep[] = [
@@ -103,7 +105,7 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
         text: off ?? `SMS till ${o.to}: "${sms}"`,
         branches: [
           { label: `${lead} jobbar`, text: 'Får påminnelsen.', hit: !off && o.toHit === 'works' },
-          { label: `${lead} är ledig`, text: `${cap(backup)} får den i stället.`, hit: !off && o.toHit === 'off' },
+          { label: `${lead} är ledig`, text: backup ? `Bara ${backup} får den.` : 'Ingen reserv: ingen påminns, du får en notis.', hit: o.toHit === 'off' && !o.none && reminds },
         ],
       },
       {
@@ -111,7 +113,7 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
         text: off ?? (o.ordered ? 'Ordern är redan lagd. Inget skickas.' : o.checkText ?? `Ordern saknas. SMS till ${lead}.`),
         branches: [
           { label: 'Ordern är lagd', text: 'Ingen kontroll behövs.', hit: !off && o.ordered },
-          { label: 'Ordern saknas', text: `SMS till ${lead}. Är hen ledig får reserven det också.`, hit: !off && !o.ordered },
+          { label: 'Ordern saknas', text: `SMS till ${lead}. Är hen ledig går det bara till reserven.`, hit: !off && !o.ordered },
         ],
       },
       {
@@ -148,11 +150,12 @@ export function flowExample(input: FlowExampleInput): FlowCase[] {
     key: 'off',
     name: `${lead === 'Den som beställer' ? 'Ansvarig' : lead} är ledig`,
     summary: `${cap(dayName)}, men ${lead === 'Den som beställer' ? 'ansvarig' : lead} står inte på schemat. ${input.reserve
-      ? `${backup} är reserv.`
-      : 'Ingen reserv är vald, så den med längst pass i butiken beställer.'}`,
+      ? `${backup} är reserv och får alla påminnelser den dagen. ${lead} får inga.`
+      : 'Ingen reserv är vald, så ingen påminns. Du får en notis i backoffice om att beställningen saknas.'}`,
     steps: steps(usualDay, vendor, {
-      to: cap(backup), toHit: 'off', ordered: false,
-      checkText: `Ordern saknas. SMS till ${lead}${input.reserve ? ` och till ${backup}, eftersom ${lead} är ledig` : ''}.`,
+      to: backup ?? lead, toHit: 'off', ordered: false,
+      nobody: backup ? undefined : 'Ingen reserv är vald. Ingen påminns, du får en notis.',
+      checkText: `Ordern saknas. SMS till ${backup}, inte till ${lead} som är ledig.`,
       sendText: `Ordern som lades efter kontrollen skickas till ${name}.`,
     }),
   }

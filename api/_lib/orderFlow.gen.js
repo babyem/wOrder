@@ -930,8 +930,7 @@ var DEFAULT_FLOW_SETTINGS = {
   smsFallback: false,
   macSms: false,
   chefsAuto: false,
-  reminderTexts: { sv: null, vi: null },
-  remindDayBefore: false
+  reminderTexts: { sv: null, vi: null }
 };
 var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function validateTimes(t) {
@@ -991,7 +990,7 @@ function dueReminderStep(settings, now, handled, timesChangedAt = null) {
 }
 var AHEAD_STEP = "ahead";
 function dueAheadStep(settings, now, handled, timesChangedAt = null) {
-  if (!settings.remindersEnabled || !settings.remindDayBefore || handled.has(AHEAD_STEP)) return false;
+  if (!settings.remindersEnabled || handled.has(AHEAD_STEP)) return false;
   const today = stockholmDay(now);
   const nowMin = toMinutes(stockholmClock(now));
   const t = toMinutes(timesFor(settings, today).remind);
@@ -999,20 +998,46 @@ function dueAheadStep(settings, now, handled, timesChangedAt = null) {
   return t <= nowMin && nowMin < t + STEP_GRACE_MINUTES && changedMin < t;
 }
 function reminderRecipients(kind, p) {
-  if (kind !== "check") {
-    const name = p.orderer || p.responsible || p.regulars[0] || null;
-    return name ? [{ name, role: "orderer" }] : [];
-  }
   const responsible = p.responsible || p.regulars[0] || null;
   const reserve = p.reserve || (p.responsible ? null : p.regulars.find((n) => !responsible || !sameName(n, responsible)) ?? null);
+  if (p.regularOff) {
+    if (reserve) return [{ name: reserve, role: "reserve" }];
+    const name = kind === "manual" ? p.orderer || responsible : null;
+    return name ? [{ name, role: "orderer" }] : [];
+  }
+  if (kind !== "check") {
+    const name = p.orderer || responsible;
+    return name ? [{ name, role: "orderer" }] : [];
+  }
   const list = [];
   const add = (name, role) => {
     if (name && !list.some((r) => sameName(r.name, name))) list.push({ name, role });
   };
   add(responsible, "responsible");
-  if (p.regularOff) add(reserve, "reserve");
   add(p.orderer, "orderer");
   return list;
+}
+function unremindedPairs(kind, waiting, peopleFor) {
+  return waiting.flatMap((w) => {
+    const p = peopleFor(w.locationId, w.vendor);
+    if (reminderRecipients(kind, p).length) return [];
+    return [{ ...w, responsible: p.responsible || p.regulars[0] || null, regularOff: !!p.regularOff }];
+  });
+}
+function unremindedSummary(pairs, locationName) {
+  if (!pairs.length) return null;
+  const why = (p) => !p.responsible ? "ingen ansvarig är vald" : p.regularOff ? `${firstNameOf(p.responsible)} är ledig och ingen reserv finns` : `${firstNameOf(p.responsible)} går inte att nå`;
+  const lines = /* @__PURE__ */ new Map();
+  for (const p of pairs) {
+    const key = `${p.locationId}|${why(p)}`;
+    const line = lines.get(key) ?? { head: `${locationName(p.locationId)} (${why(p)})`, vendors: [] };
+    if (!line.vendors.includes(p.vendor)) line.vendors.push(p.vendor);
+    lines.set(key, line);
+  }
+  return {
+    title: pairs.length === 1 ? "En beställning saknas och ingen påminns" : `${pairs.length} beställningar saknas och ingen påminns`,
+    body: [...lines.values()].map((l) => `${l.head}: ${joinSwedish(l.vendors.sort((a, b) => a.localeCompare(b, "sv")))}`).join("\n")
+  };
 }
 function remindedOnly(waiting, vendors) {
   const on = new Set(vendors.filter((v) => v.remind_staff).map((v) => v.name));
@@ -1597,6 +1622,8 @@ export {
   timesFor,
   toE164,
   toMinutes,
+  unremindedPairs,
+  unremindedSummary,
   validateTimes,
   vendorSendPhase,
   waitingDeadline,

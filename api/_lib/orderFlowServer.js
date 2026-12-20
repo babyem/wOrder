@@ -32,7 +32,6 @@ export function settingsFromRow(r) {
     macSms: r.mac_sms ?? false,
     chefsAuto: r.chefs_auto ?? false,
     reminderTexts: { sv: r.reminder_text_sv ?? null, vi: r.reminder_text_vi ?? null },
-    remindDayBefore: r.remind_day_before ?? false,
     timesChangedAt: r.times_changed_at ?? null,
   };
 }
@@ -140,7 +139,7 @@ export async function loadDay(now = new Date()) {
     sbSelect("staff_push_subscriptions", "select=id,employee_id,endpoint,p256dh,auth"),
     sbRpc("order_activity", { p_weeks: 12 }),
     sbSelect("order_expectations", "select=location_id,vendor,mode,weekdays,responsible_id,reserve_id"),
-    sbSelect("order_location_settings", "select=location_id,responsible_id,reserve_id,schema_mode,schema_restaurant_id"),
+    sbSelect("order_location_settings", "select=location_id,responsible_id,reserve_id,schema_mode,schema_restaurant_id,remind_day_before"),
     sbRpc("location_orderers", { p_weeks: 12 }),
     sbSelect("orders",
       `select=id,location_id,created_at,status,deleted_at,no_order_vendor,items:order_items(vendor_override,product:products(vendor))&deleted_at=is.null&created_at=gte.${since}`),
@@ -245,7 +244,7 @@ export function peopleFor(ctx, locationId, vendor) {
 
 /**
  * Påminnelserna dagen före: det som väntas i morgon (bara leverantörer med "Påminn personalen"
- * på) där ordinarie jobbar i dag men är ledig i morgon. Läser morgondagens schema; går det inte
+ * på, och bara butiker med "Påminn dagen före" på) där ordinarie jobbar i dag men är ledig i morgon. Läser morgondagens schema; går det inte
  * att läsa kastas felet och steget markeras som misslyckat.
  */
 export async function aheadNotices(ctx) {
@@ -253,7 +252,7 @@ export async function aheadNotices(ctx) {
   const tomorrow = remindedOnly(
     resolveExpectations(ctx.activity, tomorrowDay, ctx.expectConfigs, undefined, ctx.dayOverrides).map(e => ({ locationId: e.locationId, vendor: e.vendor })),
     ctx.sendTimes,
-  );
+  ).filter(p => ctx.locSettingById.get(p.locationId)?.remind_day_before);
   if (!tomorrow.length) return [];
   const columns = buildColumns({
     locationIds: ctx.locations.map(l => l.id),

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_FLOW_SETTINGS, type FlowSettings, type StepKey,
-  dueReminderStep, reminderRecipients, planReminderNotices, remindedOnly, type ReminderPeople,
+  dueReminderStep, reminderRecipients, planReminderNotices, remindedOnly, unremindedPairs, unremindedSummary, type ReminderPeople,
   joinSwedish, missedReminders, reminderDeadline, reminderSms, reminderText, reminderTextFromSms, reminderTemplateProblem, reminderTitle, DEFAULT_REMINDER_TEXTS, reminderPath, parseReminderParams,
   toE164, findByName, smsFallbackDue, type SentReminderRow, planAheadNotices, dueAheadStep, orderedAhead,
 } from '../orderFlow'
@@ -80,33 +80,73 @@ describe('reminderRecipients', () => {
     ])
   })
 
-  it('kontrollen går till ansvarig, reserv och dagens beställare när ansvarig är ledig', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Hai', regularOff: true, responsible: 'Bao', reserve: 'Lan' }))).toEqual([
-      { name: 'Bao', role: 'responsible' },
-      { name: 'Lan', role: 'reserve' },
-      { name: 'Hai', role: 'orderer' },
-    ])
+  it('ansvarig är ledig: bara reserven påminns, i alla steg', () => {
+    const p = people({ orderer: 'Hai', regularOff: true, responsible: 'Bao', reserve: 'Lan' })
+    for (const kind of ['remind', 'check', 'manual'] as const) {
+      expect(reminderRecipients(kind, p)).toEqual([{ name: 'Lan', role: 'reserve' }])
+    }
   })
 
-  it('samma person påminns bara en gång', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Bao Nguyen', regularOff: true, responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+  it('ansvarig jobbar: kontrollen går till ansvarig och dagens beställare, en gång per person', () => {
+    expect(reminderRecipients('check', people({ orderer: 'Hai', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
       { name: 'Bao', role: 'responsible' },
-      { name: 'Lan', role: 'reserve' },
+      { name: 'Hai', role: 'orderer' },
+    ])
+    expect(reminderRecipients('check', people({ orderer: 'Bao Nguyen', responsible: 'Bao', reserve: 'Lan' }))).toEqual([
+      { name: 'Bao', role: 'responsible' },
     ])
   })
 
   it('utan inställning är de två som oftast beställer ansvarig och reserv', () => {
+    expect(reminderRecipients('check', people({ regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([{ name: 'Bao', role: 'responsible' }])
     expect(reminderRecipients('check', people({ orderer: 'Hai', regularOff: true, regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([
-      { name: 'Bao', role: 'responsible' },
       { name: 'Lan', role: 'reserve' },
-      { name: 'Hai', role: 'orderer' },
+    ])
+    expect(reminderRecipients('remind', people({ orderer: 'Hai', regularOff: true, regulars: ['Bao', 'Lan', 'Minh'] }))).toEqual([
+      { name: 'Lan', role: 'reserve' },
     ])
   })
 
-  it('med inställd ansvarig men ingen reserv tas ingen reserv ur historiken', () => {
-    expect(reminderRecipients('check', people({ orderer: 'Bao', regularOff: true, responsible: 'Bao', regulars: ['Lan'] }))).toEqual([
-      { name: 'Bao', role: 'responsible' },
-    ])
+  it('ansvarig är ledig och ingen reserv är vald: ingen påminns automatiskt', () => {
+    const p = people({ orderer: 'Hai', regularOff: true, responsible: 'Bao', regulars: ['Lan'] })
+    expect(reminderRecipients('remind', p)).toEqual([])
+    expect(reminderRecipients('check', p)).toEqual([])
+    // "Påminn nu" har du själv tryckt på: dagens beställare, annars ansvarig
+    expect(reminderRecipients('manual', p)).toEqual([{ name: 'Hai', role: 'orderer' }])
+    expect(reminderRecipients('manual', { ...p, orderer: null })).toEqual([{ name: 'Bao', role: 'orderer' }])
+  })
+})
+
+describe('det ingen påminns om', () => {
+  const people = (p: Partial<ReminderPeople>): ReminderPeople => ({ orderer: null, responsible: null, reserve: null, regulars: [], ...p })
+  const waiting = [{ locationId: 'a', vendor: 'Kho' }, { locationId: 'a', vendor: 'Easy Asia' }, { locationId: 'b', vendor: 'Kho' }]
+  const byLoc: Record<string, ReminderPeople> = {
+    a: people({ orderer: 'Hai', regularOff: true, responsible: 'Michelle Tran' }),
+    b: people({ orderer: 'Bao', responsible: 'Bao' }),
+  }
+  const name = (id: string) => ({ a: 'Izakai Emporia', b: 'Woso Centralen' }[id] ?? id)
+
+  it('ledig ansvarig utan reserv ger en notis till backoffice, en rad per butik', () => {
+    const pairs = unremindedPairs('check', waiting, l => byLoc[l])
+    expect(pairs.map(p => `${p.locationId} ${p.vendor}`)).toEqual(['a Kho', 'a Easy Asia'])
+    expect(unremindedSummary(pairs, name)).toEqual({
+      title: '2 beställningar saknas och ingen påminns',
+      body: 'Izakai Emporia (Michelle är ledig och ingen reserv finns): Easy Asia och Kho',
+    })
+  })
+
+  it('med reserv, eller när ansvarig jobbar: ingen notis', () => {
+    const withReserve: Record<string, ReminderPeople> = { ...byLoc, a: { ...byLoc.a, reserve: 'Hai' } }
+    expect(unremindedPairs('remind', waiting, l => withReserve[l])).toEqual([])
+    expect(unremindedSummary([], name)).toBeNull()
+  })
+
+  it('ingen ansvarig alls sägs för sig', () => {
+    const pairs = unremindedPairs('remind', [waiting[2]], () => people({}))
+    expect(unremindedSummary(pairs, name)).toEqual({
+      title: 'En beställning saknas och ingen påminns',
+      body: 'Woso Centralen (ingen ansvarig är vald): Kho',
+    })
   })
 })
 
@@ -359,12 +399,12 @@ describe('påminnelsen dagen före', () => {
   })
 
   it('körs vid påminnelsetiden, en gång, bara när brytaren är på', () => {
-    const on: FlowSettings = { ...ON, remindDayBefore: true }
+    const on = ON
     expect(dueAheadStep(on, at(MONDAY, '10:05'), new Set())).toBe(true)
     expect(dueAheadStep(on, at(MONDAY, '09:55'), new Set())).toBe(false)
     expect(dueAheadStep(on, at(MONDAY, '10:35'), new Set())).toBe(false)
     expect(dueAheadStep(on, at(MONDAY, '10:05'), new Set(['ahead']))).toBe(false)
-    expect(dueAheadStep(ON, at(MONDAY, '10:05'), new Set())).toBe(false)
+    expect(dueAheadStep(DEFAULT_FLOW_SETTINGS, at(MONDAY, '10:05'), new Set())).toBe(false)
   })
 
   it('texten säger att beställningen ska läggas i dag', () => {

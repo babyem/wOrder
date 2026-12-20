@@ -41,8 +41,8 @@ import { requireAuth } from "./apiAuth.js";
 import {
   loadFlowState, loadDay, waitingPairs, peopleFor, aheadNotices, deliverNotice, smsSweep, claimRun, finishRun, extraSendDue,
 } from "./orderFlowServer.js";
-import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, macSmsFollowUp } from "./orderAutoSend.js";
-import { inSendRun, planReminderNotices, remindedOnly, reminderRecipients, REMINDER_TEXT_MAX, AHEAD_STEP } from "./orderFlow.gen.js";
+import { runAutoSend, runExtraSend, notifyAdmins, notifyExtra, notifyMissedReminders, notifyUnreminded, macSmsFollowUp } from "./orderAutoSend.js";
+import { inSendRun, planReminderNotices, remindedOnly, reminderRecipients, unremindedPairs, REMINDER_TEXT_MAX, AHEAD_STEP } from "./orderFlow.gen.js";
 
 export async function flowTick(req, res) {
   if (!(await requireAuth(req, res))) return;
@@ -97,12 +97,17 @@ export async function flowTick(req, res) {
       try {
         const waiting = remindedOnly(waitingPairs(ctx), ctx.sendTimes);
         const notices = planReminderNotices(due.run, waiting, (l, v) => peopleFor(ctx, l, v));
+        // Ansvarig ledig och ingen reserv: ingen påminns, backoffice får veta
+        const unreminded = unremindedPairs(due.run, waiting, (l, v) => peopleFor(ctx, l, v));
+        result.unreminded = unreminded;
         for (const n of notices) result.notices.push(await deliverNotice(ctx, due.run, n, { dry }));
         if (!dry) {
           await notifyMissedReminders(result.notices).catch(err => console.error("[order-flow-tick] missed", err.message));
+          await notifyUnreminded(unreminded, ctx.locations, due.run).catch(err => console.error("[order-flow-tick] unreminded", err.message));
           await finishRun(ctx.day, due.run, "done", {
             waiting: waiting.length,
             notices: result.notices.length,
+            unreminded: unreminded.length,
             sent: result.notices.filter(n => n.status === "sent").length,
             // Väntar på Macen; order_reminders säger hur det gick
             queued: result.notices.filter(n => n.status === "queued").length,

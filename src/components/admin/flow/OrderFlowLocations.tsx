@@ -13,7 +13,7 @@ import {
   useOrderActivity, useSaveDayOverride, useSaveExpectationConfig, useSaveLocationFlowSetting, type LocationFlowSetting,
 } from '../../../hooks/useOrderFlow'
 import {
-  MONDAY_FIRST, WEEKDAY_SHORT, addDays, locationOverrideText, matchRestaurant, responsibleFor, stockholmDay, weekdayStats,
+  AHEAD_REMINDER_TEXTS, MONDAY_FIRST, WEEKDAY_SHORT, addDays, locationOverrideText, matchRestaurant, responsibleFor, stockholmDay, weekdayStats,
   type ExpectationConfig, type FlowSettings, type LocationDayOverride, type WeekdayStat,
 } from '../../../lib/orderFlow'
 import { shortDay, type FlowExampleInput } from '../../../lib/flowExample'
@@ -37,7 +37,7 @@ const linkCls = 'text-xs font-semibold text-indigo-700 dark:text-indigo-300 hove
 const smallBtnCls = 'h-11 sm:h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-colors disabled:opacity-40'
 
 const emptySetting = (locationId: string): LocationFlowSetting =>
-  ({ locationId, responsibleId: null, reserveId: null, schemaMode: 'auto', schemaRestaurantId: null })
+  ({ locationId, responsibleId: null, reserveId: null, schemaMode: 'auto', schemaRestaurantId: null, remindDayBefore: false })
 
 const emptyConfig = (locationId: string, vendor: string): ExpectationConfig =>
   ({ locationId, vendor, mode: 'auto', weekdays: [], responsibleId: null, reserveId: null })
@@ -150,6 +150,7 @@ function LocationRow({
   const summary = [
     responsible ? `Ansvarig: ${firstName(responsible)}` : regulars[0] ? `Beställer oftast: ${firstName(regulars[0])}` : 'Ingen ansvarig',
     reserve && `reserv: ${firstName(reserve)}`,
+    setting.remindDayBefore && 'påminn dagen före',
   ].filter(Boolean).join(' · ')
   const expected = vendors.filter(v => daysFor(v).length > 0)
 
@@ -221,8 +222,22 @@ function LocationRow({
             </button>
           </div>
           <p className={hintCls}>
-            Ansvarig beställer när hen jobbar enligt schemat, annars reserven. Jobbar ingen av dem: den med längst pass i butiken.
+            Ansvarig påminns när hen jobbar enligt schemat. Är hen ledig påminns bara reserven. Utan reserv påminns ingen, och du får en notis.
           </p>
+
+          <div className="flex items-center gap-3 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2.5">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100">Påminn dagen före</p>
+              <p className={hintCls}>
+                Är ansvarig ledig i morgon men jobbar i dag får hen ett meddelande i dag: "{AHEAD_REMINDER_TEXTS.sv.replace('{namn}', firstName(responsible) || 'Michelle').replace('{leverantör}', vendors[0] ?? 'Easy Asia')}"
+              </p>
+            </div>
+            <button role="switch" aria-checked={setting.remindDayBefore} aria-label={`Påminn dagen före för ${location.name}: ${setting.remindDayBefore ? 'på' : 'av'}`}
+              disabled={save.isPending} onClick={() => update({ remindDayBefore: !setting.remindDayBefore })}
+              className={`relative w-12 h-8 rounded-full transition-colors disabled:opacity-50 shrink-0 ${setting.remindDayBefore ? 'bg-indigo-600' : 'bg-slate-400 dark:bg-zinc-600'}`}>
+              <span className={`absolute top-1 w-6 h-6 rounded-full bg-white shadow transition-all ${setting.remindDayBefore ? 'left-5' : 'left-1'}`} />
+            </button>
+          </div>
 
           <div className="space-y-2">
             {vendors.length === 0 && (

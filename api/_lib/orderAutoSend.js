@@ -37,7 +37,7 @@ import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseA
 import { claimJob, pushTo, reminderFallback, loadDayOverrides } from "./orderFlowServer.js";
 import { idIn, macHelperOnline, waitForMac } from "./macSms.js";
 import {
-  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, missedReminders, planAutoSend,
+  autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, missedReminders, planAutoSend, unremindedSummary,
   planExtraSends, stockholmInstant, withDayOverrides, HISTORY_SIZE,
 } from "./orderFlow.gen.js";
 
@@ -441,6 +441,16 @@ export async function notifyMissedReminders(notices) {
   const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
   if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
   return pushTo(subs, { kind: "summary", ...summary, url: "/admin/orders", tag: "missed-reminders" }, "push_subscriptions");
+}
+
+/** Det som saknas men som ingen påminns om (ansvarig ledig och ingen reserv): en notis till backoffice. */
+export async function notifyUnreminded(pairs, locations, step) {
+  const names = new Map(locations.map(l => [l.id, l.name]));
+  const summary = unremindedSummary(pairs, id => names.get(id) ?? "Okänd butik");
+  if (!summary) return { sent: 0, skipped: true };
+  const subs = await sbSelect("push_subscriptions", "select=id,endpoint,p256dh,auth");
+  if (!subs.length) return { sent: 0, error: "Inga notiser påslagna i backoffice" };
+  return pushTo(subs, { kind: "summary", ...summary, url: "/admin/orders", tag: `unreminded-${step}` }, "push_subscriptions");
 }
 
 /** Notisen efter ett extra utskick. Inget att berätta (t.ex. bara Tingstad för hand): ingen notis. */

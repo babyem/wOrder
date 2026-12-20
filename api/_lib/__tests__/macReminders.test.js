@@ -232,7 +232,8 @@ describe("klockan", () => {
     const first = await tick("2026-12-16T09:00:00Z");
     expect(first.code).toBe(200);
     expect(first.body.notices).toMatchObject([{ recipient: "Bao Nguyen", vendors: ["Kho"], status: "queued" }]);
-    expect(db.runs.at(-1)).toMatchObject({ step: "remind", status: "done", summary: { waiting: 1, notices: 1, sent: 0, queued: 1 } });
+    // Steget dagen före körs i samma klockslag (påslaget per butik), därför slås raden upp på namn
+    expect(db.runs.find(r => r.step === "remind")).toMatchObject({ status: "done", summary: { waiting: 1, notices: 1, unreminded: 0, sent: 0, queued: 1 } });
     await tick("2026-12-16T09:05:00Z");
     expect(db.jobs).toHaveLength(1);
     expect(db.jobs[0].notified_at).toBeTruthy();

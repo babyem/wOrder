@@ -29,9 +29,10 @@ import {
   useFlowSettings, useOrderActivity, useLocationOrderers, useHiddenGapsToday, useFlowRunsToday,
   useDuplicateDismissals, useTodayShifts, useLocationFlowSettings, useExpectationConfigs,
   useAutoSends, useVendorLastSends,
+  useDayOverrides,
 } from '../../hooks/useOrderFlow'
 import {
-  resolveExpectations, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
+  resolveExpectations, withDayOverrides, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
   effectiveVendor, planAutoSend, planExtraSends, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
   ownSendTime, sendTimeFor, timesFor, vendorSendPhase, waitingDeadline, DEFAULT_FLOW_SETTINGS,
   type ColumnState, type OrdererPick,
@@ -395,10 +396,12 @@ export default function OrdersPage() {
   const { data: expectConfigs } = useExpectationConfigs()
   const { data: allEmployees } = useAdminEmployees()
   const shifts = useTodayShifts(sortedLocations, locFlow)
-  // Avvikande dagar per leverantör följer med vendorList (day_overrides)
-  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? [], undefined, vendorList ?? []), [activity, today, expectConfigs, vendorList])
+  // Avvikande dagar per butik och leverantör: styr vad som väntas och leverantörens utskickstid den dagen
+  const { data: dayOverrides } = useDayOverrides()
+  const flowVendors = useMemo(() => withDayOverrides(vendorList ?? [], dayOverrides ?? []), [vendorList, dayOverrides])
+  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? [], undefined, dayOverrides ?? []), [activity, today, expectConfigs, dayOverrides])
   const duplicates = useMemo(() => (overview ? findDuplicates(orders ?? [], dupDismissed) : []), [overview, orders, dupDismissed])
-  const vendorByName = useMemo(() => new Map((vendorList ?? []).map(v => [v.name, v])), [vendorList])
+  const vendorByName = useMemo(() => new Map(flowVendors.map(v => [v.name, v])), [flowVendors])
   const sendTime = useCallback(
     (vendor: string) => sendTimeFor(flow?.settings ?? DEFAULT_FLOW_SETTINGS, vendorByName.get(vendor), today),
     [flow?.settings, vendorByName, today])
@@ -450,7 +453,7 @@ export default function OrdersPage() {
       handled: new Set((sendRows ?? []).map(r => `${r.order_id}|${r.vendor}`)),
       duplicates,
       qtyFlagged: new Set(qtyFlags.flags.map(f => `${f.orderId}|${f.vendor}`)),
-      vendors: vendorList ?? [],
+      vendors: flowVendors,
       lastSends: lastSends ?? [],
       macSms: flow.settings.macSms,
       chefs: flow.settings.chefsAuto,
@@ -471,7 +474,7 @@ export default function OrdersPage() {
       }),
       autoLate: lateAutoSends(input, { settings: flow.settings, now, ran: ranSteps, timesChangedAt: flow.timesChangedAt, extra: autoExtra }),
     }
-  }, [overview, flow, orders, today, now, flowRuns, ranSteps, repeats, duplicates, qtyFlags.flags, vendorList, vendorByName, lastSends, sendRows, sendLog, sendPhaseOf])
+  }, [overview, flow, orders, today, now, flowRuns, ranSteps, repeats, duplicates, qtyFlags.flags, flowVendors, vendorByName, lastSends, sendRows, sendLog, sendPhaseOf])
   const cardAuto = useMemo(() => cardAutoSendMap({
     timeOf: sendTime,
     dryRun: flow?.settings.dryRun ?? true,
@@ -485,7 +488,7 @@ export default function OrdersPage() {
   // "Dagens flöde": leverantörer med egen tid i dag, en bricka per klockslag
   const ownSends = useMemo(() => {
     const groups = new Map<string, OwnSend>()
-    for (const v of vendorList ?? []) {
+    for (const v of flowVendors) {
       const time = ownSendTime(v, today)
       if (!time) continue
       const phase = sendPhaseOf(v.name)
@@ -495,7 +498,7 @@ export default function OrdersPage() {
       groups.set(`${time}|${state}`, g)
     }
     return [...groups.values()].sort((a, b) => a.time.localeCompare(b.time))
-  }, [vendorList, today, sendPhaseOf])
+  }, [flowVendors, today, sendPhaseOf])
   const pendingOrderCount = (orders ?? []).filter(o => o.status === 'pending').length
 
   // Leverantörsknapparna: allt med öppna rader eller som väntas i dag

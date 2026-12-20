@@ -5,7 +5,7 @@ import {
   DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay, addDays, orderedAhead, stockholmInstant,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
   type FlowSettings, type ReminderLanguage, type SchemaMode, type ShiftInfo,
-  type LastSend, type SendChannel,
+  type LastSend, type SendChannel, type LocationDayOverride,
 } from '../lib/orderFlow'
 import { schemaSupabase } from '../plugins/schema/schemaClient'
 import { stockholmDate, useRoster } from '../plugins/schema/useRoster'
@@ -637,5 +637,48 @@ export function useUnpairMacHelper() {
       if (error) throw error
     },
     onSettled: () => qc.invalidateQueries({ queryKey: MAC_STATUS_KEY }),
+  })
+}
+
+// ── Avvikande dagar per butik och leverantör (migration 058) ─────────────────
+
+const DAY_OVERRIDES_KEY = ['order-day-overrides']
+
+/** Avvikande dagar från i går och framåt (gårdagens tid avgör var dagens utskick börjar). */
+export function useDayOverrides() {
+  const from = addDays(stockholmDay(new Date()), -1)
+  return useQuery({
+    queryKey: [...DAY_OVERRIDES_KEY, from],
+    queryFn: async (): Promise<LocationDayOverride[]> => {
+      const { data, error } = await supabase.from('order_day_overrides')
+        .select('id, location_id, vendor, day, kind, order_by, updated_at').gte('day', from).order('day')
+      if (error) return []
+      return (data ?? []) as LocationDayOverride[]
+    },
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** Sparar en avvikande dag (en rad per butik, leverantör och dag). */
+export function useSaveDayOverride() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (o: Pick<LocationDayOverride, 'location_id' | 'vendor' | 'day' | 'kind' | 'order_by'>) => {
+      const { error } = await supabase.from('order_day_overrides')
+        .upsert({ ...o, order_by: o.kind === 'order' ? o.order_by : null }, { onConflict: 'location_id,vendor,day' })
+      if (error) throw error
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: DAY_OVERRIDES_KEY }),
+  })
+}
+
+export function useDeleteDayOverride() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from('order_day_overrides').delete().eq('id', id)
+      if (error) throw error
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: DAY_OVERRIDES_KEY }),
   })
 }

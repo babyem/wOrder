@@ -576,7 +576,7 @@ function orderedEarly(activity, day, opts = EXPECT_DEFAULTS) {
   return covered;
 }
 var dayOverride = (vendor, day) => vendor?.day_overrides?.find((o) => o.day === day) ?? null;
-function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS, vendors = []) {
+function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS, overrides = []) {
   const stats = pairStats(activity, day, opts);
   const statByPair = new Map(stats.map((s) => [pairKey(s.locationId, s.vendor), s]));
   const configByPair = new Map(configs.map((c) => [pairKey(c.locationId, c.vendor), c]));
@@ -599,35 +599,30 @@ function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS, ven
       source: "fixed"
     });
   }
-  const expectOf = new Map(vendors.map((v) => [v.name, dayOverride(v, day)?.expect ?? "normal"]));
-  const extra = new Set([...expectOf].filter(([, e]) => e === "extra").map(([name]) => name));
-  if (extra.size) {
-    const has = new Set(result.map((e) => pairKey(e.locationId, e.vendor)));
-    const add = (locationId, vendor) => {
-      const key = pairKey(locationId, vendor);
-      if (has.has(key)) return;
-      has.add(key);
-      const s = statByPair.get(key);
-      result.push({
-        locationId,
-        vendor,
-        hits: s?.hits ?? 0,
-        observed: s?.observed ?? 0,
-        usualTime: s?.usualTime ?? null,
-        lastDay: s?.lastDay ?? null,
-        source: "fixed"
-      });
-    };
-    for (const c of configs) if (c.mode === "fixed" && extra.has(c.vendor)) add(c.locationId, c.vendor);
-    for (let k = 1; k <= 6; k++) {
-      for (const s of pairStats(activity, addDays(day, k), opts)) {
-        const mode = configByPair.get(pairKey(s.locationId, s.vendor))?.mode ?? "auto";
-        if (s.expected && mode === "auto" && extra.has(s.vendor)) add(s.locationId, s.vendor);
-      }
-    }
+  const kindOf = new Map(overrides.filter((o) => o.day === day).map((o) => [pairKey(o.location_id, o.vendor), o.kind]));
+  const has = new Set(result.map((e) => pairKey(e.locationId, e.vendor)));
+  for (const o of overrides) {
+    const key = pairKey(o.location_id, o.vendor);
+    if (o.day !== day || o.kind !== "order" || has.has(key)) continue;
+    has.add(key);
+    const s = statByPair.get(key);
+    result.push({
+      locationId: o.location_id,
+      vendor: o.vendor,
+      hits: s?.hits ?? 0,
+      observed: s?.observed ?? 0,
+      usualTime: s?.usualTime ?? null,
+      lastDay: s?.lastDay ?? null,
+      source: "fixed"
+    });
   }
   const early = orderedEarly(activity, day, opts);
-  return result.filter((e) => expectOf.get(e.vendor) !== "none" && !(e.source === "auto" && early.has(pairKey(e.locationId, e.vendor)))).sort(byUsualTime);
+  return result.filter((e) => {
+    const key = pairKey(e.locationId, e.vendor);
+    const kind = kindOf.get(key);
+    if (kind === "none") return false;
+    return kind === "order" || !(e.source === "auto" && early.has(key));
+  }).sort(byUsualTime);
 }
 function weekdayStats(activity, today, opts = EXPECT_DEFAULTS) {
   const out = /* @__PURE__ */ new Map();
@@ -1216,21 +1211,28 @@ function stockholmInstant(day, time) {
   }
   return new Date(t);
 }
+var locationOverrideText = (o) => o.kind === "none" ? "ingen beställning" : `senast ${o.order_by}`;
+function withDayOverrides(vendors, overrides) {
+  const byVendor = /* @__PURE__ */ new Map();
+  for (const o of overrides) {
+    if (o.kind !== "order" || !o.order_by) continue;
+    const days = byVendor.get(o.vendor) ?? /* @__PURE__ */ new Map();
+    const cur = days.get(o.day);
+    days.set(o.day, {
+      day: o.day,
+      send_time: cur?.send_time && cur.send_time < o.order_by ? cur.send_time : o.order_by,
+      updated_at: [cur?.updated_at, o.updated_at].filter((x) => !!x).sort().pop() ?? null
+    });
+    byVendor.set(o.vendor, days);
+  }
+  return vendors.map((v) => ({ ...v, day_overrides: [...byVendor.get(v.name)?.values() ?? []] }));
+}
 function lastTimeFor(vendor, day) {
   const o = dayOverride(vendor, day);
   if (o?.last_time) return o.last_time;
   const usual = (isWeekend(day) ? vendor?.last_weekend : vendor?.last_weekday) || null;
   return usual && o?.send_time && usual <= o.send_time ? null : usual;
 }
-function dayOverrideText(o) {
-  const parts = [
-    o.expect === "none" ? "ingen beställning" : o.expect === "extra" ? "extra beställningsdag" : null,
-    o.expect !== "none" && o.send_time ? `utskick ${o.send_time}` : null,
-    o.expect !== "none" && o.last_time ? `sista tid ${o.last_time}` : null
-  ].filter((x) => !!x);
-  return parts.join(", ");
-}
-var upcomingOverrides = (vendor, today) => (vendor?.day_overrides ?? []).filter((o) => o.day >= today).sort((a, b) => a.day.localeCompare(b.day));
 var EXTRA_MINUTES_MIN = 5;
 var EXTRA_MINUTES_MAX = 240;
 function lateRuleText(v) {
@@ -1528,7 +1530,6 @@ export {
   chefsErrorIsUnclear,
   chefsOrder,
   dayOverride,
-  dayOverrideText,
   dueAheadStep,
   dueReminderStep,
   dueSendStep,
@@ -1553,6 +1554,7 @@ export {
   lastTimeFor,
   lateAutoSends,
   lateRuleText,
+  locationOverrideText,
   matchRestaurant,
   missedReminders,
   normPhone,
@@ -1595,11 +1597,11 @@ export {
   timesFor,
   toE164,
   toMinutes,
-  upcomingOverrides,
   validateTimes,
   vendorSendPhase,
   waitingDeadline,
   waitingText,
   weekdayOf,
-  weekdayStats
+  weekdayStats,
+  withDayOverrides
 };

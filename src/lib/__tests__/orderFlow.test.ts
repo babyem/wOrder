@@ -9,8 +9,8 @@ import {
   buildColumns, sortColumns, waitingDeadline, waitingText,
   validateTimes, flowSteps, timesFor, DEFAULT_FLOW_SETTINGS,
   aggregateVendorLines,
-  orderedEarly, ownSendTime, lastTimeFor, sendStepKey, sendTimeFor, dayOverrideText, upcomingOverrides,
-  type VendorDayOverride, type VendorSendTimes,
+  orderedEarly, ownSendTime, lastTimeFor, sendStepKey, sendTimeFor, withDayOverrides, locationOverrideText,
+  type LocationDayOverride,
 } from '../orderFlow'
 import { product, item, order } from './fixtures'
 
@@ -601,57 +601,67 @@ describe('orderedEarly', () => {
   })
 })
 
-describe('avvikande dagar', () => {
+describe('avvikande dagar per butik', () => {
   const kho = act('Kho', [1, 2, 3, 4, 5, 6])
-  const vendor = (over: Partial<VendorDayOverride> = {}, v: Partial<VendorSendTimes> = {}): VendorSendTimes =>
-    ({ id: 'v1', name: 'Kho', day_overrides: [{ day: TODAY, ...over }], ...v })
+  const over = (o: Partial<LocationDayOverride> = {}): LocationDayOverride =>
+    ({ location_id: 'loc-a', vendor: 'Kho', day: TODAY, kind: 'order', order_by: '11:00', ...o })
+  const none = (o: Partial<LocationDayOverride> = {}) => over({ kind: 'none', order_by: null, ...o })
 
-  it('"ingen beställning" tar bort leverantören den dagen, i alla butiker', () => {
+  it('"ingen beställning" tar bort leverantören den dagen, bara i den butiken', () => {
     const rows = [...kho, ...act('Kho', [1, 2, 3, 4], { location_id: 'loc-b' }), ...act('FDC', [1, 2, 3, 4])]
-    const result = resolveExpectations(rows, TODAY, [], undefined, [vendor({ expect: 'none' })])
-    expect(result.map(e => e.vendor)).toEqual(['FDC'])
+    const result = resolveExpectations(rows, TODAY, [], undefined, [none()])
+    expect(result.map(e => `${e.locationId} ${e.vendor}`).sort()).toEqual(['loc-a FDC', 'loc-b Kho'])
     // Nästa vecka gäller det vanliga igen
-    expect(resolveExpectations(rows, addDays(TODAY, 7), [], undefined, [vendor({ expect: 'none' })]).map(e => e.vendor)).toContain('Kho')
+    expect(resolveExpectations(rows, addDays(TODAY, 7), [], undefined, [none()])).toHaveLength(3)
   })
 
-  it('"extra dag" väntar butikerna som brukar beställa, fast det inte är deras dag', () => {
-    // Kho beställs torsdagar (historiken) i loc-a och har fasta fredagar i loc-b
+  it('"ingen beställning" gäller också fasta dagar', () => {
+    expect(resolveExpectations([], TODAY, [config('Kho', 'fixed', [1])], undefined, [none()])).toEqual([])
+  })
+
+  it('"beställ senast" väntar butiken den dagen fast det inte är dess dag', () => {
+    // Kho beställs torsdagar. Måndag är avvikande dag i loc-a.
     const thursdays = kho.map(r => ({ ...r, day: addDays(r.day, 3) }))
-    const configs = [config('Kho', 'fixed', [5], { locationId: 'loc-b' }), config('Kho', 'off', [], { locationId: 'loc-c' })]
-    expect(resolveExpectations(thursdays, TODAY, configs)).toEqual([])
-    const result = resolveExpectations(thursdays, TODAY, configs, undefined, [vendor({ expect: 'extra' })])
-    expect(result.map(e => e.locationId).sort()).toEqual(['loc-a', 'loc-b'])
+    expect(resolveExpectations(thursdays, TODAY, [])).toEqual([])
+    const [e] = resolveExpectations(thursdays, TODAY, [], undefined, [over()])
+    expect(e).toMatchObject({ locationId: 'loc-a', vendor: 'Kho', source: 'fixed' })
   })
 
-  it('den avvikande dagens tider vinner över veckans', () => {
-    const v = vendor({ send_time: '11:00', last_time: '12:00' }, { send_weekday: '14:00', last_weekday: '17:30' })
+  it('"beställ senast" väntas även när veckans order nyss lades, och även för "aldrig"', () => {
+    const rows = [...kho, { location_id: 'loc-a', vendor: 'Kho', day: addDays(TODAY, -1), first_time: '12:00', kind: 'order' as const }]
+    expect(resolveExpectations(rows, TODAY, [])).toEqual([])
+    expect(resolveExpectations(rows, TODAY, [], undefined, [over()])).toHaveLength(1)
+    expect(resolveExpectations([], TODAY, [config('Kho', 'off')], undefined, [over()])).toHaveLength(1)
+  })
+
+  it('butikens tid flyttar hela leverantörens utskick den dagen', () => {
+    const [v] = withDayOverrides([{ id: 'v1', name: 'Kho', send_weekday: '14:00', last_weekday: '17:30' }], [over()])
     expect(ownSendTime(v, TODAY)).toBe('11:00')
-    expect(lastTimeFor(v, TODAY)).toBe('12:00')
     expect(sendStepKey(v, TODAY)).toBe('send:v1')
+    expect(lastTimeFor(v, TODAY)).toBe('17:30')
     // Dagen efter gäller det vanliga
     expect(ownSendTime(v, addDays(TODAY, 1))).toBe('14:00')
-    expect(lastTimeFor(v, addDays(TODAY, 1))).toBe('17:30')
   })
 
-  it('en leverantör med vanlig tid får eget utskick den avvikande dagen', () => {
-    const v = vendor({ send_time: '11:00' })
-    expect(sendTimeFor(DEFAULT_FLOW_SETTINGS, v, TODAY)).toBe('11:00')
+  it('flera butiker samma dag: den tidigaste tiden gäller', () => {
+    const [v] = withDayOverrides([{ id: 'v1', name: 'Kho' }], [over({ order_by: '12:00' }), over({ location_id: 'loc-b', order_by: '10:30' })])
+    expect(sendTimeFor(DEFAULT_FLOW_SETTINGS, v, TODAY)).toBe('10:30')
     expect(sendStepKey(v, addDays(TODAY, 1))).toBe('send')
   })
 
+  it('"ingen beställning" ändrar inte leverantörens tider, och andra leverantörer rörs inte', () => {
+    const [a, b] = withDayOverrides([{ id: 'v1', name: 'Kho', send_weekday: '14:00' }, { id: 'v2', name: 'FDC' }], [none(), over({ vendor: 'Gustav' })])
+    expect(ownSendTime(a, TODAY)).toBe('14:00')
+    expect(ownSendTime(b, TODAY)).toBeNull()
+  })
+
   it('utskick som flyttas förbi den vanliga sista tiden: ingen sista tid den dagen', () => {
-    const v = vendor({ send_time: '18:00' }, { send_weekday: '14:00', last_weekday: '17:30' })
+    const [v] = withDayOverrides([{ id: 'v1', name: 'Kho', send_weekday: '14:00', last_weekday: '17:30' }], [over({ order_by: '18:00' })])
     expect(lastTimeFor(v, TODAY)).toBeNull()
   })
 
   it('beskriver avvikelsen', () => {
-    expect(dayOverrideText({ day: TODAY, send_time: '11:00', last_time: '12:00' })).toBe('utskick 11:00, sista tid 12:00')
-    expect(dayOverrideText({ day: TODAY, expect: 'none', send_time: '11:00' })).toBe('ingen beställning')
-    expect(dayOverrideText({ day: TODAY, expect: 'extra', send_time: '11:00' })).toBe('extra beställningsdag, utskick 11:00')
-  })
-
-  it('listar bara kommande avvikelser, tidigast först', () => {
-    const v: VendorSendTimes = { name: 'Kho', day_overrides: [{ day: addDays(TODAY, 3) }, { day: addDays(TODAY, -1) }, { day: TODAY }] }
-    expect(upcomingOverrides(v, TODAY).map(o => o.day)).toEqual([TODAY, addDays(TODAY, 3)])
+    expect(locationOverrideText(over())).toBe('senast 11:00')
+    expect(locationOverrideText(none())).toBe('ingen beställning')
   })
 })

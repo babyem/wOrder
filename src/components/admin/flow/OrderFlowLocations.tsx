@@ -1,39 +1,40 @@
 import { useMemo, useState } from 'react'
-import { ChevronDown, Plus } from 'lucide-react'
+import { ChevronDown, Play, Plus, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Collapse from '../../ui/Collapse'
-import SmoothSwap from '../../ui/SmoothSwap'
+import FlowExampleModal from './FlowExampleModal'
 import { useLocations } from '../../../hooks/useLocations'
 import { useAdminEmployees } from '../../../hooks/useAdminData'
 import { useVendors } from '../../../hooks/useMetadata'
 import { useSchemaRestaurants, type SchemaRestaurant } from '../../../plugins/schema/useRestaurants'
 import { schemaSupabase } from '../../../plugins/schema/schemaClient'
 import {
-  useExpectationConfigs, useLocationFlowSettings, useLocationOrderers, useOrderActivity,
-  useSaveExpectationConfig, useSaveLocationFlowSetting, type LocationFlowSetting,
+  useDayOverrides, useDeleteDayOverride, useExpectationConfigs, useLocationFlowSettings, useLocationOrderers,
+  useOrderActivity, useSaveDayOverride, useSaveExpectationConfig, useSaveLocationFlowSetting, type LocationFlowSetting,
 } from '../../../hooks/useOrderFlow'
 import {
-  MONDAY_FIRST, WEEKDAY_SHORT, formatWeekdays, matchRestaurant, stockholmDay, weekdayOf, weekdayStats,
-  type ExpectationConfig, type ExpectMode, type WeekdayStat,
+  MONDAY_FIRST, WEEKDAY_SHORT, addDays, locationOverrideText, matchRestaurant, responsibleFor, stockholmDay, weekdayStats,
+  type ExpectationConfig, type FlowSettings, type LocationDayOverride, type WeekdayStat,
 } from '../../../lib/orderFlow'
+import { shortDay, type FlowExampleInput } from '../../../lib/flowExample'
 import type { EmployeeWithLocations, Location } from '../../../types'
 
-// Settings → Beställningsflöde → Butiker: per butik ansvarig, reserv och koppling till
-// Schema-appen, och per leverantör när beställningen väntas (vid behov, fasta dagar, aldrig).
-// Allt sparas direkt. Utan inställning gäller historiken som i fas 1.
+// Settings → Beställningsflöde → Butiker. En rad per butik; öppen butik visar ansvarig och
+// reserv, och per leverantör vilka veckodagar beställningen väntas samt avvikande dagar
+// (order_day_overrides, migration 058). Allt sparas direkt.
+//
+// Veckodagarna: utan inställning räknas de ur historiken (ljusa dagar). Första trycket på en
+// dag gör dem till valda dagar, och utan någon dag väntas leverantören aldrig.
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : 'Kunde inte spara')
 const firstName = (name: string | null | undefined) => (name ?? '').split(' ')[0]
 const pairKey = (locationId: string, vendor: string) => `${locationId}|${vendor}`
 
-const selectCls = 'w-full h-10 [@media(hover:none)]:h-11 px-3 rounded-xl border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-base sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50'
+const selectCls = 'w-full h-11 sm:h-10 px-3 rounded-xl border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-base sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50'
 const labelCls = 'block text-xs font-semibold text-slate-600 dark:text-zinc-300 mb-1'
-
-const MODES: { value: ExpectMode; label: string }[] = [
-  { value: 'auto', label: 'Vid behov' },
-  { value: 'fixed', label: 'Fasta dagar' },
-  { value: 'off', label: 'Aldrig' },
-]
+const hintCls = 'text-xs text-slate-500 dark:text-zinc-400'
+const linkCls = 'text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline py-2'
+const smallBtnCls = 'h-11 sm:h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-colors disabled:opacity-40'
 
 const emptySetting = (locationId: string): LocationFlowSetting =>
   ({ locationId, responsibleId: null, reserveId: null, schemaMode: 'auto', schemaRestaurantId: null })
@@ -44,14 +45,15 @@ const emptyConfig = (locationId: string, vendor: string): ExpectationConfig =>
 const worksAt = (e: EmployeeWithLocations, locationId: string) =>
   e.location_id === locationId || e.employee_locations?.some(l => l.location_id === locationId)
 
-export default function OrderFlowLocations() {
+export default function OrderFlowLocations({ settings }: { settings: FlowSettings }) {
   const { data: locations } = useLocations()
   const { data: employees } = useAdminEmployees()
   const { data: vendors } = useVendors()
-  const { data: settings } = useLocationFlowSettings()
+  const { data: locSettings } = useLocationFlowSettings()
   const { data: configs } = useExpectationConfigs()
   const { data: activity } = useOrderActivity()
   const { data: orderers } = useLocationOrderers()
+  const { data: overrides } = useDayOverrides()
   const restaurants = useSchemaRestaurants()
   const [open, setOpen] = useState<string | null>(null)
 
@@ -66,13 +68,15 @@ export default function OrderFlowLocations() {
         <LocationRow
           key={loc.id}
           location={loc}
-          setting={settings?.get(loc.id) ?? emptySetting(loc.id)}
+          flowSettings={settings}
+          setting={locSettings?.get(loc.id) ?? emptySetting(loc.id)}
           configs={(configs ?? []).filter(c => c.locationId === loc.id)}
+          overrides={(overrides ?? []).filter(o => o.location_id === loc.id && o.day >= today)}
           stats={stats}
           regulars={orderers?.get(loc.id) ?? []}
           employees={employees ?? []}
           restaurants={schemaSupabase ? restaurants.data ?? null : null}
-          vendorNames={(vendors ?? []).map(v => v.name)}
+          vendorList={vendors ?? []}
           today={today}
           open={open === loc.id}
           onToggle={() => setOpen(o => (o === loc.id ? null : loc.id))}
@@ -84,22 +88,29 @@ export default function OrderFlowLocations() {
 
 interface LocationRowProps {
   location: Location
+  flowSettings: FlowSettings
   setting: LocationFlowSetting
   configs: ExpectationConfig[]
+  /** Butikens kommande avvikande dagar */
+  overrides: LocationDayOverride[]
   stats: Map<string, WeekdayStat[]>
   regulars: string[]
   employees: EmployeeWithLocations[]
   /** null = Schema-appen är inte kopplad */
   restaurants: SchemaRestaurant[] | null
-  vendorNames: string[]
+  vendorList: NonNullable<ReturnType<typeof useVendors>['data']>
   today: string
   open: boolean
   onToggle: () => void
 }
 
-function LocationRow({ location, setting, configs, stats, regulars, employees, restaurants, vendorNames, today, open, onToggle }: LocationRowProps) {
+function LocationRow({
+  location, flowSettings, setting, configs, overrides, stats, regulars, employees, restaurants, vendorList, today, open, onToggle,
+}: LocationRowProps) {
   const save = useSaveLocationFlowSetting()
   const [added, setAdded] = useState<string[]>([])
+  const [more, setMore] = useState(false)
+  const [example, setExample] = useState(false)
   const nameOf = (id: string | null) => employees.find(e => e.id === id)?.name ?? null
 
   const update = (patch: Partial<LocationFlowSetting>) => {
@@ -120,32 +131,27 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
     return autoDays(vendor)
   }
 
-  // Leverantörer med historik här, inställda eller nyss tillagda. Flest beställningar först;
-  // ordningen följer historiken och inte inställningen, så raderna står still när man ändrar.
+  // Leverantörer med historik här, inställda, med en avvikande dag eller nyss tillagda. Flest
+  // beställningar först; ordningen följer historiken, så raderna står still när man ändrar.
   const vendors = useMemo(() => {
     const names = new Set<string>(added)
     const prefix = `${location.id}|`
     for (const key of stats.keys()) if (key.startsWith(prefix)) names.add(key.slice(prefix.length))
     for (const c of configs) names.add(c.vendor)
+    for (const o of overrides) names.add(o.vendor)
     const total = (v: string) => (stats.get(pairKey(location.id, v)) ?? []).reduce((n, s) => n + s.hits, 0)
     return [...names].sort((a, b) => total(b) - total(a) || a.localeCompare(b, 'sv'))
-  }, [added, stats, configs, location.id])
+  }, [added, stats, configs, overrides, location.id])
 
   const responsible = nameOf(setting.responsibleId)
   const reserve = nameOf(setting.reserveId)
   const matched = restaurants ? matchRestaurant(location.name, restaurants) : null
-  const schemaName = setting.schemaMode === 'none' ? null
-    : setting.schemaMode === 'manual' ? restaurants?.find(r => r.id === setting.schemaRestaurantId)?.name ?? null
-    : matched?.name ?? null
 
-  const expectedSummary = vendors
-    .map(v => ({ v, days: daysFor(v), fixed: configFor(v)?.mode === 'fixed' }))
-    .filter(x => x.days.length > 0)
   const summary = [
     responsible ? `Ansvarig: ${firstName(responsible)}` : regulars[0] ? `Beställer oftast: ${firstName(regulars[0])}` : 'Ingen ansvarig',
     reserve && `reserv: ${firstName(reserve)}`,
-    restaurants && (schemaName ? `schema: ${schemaName}` : 'inte i schemat'),
   ].filter(Boolean).join(' · ')
+  const expected = vendors.filter(v => daysFor(v).length > 0)
 
   const scheduleValue = setting.schemaMode === 'manual' ? `r:${setting.schemaRestaurantId}` : setting.schemaMode
   const onSchema = (value: string) => {
@@ -153,7 +159,25 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
     else update({ schemaMode: 'manual', schemaRestaurantId: value.slice(2) })
   }
 
-  const addable = vendorNames.filter(v => !vendors.includes(v)).sort((a, b) => a.localeCompare(b, 'sv'))
+  const addable = vendorList.map(v => v.name).filter(v => !vendors.includes(v)).sort((a, b) => a.localeCompare(b, 'sv'))
+
+  // Underlaget till "Visa exempel": samma inställningar som flödet läser
+  const exampleInput = (vendor: string): FlowExampleInput => {
+    const c = configFor(vendor)
+    const people = responsibleFor(setting, c, id => nameOf(id))
+    return {
+      settings: flowSettings,
+      vendor: vendorList.find(v => v.name === vendor) ?? { name: vendor },
+      locationName: location.name,
+      responsible: people.responsible,
+      reserve: people.reserve,
+      regular: regulars[0] ?? null,
+      days: daysFor(vendor),
+      fixed: c?.mode === 'fixed',
+      overrides: overrides.filter(o => o.vendor === vendor),
+      today,
+    }
+  }
 
   return (
     <div className={`transition-colors duration-300 ${open ? 'bg-slate-50 dark:bg-zinc-800/40' : ''}`}>
@@ -162,18 +186,19 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{location.name}</p>
           <p className="text-sm text-slate-600 dark:text-zinc-300 truncate">{summary}</p>
-          {expectedSummary.length > 0 && (
-            <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
-              {expectedSummary.map(x => `${x.v} ${formatWeekdays(x.days)}${x.fixed ? '' : '*'}`).join(' · ')}
-            </p>
-          )}
+          {expected.length > 0 && <p className={`${hintCls} truncate`}>{expected.join(' · ')}</p>}
         </div>
+        {overrides.length > 0 && (
+          <span className="shrink-0 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            {overrides.length} {overrides.length === 1 ? 'avvikande dag' : 'avvikande dagar'}
+          </span>
+        )}
         <ChevronDown size={18} className={`shrink-0 text-slate-500 dark:text-zinc-400 transition-transform duration-300 ease-smooth ${open ? 'rotate-180' : ''}`} />
       </button>
 
       <Collapse open={open}>
-        <div className="px-4 sm:px-5 pb-5 space-y-5">
-          <div className="grid gap-3 sm:grid-cols-3">
+        <div className="px-4 sm:px-5 pb-5 space-y-4">
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
             <PersonSelect
               label="Ansvarig"
               value={setting.responsibleId}
@@ -190,25 +215,16 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
               location={location}
               emptyLabel={setting.responsibleId ? 'Ingen' : regulars[1] ? `${firstName(regulars[1])} (näst oftast)` : 'Ingen vald'}
             />
-            <div>
-              <label className={labelCls} htmlFor={`schema-${location.id}`}>Schema-appen</label>
-              {restaurants ? (
-                <select id={`schema-${location.id}`} className={selectCls} value={scheduleValue} onChange={e => onSchema(e.target.value)} disabled={save.isPending}>
-                  <option value="auto">Automatiskt{matched ? ` (${matched.name})` : ' (ingen träff)'}</option>
-                  {restaurants.map(r => <option key={r.id} value={`r:${r.id}`}>{r.name}</option>)}
-                  <option value="none">Finns inte i schemat</option>
-                </select>
-              ) : (
-                <p className="text-sm text-slate-600 dark:text-zinc-300 py-2">Schema-appen är inte kopplad</p>
-              )}
-            </div>
+            <button onClick={() => setExample(true)} disabled={vendors.length === 0}
+              className={`${smallBtnCls} border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900`}>
+              <Play size={15} /> Visa exempel
+            </button>
           </div>
-          <p className="text-xs text-slate-600 dark:text-zinc-300">
+          <p className={hintCls}>
             Ansvarig beställer när hen jobbar enligt schemat, annars reserven. Jobbar ingen av dem: den med längst pass i butiken.
           </p>
 
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-600 dark:text-zinc-300">Leverantörer</p>
             {vendors.length === 0 && (
               <p className="text-sm text-slate-600 dark:text-zinc-300">Inga beställningar de senaste 12 veckorna.</p>
             )}
@@ -217,9 +233,11 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
                 key={v}
                 location={location}
                 config={configFor(v) ?? emptyConfig(location.id, v)}
-                stats={stats.get(pairKey(location.id, v)) ?? []}
+                autoDays={autoDays(v)}
+                overrides={overrides.filter(o => o.vendor === v)}
                 employees={employees}
                 today={today}
+                more={more}
               />
             ))}
             {addable.length > 0 && (
@@ -232,10 +250,35 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
                 </select>
               </div>
             )}
-            <p className="text-xs text-slate-500 dark:text-zinc-400">* vid behov: dagarna räknas ur de senaste 12 veckorna.</p>
+            <p className={hintCls}>
+              Mörk dag = vald av dig, beställningen väntas och personalen påminns. Ljus dag = räknad ur de senaste 12
+              veckorna. Ingen dag = väntas aldrig.
+            </p>
+          </div>
+
+          <div>
+            <button onClick={() => setMore(m => !m)} aria-expanded={more} className={linkCls}>
+              {more ? 'Visa mindre' : 'Visa mer'} · schema-koppling, egen ansvarig per leverantör
+            </button>
+            <Collapse open={more}>
+              <div className="pt-1 sm:w-72">
+                <label className={labelCls} htmlFor={`schema-${location.id}`}>Butiken i Schema-appen</label>
+                {restaurants ? (
+                  <select id={`schema-${location.id}`} className={selectCls} value={scheduleValue} onChange={e => onSchema(e.target.value)} disabled={save.isPending}>
+                    <option value="auto">Automatiskt{matched ? ` (${matched.name})` : ' (ingen träff)'}</option>
+                    {restaurants.map(r => <option key={r.id} value={`r:${r.id}`}>{r.name}</option>)}
+                    <option value="none">Finns inte i schemat</option>
+                  </select>
+                ) : (
+                  <p className="text-sm text-slate-600 dark:text-zinc-300 py-2">Schema-appen är inte kopplad</p>
+                )}
+              </div>
+            </Collapse>
           </div>
         </div>
       </Collapse>
+
+      <FlowExampleModal open={example} onClose={() => setExample(false)} locationName={location.name} vendors={vendors} inputFor={exampleInput} />
     </div>
   )
 }
@@ -243,23 +286,30 @@ function LocationRow({ location, setting, configs, stats, regulars, employees, r
 interface VendorRowProps {
   location: Location
   config: ExpectationConfig
-  stats: WeekdayStat[]
+  /** Dagarna historiken visar (gäller tills man väljer själv) */
+  autoDays: number[]
+  /** Parets kommande avvikande dagar */
+  overrides: LocationDayOverride[]
   employees: EmployeeWithLocations[]
   today: string
+  /** "Visa mer" är öppet: egen ansvarig och "följ historiken" */
+  more: boolean
 }
 
-function VendorRow({ location, config, stats, employees, today }: VendorRowProps) {
+function VendorRow({ location, config, autoDays, overrides, employees, today, more }: VendorRowProps) {
   const save = useSaveExpectationConfig()
-  const [ownPeople, setOwnPeople] = useState(!!(config.responsibleId || config.reserveId))
-  const autoDays = stats.filter(s => s.expected).map(s => s.weekday)
-  const withHits = stats.filter(s => s.hits > 0)
+  const saveDay = useSaveDayOverride()
+  const removeDay = useDeleteDayOverride()
+  const [adding, setAdding] = useState(false)
+  const [day, setDay] = useState(addDays(today, 1))
+  const [kind, setKind] = useState<LocationDayOverride['kind']>('order')
+  const [time, setTime] = useState('11:00')
+
+  const auto = config.mode === 'auto'
+  const days = config.mode === 'off' ? [] : auto ? autoDays : config.weekdays
 
   const update = (patch: Partial<ExpectationConfig>) => {
     const next = { ...config, ...patch }
-    if (next.mode === 'fixed' && next.weekdays.length === 0) {
-      toast.error('Välj minst en veckodag.')
-      return
-    }
     if (next.responsibleId && next.responsibleId === next.reserveId) {
       toast.error('Ansvarig och reserv måste vara olika personer.')
       return
@@ -267,82 +317,114 @@ function VendorRow({ location, config, stats, employees, today }: VendorRowProps
     save.mutate(next, { onError: err => toast.error(errMsg(err)) })
   }
 
-  const setMode = (mode: ExpectMode) => {
-    if (mode === config.mode) return
-    // Fasta dagar börjar från de dagar historiken redan visar
-    const weekdays = mode === 'fixed'
-      ? (config.weekdays.length ? config.weekdays : autoDays.length ? autoDays : [weekdayOf(today)])
-      : config.weekdays
-    update({ mode, weekdays })
+  // Första trycket gör historikens dagar till valda dagar; utan någon dag väntas leverantören aldrig
+  const toggleDay = (d: number) => {
+    const weekdays = days.includes(d) ? days.filter(x => x !== d) : [...days, d]
+    update({ mode: weekdays.length ? 'fixed' : 'off', weekdays })
   }
 
-  const toggleDay = (d: number) => {
-    const weekdays = config.weekdays.includes(d) ? config.weekdays.filter(x => x !== d) : [...config.weekdays, d]
-    update({ weekdays })
+  const addDay = () => {
+    if (day < today) return toast.error('Välj i dag eller en kommande dag.')
+    if (kind === 'order' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return toast.error('Fyll i ett klockslag.')
+    saveDay.mutate(
+      { location_id: location.id, vendor: config.vendor, day, kind, order_by: kind === 'order' ? time : null },
+      { onSuccess: () => setAdding(false), onError: err => toast.error(errMsg(err)) },
+    )
   }
 
   return (
     <div className="rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3 space-y-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="flex-1 min-w-[8rem] text-sm font-semibold text-slate-900 dark:text-zinc-100">{config.vendor}</p>
-        <div role="group" aria-label={`När ${config.vendor} väntas`} className="flex gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800">
-          {MODES.map(m => (
-            <button key={m.value} aria-pressed={config.mode === m.value} onClick={() => setMode(m.value)}
-              className={`h-8 [@media(hover:none)]:h-10 px-3 rounded-lg text-xs font-semibold transition-colors ${config.mode === m.value
-                ? 'bg-white dark:bg-zinc-950 text-indigo-700 dark:text-indigo-300 shadow-sm ring-1 ring-indigo-200 dark:ring-indigo-800'
-                : 'text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'}`}>
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <SmoothSwap id={config.mode}>
-      {config.mode === 'auto' && (
-        <p className="text-xs text-slate-600 dark:text-zinc-400">
-          {autoDays.length ? `Väntas ${formatWeekdays(autoDays)}.` : 'Väntas ingen dag just nu.'}
-          {withHits.length > 0 && (
-            <span className="text-slate-500 dark:text-zinc-400">
-              {' '}Senaste veckorna: {withHits.map(s => `${WEEKDAY_SHORT[s.weekday]} ${s.hits} av ${s.observed}`).join(' · ')}
-            </span>
-          )}
-        </p>
-      )}
-      {config.mode === 'fixed' && (
-        <div role="group" aria-label={`Veckodagar för ${config.vendor}`} className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <p className="w-full sm:w-36 shrink-0 text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">{config.vendor}</p>
+        <div role="group" aria-label={`Veckodagar för ${config.vendor}`} className="flex flex-wrap gap-1">
           {MONDAY_FIRST.map(d => {
-            const on = config.weekdays.includes(d)
+            const on = days.includes(d)
             return (
-              <button key={d} aria-pressed={on} onClick={() => toggleDay(d)}
-                className={`w-11 h-9 [@media(hover:none)]:h-10 rounded-lg text-xs font-semibold capitalize transition-colors ${on
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-slate-300 dark:border-zinc-600 text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
+              <button key={d} aria-pressed={on} disabled={save.isPending} onClick={() => toggleDay(d)}
+                title={on && auto ? 'Räknad ur historiken' : undefined}
+                className={`w-11 h-10 sm:h-9 rounded-lg text-xs font-semibold transition-colors ${on
+                  ? auto
+                    ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200 ring-1 ring-inset ring-indigo-300 dark:ring-indigo-800'
+                    : 'bg-indigo-600 text-white'
+                  : 'border border-slate-300 dark:border-zinc-600 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
                 {WEEKDAY_SHORT[d]}
               </button>
             )
           })}
         </div>
-      )}
-      {config.mode === 'off' && (
-        <p className="text-xs text-slate-600 dark:text-zinc-400">Väntas aldrig. Ordrar till {config.vendor} syns som vanligt.</p>
-      )}
-      </SmoothSwap>
-
-      <SmoothSwap id={String(ownPeople)}>
-      {ownPeople ? (
-        <div className="grid gap-2 sm:grid-cols-2">
-          <PersonSelect label={`Ansvarig för ${config.vendor}`} value={config.responsibleId} onChange={id => update({ responsibleId: id })}
-            employees={employees} location={location} emptyLabel="Som butiken" />
-          <PersonSelect label={`Reserv för ${config.vendor}`} value={config.reserveId} onChange={id => update({ reserveId: id })}
-            employees={employees} location={location} emptyLabel="Som butiken" />
+        <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+          {overrides.map(o => (
+            <span key={o.id ?? o.day} title={o.day}
+              className="inline-flex items-center gap-1 min-h-[36px] pl-2.5 pr-1 rounded-full bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              {shortDay(o.day)} · {locationOverrideText(o)}
+              <button onClick={() => o.id && removeDay.mutate(o.id, { onError: err => toast.error(errMsg(err)) })}
+                disabled={removeDay.isPending} aria-label={`Ta bort avvikande dag ${o.day} för ${config.vendor}`}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-full hover:bg-amber-200 dark:hover:bg-amber-900">
+                <X size={14} />
+              </button>
+            </span>
+          ))}
+          {!adding && (
+            <button onClick={() => setAdding(true)}
+              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-full border border-dashed border-slate-400 dark:border-zinc-500 text-xs font-semibold text-slate-700 dark:text-zinc-300 hover:text-indigo-700 dark:hover:text-indigo-300 hover:border-indigo-400">
+              <Plus size={13} /> Avvikande dag
+            </button>
+          )}
         </div>
-      ) : (
-        <button onClick={() => setOwnPeople(true)}
-          className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline py-2">
-          Egen ansvarig för {config.vendor}
-        </button>
-      )}
-      </SmoothSwap>
+      </div>
+
+      <Collapse open={adding}>
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-[10rem_1fr_7rem] sm:items-end">
+            <div>
+              <label className={labelCls} htmlFor={`od-day-${location.id}-${config.vendor}`}>Dag</label>
+              <input id={`od-day-${location.id}-${config.vendor}`} type="date" min={today} value={day} onChange={e => setDay(e.target.value)} className={selectCls} />
+            </div>
+            <div>
+              <p className={labelCls}>Den dagen</p>
+              <div role="radiogroup" aria-label="Den dagen" className="flex gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800">
+                {([['order', 'Beställ senast'], ['none', 'Ingen beställning']] as const).map(([k, label]) => (
+                  <button key={k} role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
+                    className={`flex-1 h-9 px-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${kind === k
+                      ? 'bg-white dark:bg-zinc-950 text-indigo-700 dark:text-indigo-300 shadow-sm ring-1 ring-indigo-200 dark:ring-indigo-800'
+                      : 'text-slate-700 dark:text-zinc-300'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor={`od-time-${location.id}-${config.vendor}`}>Klockan</label>
+              <input id={`od-time-${location.id}-${config.vendor}`} type="time" value={time} disabled={kind === 'none'} onChange={e => setTime(e.target.value)} className={selectCls} />
+            </div>
+          </div>
+          <p className={hintCls}>
+            {kind === 'order'
+              ? `${location.name} väntas beställa den dagen, och hela ${config.vendor} skickas ${time} i stället för sin vanliga tid.`
+              : `Inget väntas från ${location.name} den dagen och ingen påminns.`}
+          </p>
+          <div className="flex gap-2">
+            <button onClick={addDay} disabled={saveDay.isPending} className={`${smallBtnCls} bg-indigo-600 text-white hover:bg-indigo-700`}>Lägg till</button>
+            <button onClick={() => setAdding(false)} className={`${smallBtnCls} border border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100`}>Avbryt</button>
+          </div>
+        </div>
+      </Collapse>
+
+      <Collapse open={more}>
+        <div className="space-y-2 pt-1">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <PersonSelect label={`Ansvarig för ${config.vendor}`} value={config.responsibleId} onChange={id => update({ responsibleId: id })}
+              employees={employees} location={location} emptyLabel="Som butiken" />
+            <PersonSelect label={`Reserv för ${config.vendor}`} value={config.reserveId} onChange={id => update({ reserveId: id })}
+              employees={employees} location={location} emptyLabel="Som butiken" />
+          </div>
+          {!auto && (
+            <button onClick={() => update({ mode: 'auto', weekdays: [] })} className={linkCls}>
+              Räkna dagarna ur historiken igen
+            </button>
+          )}
+        </div>
+      </Collapse>
     </div>
   )
 }

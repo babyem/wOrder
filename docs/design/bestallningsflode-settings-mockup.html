@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup · Settings → Beställningsflöde (enkel)</title>
+<style>
+  :root {
+    --bg: #f1f5f9; --card: #fff; --line: #e2e8f0; --ink: #0f172a; --body: #334155; --hint: #64748b;
+    --indigo: #4f46e5; --indigo-bg: #eef2ff; --indigo-ink: #3730a3;
+    --ok-bg: #ecfdf5; --ok-ink: #047857; --warn-bg: #fffbeb; --warn-ink: #b45309;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--body); font: 14px/1.5 -apple-system, "Inter", "Segoe UI", sans-serif; }
+  h1, h2, h3, p { margin: 0; }
+  .page { width: 960px; margin: 0 auto; padding: 28px 24px 60px; }
+  .top h1 { font-size: 24px; color: var(--ink); }
+  .tabs { display: inline-flex; gap: 4px; padding: 4px; margin-top: 16px; background: #e2e8f0; border-radius: 16px; }
+  .tabs span { padding: 8px 14px; border-radius: 12px; font-weight: 600; font-size: 13px; color: var(--hint); }
+  .tabs .on { background: #fff; color: var(--indigo-ink); box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+  .block { margin-top: 28px; }
+  .block > h2 { font-size: 18px; color: var(--ink); display: flex; align-items: center; gap: 10px; }
+  .block > h2 .n { width: 26px; height: 26px; border-radius: 50%; background: var(--indigo); color: #fff; font-size: 13px; display: grid; place-items: center; }
+  .block > p { color: var(--hint); margin: 2px 0 12px 36px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .sw { width: 44px; height: 26px; border-radius: 99px; background: #cbd5e1; position: relative; flex: none; display: inline-block; vertical-align: middle; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+  .sw.on { background: var(--indigo); }
+  .sw.on::after { left: 20px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; background: #f1f5f9; color: var(--body); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .pill.add { background: none; border: 1px dashed #cbd5e1; color: var(--hint); }
+  .pill .x { color: #94a3b8; margin-left: 2px; }
+  .btn { display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font: 600 13px/1 inherit; color: var(--ink); }
+  .btn.pri { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+  .btn.ghost { border-color: transparent; color: var(--hint); }
+  .mut { color: var(--hint); font-size: 12.5px; }
+  .num { font-variant-numeric: tabular-nums; }
+  b { color: var(--ink); }
+
+  .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .step { padding: 16px 20px; border-left: 1px solid var(--line); }
+  .step:first-child { border-left: 0; }
+  .step .hd { display: flex; align-items: center; justify-content: space-between; }
+  .step h3 { font-size: 15px; color: var(--ink); }
+  .step p { font-size: 13px; color: var(--hint); margin: 4px 0 12px; min-height: 40px; }
+  .times { display: flex; gap: 10px; }
+  .time { flex: 1; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+  .time span { display: block; font-size: 11px; font-weight: 600; color: var(--hint); }
+  .time b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .line { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-top: 1px solid var(--line); }
+  .line .t { flex: 1; }
+  .line p { font-size: 13px; color: var(--hint); }
+  .more { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; border-top: 1px solid var(--line); background: #f8fafc; color: var(--hint); font-weight: 600; font-size: 13px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--hint); padding: 10px 14px; border-bottom: 1px solid var(--line); background: #f8fafc; }
+  th:first-child, td:first-child { padding-left: 20px; }
+  td { padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+
+  .store { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--line); }
+  .store:first-child { border-top: 0; }
+  .store .t { flex: 1; }
+  .store .chev { color: #94a3b8; font-size: 16px; }
+  .open { background: #f8fafc; border-top: 1px solid var(--line); padding: 16px 20px 20px; }
+  .people { display: grid; grid-template-columns: repeat(2, 220px); gap: 14px; margin-bottom: 16px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field > span { font-size: 12px; font-weight: 600; color: var(--hint); }
+  .sel, .inp { height: 38px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fff; color: var(--ink); }
+  .vend { background: #fff; border: 1px solid var(--line); border-radius: 12px; margin-top: 8px; }
+  .vrow { display: grid; grid-template-columns: 130px 260px minmax(0, 1fr); gap: 14px; align-items: center; padding: 12px 16px; }
+  .days { display: inline-flex; gap: 4px; }
+  .days span { width: 32px; height: 28px; border-radius: 8px; background: #f1f5f9; font-size: 11px; font-weight: 600; color: #94a3b8; display: grid; place-items: center; }
+  .days .on { background: var(--indigo); color: #fff; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .editor { border-top: 1px solid var(--line); padding: 14px 16px; display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+  .choice { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: #e2e8f0; height: 38px; align-items: center; }
+  .choice span { padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--hint); white-space: nowrap; }
+  .choice .on { background: #fff; color: var(--indigo-ink); }
+  .legend { margin-top: 28px; padding: 14px 18px; border-radius: 12px; border: 1px dashed #94a3b8; color: var(--hint); font-size: 13px; }
+
+  .btn.ex { border-color: var(--indigo); color: var(--indigo-ink); background: var(--indigo-bg); cursor: pointer; gap: 6px; }
+  .overlay { position: fixed; inset: 0; background: rgba(15,23,42,.5); display: none; align-items: flex-start; justify-content: center; padding: 40px 20px; overflow: auto; }
+  .overlay.on { display: flex; }
+  .modal { width: 1000px; background: #fff; border-radius: 20px; padding: 22px 26px 26px; }
+  .modal h2 { font-size: 19px; color: var(--ink); }
+  .mhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  .close { border: 0; background: #f1f5f9; width: 36px; height: 36px; border-radius: 50%; font-size: 16px; color: var(--hint); cursor: pointer; }
+  .pick { display: flex; gap: 24px; margin: 16px 0 6px; flex-wrap: wrap; }
+  .pick .field > div { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid #cbd5e1; background: #fff; border-radius: 99px; padding: 6px 12px; font: 600 13px/1.2 inherit; color: var(--body); cursor: pointer; }
+  .chip.on { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+  .sum { margin: 12px 0 18px; padding: 10px 14px; border-radius: 12px; background: #f8fafc; border: 1px solid var(--line); color: var(--ink); }
+  .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; position: relative; }
+  .col { padding: 0 10px; position: relative; }
+  .col + .col::before { content: "→"; position: absolute; left: -9px; top: 46px; color: #94a3b8; font-size: 18px; }
+  .clock { font-size: 22px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .clock small { font-size: 12px; font-weight: 600; color: var(--warn-ink); background: var(--warn-bg); padding: 2px 8px; border-radius: 99px; margin-left: 6px; vertical-align: 3px; }
+  .node { margin-top: 8px; border: 2px solid var(--indigo); background: var(--indigo-bg); border-radius: 14px; padding: 12px 14px; min-height: 92px; }
+  .node h3 { font-size: 14px; color: var(--indigo-ink); }
+  .node p { font-size: 13px; color: var(--ink); margin-top: 4px; }
+  .node.skip { border: 2px dashed #cbd5e1; background: #f8fafc; }
+  .node.skip h3 { color: #94a3b8; }
+  .node.skip p { color: var(--hint); }
+  .stem { width: 2px; height: 16px; background: #cbd5e1; margin: 0 0 0 26px; }
+  .branch { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 9px 12px; font-size: 12.5px; color: var(--body); }
+  .branch b { display: block; font-size: 12px; color: var(--hint); font-weight: 700; }
+  .branch.hit { border-color: #f59e0b; background: var(--warn-bg); color: var(--warn-ink); }
+  .branch.hit b { color: var(--warn-ink); }
+  .key { display: flex; gap: 18px; margin-top: 20px; font-size: 12.5px; color: var(--hint); align-items: center; flex-wrap: wrap; }
+  .key i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -2px; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <h1>Settings</h1>
+    <p>Butiker, personal, leverantörer och beställningsflöde</p>
+    <div class="tabs"><span>Butiker</span><span>Personal</span><span>Leverantörer</span><span class="on">Beställningsflöde</span><span>Produktval</span><span>Min enhet</span></div>
+  </div>
+
+  <section class="block">
+    <h2><span class="n">1</span>Dagen</h2>
+    <p>Tre steg varje dag. Slå av ett steg eller ändra klockslaget.</p>
+    <div class="card">
+      <div class="steps">
+        <div class="step">
+          <div class="hd"><h3>Påminnelse</h3><span class="sw on"></span></div>
+          <p>SMS till den som ska beställa i dag.</p>
+          <div class="times"><div class="time"><span>Vardag</span><b>10:00</b></div><div class="time"><span>Helg</span><b>11:00</b></div></div>
+        </div>
+        <div class="step">
+          <div class="hd"><h3>Kontroll</h3><span class="mut">följer påminnelsen</span></div>
+          <p>Saknas ordern: SMS till ansvarig. Reserven om ansvarig är ledig.</p>
+          <div class="times"><div class="time"><span>Vardag</span><b>10:30</b></div><div class="time"><span>Helg</span><b>11:30</b></div></div>
+        </div>
+        <div class="step">
+          <div class="hd"><h3>Utskick</h3><span class="sw on"></span></div>
+          <p>Ordrarna skickas till leverantörerna.</p>
+          <div class="times"><div class="time"><span>Vardag</span><b>13:00</b></div><div class="time"><span>Helg</span><b>13:00</b></div></div>
+        </div>
+      </div>
+      <div class="line"><div class="t"><b>Påminn dagen före</b><p>När ansvarig är ledig i morgon och en beställning väntas då.</p></div><span class="sw"></span></div>
+      <div class="more"><span>Visa mer · torrkörning, SMS-väg, Chefs Culinar, påminnelsens text</span><span>▾</span></div>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2><span class="n">2</span>Leverantörer</h2>
+    <p>Gäller alla butiker. Grå tid = samma som under Dagen.</p>
+    <div class="card">
+      <table>
+        <tr><th>Leverantör</th><th>Påminn personalen</th><th>Utskick</th><th>Sena ordrar</th><th></th></tr>
+        <tr><td><b>Kho</b></td><td><span class="sw on"></span></td><td class="num"><b>13:30</b></td><td>Samlat 17:30</td><td><span class="btn ghost">Ändra</span></td></tr>
+        <tr><td><b>Easy Asia</b></td><td><span class="sw on"></span></td><td class="num"><b>16:00</b></td><td>Efter 10 min</td><td><span class="btn ghost">Ändra</span></td></tr>
+        <tr><td><b>Gustav</b></td><td><span class="sw on"></span></td><td class="num"><b>13:30</b></td><td>Efter 10 min</td><td><span class="btn ghost">Ändra</span></td></tr>
+        <tr><td><b>Gården Malmö</b></td><td><span class="sw"></span></td><td class="num mut">13:00</td><td>Efter 10 min</td><td><span class="btn ghost">Ändra</span></td></tr>
+        <tr><td><b>Chefs Culinar</b></td><td><span class="sw"></span></td><td class="num mut">13:00</td><td>Nästa dag</td><td><span class="btn ghost">Ändra</span></td></tr>
+        <tr><td><b>Tingstad</b></td><td><span class="sw"></span></td><td class="mut" colspan="2">Skickas för hand</td><td></td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2><span class="n">3</span>Butiker</h2>
+    <p>Vem som beställer, vilka dagar, och dagar som avviker. Tryck på en butik.</p>
+    <div class="card">
+      <div class="store"><div class="t"><b>Chao</b> <span class="mut">· Lien</span></div><span class="mut">Kho, Gustav</span><span class="chev">›</span></div>
+      <div class="store"><div class="t"><b>Gustav</b> <span class="mut">· Thuy</span></div><span class="mut">Gustav, Kho</span><span class="chev">›</span></div>
+      <div class="store" style="background:var(--indigo-bg);"><div class="t"><b>Izakai Emporia</b> <span class="mut">· Michelle, reserv Hai</span></div><span class="pill warn">2 avvikande dagar</span><span class="chev">⌄</span></div>
+      <div class="open">
+        <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:16px;">
+          <div class="people" style="margin-bottom:0;">
+            <div class="field"><span>Ansvarig</span><div class="sel">Michelle <span class="mut">▾</span></div></div>
+            <div class="field"><span>Reserv</span><div class="sel">Hai <span class="mut">▾</span></div></div>
+          </div>
+          <button class="btn ex" id="openEx">▶ Visa exempel</button>
+        </div>
+
+        <div class="vrow" style="padding:0 16px 2px;"><span class="mut">Leverantör</span><span class="mut">Beställs dessa dagar</span><span class="mut">Avvikande dagar</span></div>
+
+        <div class="vend">
+          <div class="vrow">
+            <b>Kho</b>
+            <div class="days"><span class="on">mån</span><span>tis</span><span class="on">ons</span><span>tor</span><span>fre</span><span>lör</span><span class="on">sön</span></div>
+            <div class="chips"><span class="pill add">+ Avvikande dag</span></div>
+          </div>
+        </div>
+
+        <div class="vend">
+          <div class="vrow">
+            <b>Easy Asia</b>
+            <div class="days"><span>mån</span><span>tis</span><span>ons</span><span>tor</span><span>fre</span><span class="on">lör</span><span>sön</span></div>
+            <div class="chips"><span class="pill warn">ons 23/12 · senast 11:00 <span class="x">✕</span></span><span class="pill warn">lör 26/12 · ingen beställning <span class="x">✕</span></span></div>
+          </div>
+          <div class="editor">
+            <div class="field"><span>Dag</span><div class="inp num" style="width:170px;">2026-12-30 <span class="mut">ons</span></div></div>
+            <div class="field"><span>Den dagen</span><div class="choice"><span>Ingen beställning</span><span class="on">Beställ senast</span></div></div>
+            <div class="field"><span>Klockan</span><div class="inp num" style="width:90px;">11:00</div></div>
+            <span class="btn pri">Lägg till</span><span class="btn ghost">Avbryt</span>
+          </div>
+        </div>
+
+        <div class="vend">
+          <div class="vrow">
+            <b>Tingstad</b>
+            <div class="days"><span>mån</span><span>tis</span><span>ons</span><span>tor</span><span>fre</span><span>lör</span><span>sön</span></div>
+            <div class="chips"><span class="mut">Inga dagar valda: påminns inte</span></div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
+          <span class="btn">+ Leverantör</span>
+          <span class="mut">Visa mer · Schema-koppling, egen ansvarig per leverantör ▾</span>
+        </div>
+      </div>
+      <div class="store"><div class="t"><b>Izakai Lund</b> <span class="mut">· Bao</span></div><span class="mut">Kho</span><span class="chev">›</span></div>
+      <div class="store"><div class="t"><b>Lager</b> <span class="mut">· ingen ansvarig</span></div><span class="mut">Gården Malmö</span><span class="chev">›</span></div>
+      <div class="store"><div class="t"><b>Lets Grab</b> <span class="mut">· Lien</span></div><span class="mut">Kho</span><span class="chev">›</span></div>
+      <div class="store"><div class="t"><b>Woso Centralen</b> <span class="mut">· Manh, reserv Son</span></div><span class="mut">Kho, Easy Asia, Gården Malmö</span><span class="chev">›</span></div>
+      <div class="store"><div class="t"><b>Woso Emporia</b> <span class="mut">· Phuong, reserv Trong</span></div><span class="mut">Kho, Easy Asia, FDC</span><span class="chev">›</span></div>
+    </div>
+  </section>
+
+  <div class="legend">Mockup, desktop, ljust läge. Namn och tider är exempel. Tryck "Visa exempel" i Izakai Emporia för modalen.</div>
+</div>
+
+<div class="overlay on" id="ex">
+  <div class="modal" role="dialog" aria-label="Så funkar det">
+    <div class="mhead">
+      <div><h2>Så funkar det · Izakai Emporia</h2><p class="mut">Räknat på butikens egna inställningar. Välj leverantör och vad som händer den dagen.</p></div>
+      <button class="close" id="closeEx" aria-label="Stäng">✕</button>
+    </div>
+    <div class="pick">
+      <div class="field"><span>Leverantör</span><div><button class="chip">Kho</button><button class="chip on">Easy Asia</button></div></div>
+      <div class="field"><span>Vad händer?</span><div id="cases"></div></div>
+    </div>
+    <p class="sum" id="sum"></p>
+    <div class="flow" id="flow"></div>
+    <div class="key">
+      <span><i style="background:var(--indigo-bg); border:2px solid var(--indigo);"></i>Händer</span>
+      <span><i style="background:#f8fafc; border:2px dashed #cbd5e1;"></i>Hoppas över</span>
+      <span><i style="background:var(--warn-bg); border:1px solid #f59e0b;"></i>Det som avgör i det här fallet</span>
+      <span><i style="background:#fff; border:1px solid var(--line);"></i>Andra utfall</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  var CASES = [
+    { name: 'Vanlig lördag', sum: 'Lördag är Easy Asias dag. Michelle jobbar och lägger ordern i tid.', steps: [
+      { t: '11:00', h: 'Påminnelse', p: 'SMS till Michelle: "Dags att beställa Easy Asia. Lägg den före 16:00."', b: [['Michelle jobbar', 'Hon får SMS:et.', 1], ['Michelle ledig', 'Hai får det i stället.', 0]] },
+      { t: '11:30', h: 'Kontroll', p: 'Ordern är redan lagd 11:12. Inget skickas.', skip: 1, b: [['Order lagd', 'Ingen kontroll behövs.', 1], ['Order saknas', 'SMS till Michelle.', 0]] },
+      { t: '16:00', h: 'Utskick', p: 'Ett SMS till Easy Asia med ordern från alla butiker som beställt.', b: [['Vanlig dag', 'Leverantörens tid 16:00.', 1], ['Avvikande dag', 'Går vid dagens tid.', 0]] },
+      { t: 'Efter 16:00', h: 'Sena ordrar', p: 'Inget kom efter utskicket.', skip: 1, b: [['Order efter utskick', 'Skickas för sig efter 10 min.', 0]] } ] },
+    { name: 'Michelle är ledig', sum: 'Lördag, men Michelle står inte på schemat. Hai är reserv och jobbar.', steps: [
+      { t: '11:00', h: 'Påminnelse', p: 'SMS till Hai, som beställer i dag.', b: [['Michelle jobbar', 'Hon får SMS:et.', 0], ['Michelle ledig', 'Hai får det i stället.', 1]] },
+      { t: '11:30', h: 'Kontroll', p: 'Ordern saknas. SMS till Michelle (ansvarig) och till Hai, eftersom Michelle är ledig.', b: [['Order lagd', 'Ingen kontroll behövs.', 0], ['Ansvarig ledig', 'Reserven får också SMS.', 1]] },
+      { t: '16:00', h: 'Utskick', p: 'Hai lade ordern 12:40. Den skickas till Easy Asia.', b: [['Vanlig dag', 'Leverantörens tid 16:00.', 1]] },
+      { t: 'Efter 16:00', h: 'Sena ordrar', p: 'Inget kom efter utskicket.', skip: 1, b: [['Order efter utskick', 'Skickas för sig efter 10 min.', 0]] } ] },
+    { name: 'Avvikande dag', sum: 'Onsdag 23/12 är inlagd som avvikande dag: beställ senast 11:00.', steps: [
+      { t: '10:00', tag: 'ons 23/12', h: 'Påminnelse', p: 'SMS till Michelle: "Dags att beställa Easy Asia. Lägg den före 11:00."', b: [['Avvikande dag', 'Onsdag räknas som beställningsdag.', 1], ['Ingen beställning', 'Då skickas inget alls den dagen.', 0]] },
+      { t: '10:30', h: 'Kontroll', p: 'Ordern saknas. SMS till Michelle.', b: [['Order saknas', 'SMS till ansvarig.', 1], ['Ansvarig ledig', 'Reserven får också SMS.', 0]] },
+      { t: '11:00', tag: 'i stället för 16:00', h: 'Utskick', p: 'Hela Easy Asia går 11:00 i dag, alla butiker i ett SMS.', b: [['Avvikande dag', 'Dagens tid 11:00 gäller hela leverantören.', 1]] },
+      { t: 'Efter 11:00', h: 'Sena ordrar', p: 'Woso Centralen beställer 12:15. Skickas för sig 12:25.', b: [['Order efter utskick', 'Skickas för sig efter 10 min.', 1]] } ] },
+    { name: 'Redan beställt i går', sum: 'Söndag. Michelle lade veckans order redan i lördags.', steps: [
+      { t: '11:00', h: 'Påminnelse', p: 'Skickas inte. Veckans order är redan lagd.', skip: 1, b: [['Beställt i går', 'Räknas som veckans order.', 1], ['Inte beställt', 'Påminnelse som vanligt.', 0]] },
+      { t: '11:30', h: 'Kontroll', p: 'Skickas inte.', skip: 1, b: [['Beställt i går', 'Inget saknas.', 1]] },
+      { t: '16:00', h: 'Utskick', p: 'Inget att skicka. Gårdagens order gick i går.', skip: 1, b: [['Ny order i dag', 'Skickas som vanligt 16:00.', 0]] },
+      { t: 'Efter 16:00', h: 'Sena ordrar', p: 'Inget.', skip: 1, b: [['Order efter utskick', 'Skickas för sig efter 10 min.', 0]] } ] }
+  ]
+  var cur = 2
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e }
+  function draw() {
+    var cases = document.getElementById('cases'); cases.textContent = ''
+    CASES.forEach(function (c, i) {
+      var b = el('button', 'chip' + (i === cur ? ' on' : ''), c.name)
+      b.onclick = function () { cur = i; draw() }
+      cases.appendChild(b)
+    })
+    var c = CASES[cur]
+    document.getElementById('sum').textContent = c.sum
+    var flow = document.getElementById('flow'); flow.textContent = ''
+    c.steps.forEach(function (s) {
+      var col = el('div', 'col')
+      var clock = el('div', 'clock', s.t)
+      if (s.tag) clock.appendChild(el('small', '', s.tag))
+      col.appendChild(clock)
+      var node = el('div', 'node' + (s.skip ? ' skip' : ''))
+      node.appendChild(el('h3', '', s.h)); node.appendChild(el('p', '', s.p))
+      col.appendChild(node)
+      s.b.forEach(function (x) {
+        col.appendChild(el('div', 'stem'))
+        var br = el('div', 'branch' + (x[2] ? ' hit' : ''))
+        br.appendChild(el('b', '', x[0])); br.appendChild(document.createTextNode(x[1]))
+        col.appendChild(br)
+      })
+      flow.appendChild(col)
+    })
+  }
+  draw()
+  document.getElementById('openEx').onclick = function () { document.getElementById('ex').classList.add('on') }
+  document.getElementById('closeEx').onclick = function () { document.getElementById('ex').classList.remove('on') }
+</script>
+</body>
+</html>

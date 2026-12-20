@@ -146,7 +146,7 @@ describe("flowTick", () => {
     return res;
   };
 
-  it("utan något att göra: tre små frågor och sedan klart", async () => {
+  it("utan något att göra: fyra små frågor och sedan klart", async () => {
     const calls = mockFetch();
     const res = await call();
     expect(res.code).toBe(200);
@@ -155,6 +155,7 @@ describe("flowTick", () => {
       "/rest/v1/order_automation_settings",
       "/rest/v1/order_flow_runs",
       "/rest/v1/vendors",
+      "/rest/v1/order_day_overrides",
     ]);
   });
 

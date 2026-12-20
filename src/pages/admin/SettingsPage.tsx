@@ -25,7 +25,7 @@ import { isChefsVendor } from '../../lib/chefsOrder'
 import {
   toE164, SMS_FALLBACK_AVAILABLE, DEFAULT_FLOW_SETTINGS, autoSendRoute, ownTimesText, lateRuleText, AUTO_HOLD_TEXT,
   DEFAULT_REMINDER_TEXTS, AHEAD_REMINDER_TEXTS, NO_ORDER_BUTTON_VENDOR, REMINDER_FIELDS, REMINDER_TEMPLATE_MAX, reminderTemplateProblem, reminderText,
-  sendTimeFor, stockholmDay, joinSwedish, upcomingOverrides, dayOverrideText, type AutoRoute, type FlowSettings, type ReminderLanguage, type VendorDayOverride,
+  sendTimeFor, stockholmDay, joinSwedish, type AutoRoute, type FlowSettings, type ReminderLanguage,
 } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
 import TimesModal from '../../components/admin/flow/TimesModal'
@@ -360,11 +360,10 @@ function SplitRulesModal({ open, onClose, vendorId, vendorName, rules }: {
   )
 }
 
-function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, day_overrides, flow, route, onDelete }: {
+function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, flow, route, onDelete }: {
   id: string; name: string; contacts: VendorContact[]; hide_unit?: boolean; split_rules: SplitRule[]
   send_weekday?: string | null; send_weekend?: string | null
   last_weekday?: string | null; last_weekend?: string | null; extra_minutes?: number | null
-  day_overrides?: VendorDayOverride[] | null
   flow: FlowSettings; route: AutoRoute; onDelete: () => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
@@ -378,9 +377,8 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
   const [adding, setAdding] = useState<ContactType | null>(null)
   const [splitOpen, setSplitOpen] = useState(false)
   const [timeOpen, setTimeOpen] = useState(false)
-  const times = { id, name, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes, day_overrides }
+  const times = { id, name, send_weekday, send_weekend, last_weekday, last_weekend, extra_minutes }
   const ownTimes = ownTimesText(times)
-  const deviations = upcomingOverrides(times, stockholmDay(new Date())).length
 
   const saveName = () => {
     const trimmed = nameVal.trim()
@@ -512,10 +510,10 @@ function SortableVendorRow({ id, name, contacts, hide_unit, split_rules, send_we
             <button
               onClick={() => setTimeOpen(true)}
               title="Utskickstid, sista tid och sena ordrar"
-              className={ownTimes || deviations ? pillOnCls : pillCls}
+              className={ownTimes ? pillOnCls : pillCls}
             >
               <Clock size={13} />
-              Skickas: {ownTimes ?? 'vanlig tid'} · sena: {lateRuleText(times)}{deviations ? ` · ${deviations} avvikande ${deviations === 1 ? 'dag' : 'dagar'}` : ''}
+              Skickas: {ownTimes ?? 'vanlig tid'} · sena: {lateRuleText(times)}
             </button>
           )}
           <VendorTimeModal vendor={timeOpen ? times : null} onClose={() => setTimeOpen(false)} settings={flow} />
@@ -603,7 +601,6 @@ function VendorsTab() {
                       last_weekday={v.last_weekday}
                       last_weekend={v.last_weekend}
                       extra_minutes={v.extra_minutes}
-                      day_overrides={v.day_overrides}
                       flow={flow?.settings ?? DEFAULT_FLOW_SETTINGS}
                       route={shownRoute(autoSendRoute(v, lastByVendor.get(v.name)), on)}
                       onDelete={() => { void handleDelete(v.id, v.name) }}
@@ -955,47 +952,26 @@ function SwitchRow({ title, on, disabled, onToggle, children }: {
   )
 }
 
-// Vilka leverantörer som ger en automatisk påminnelse till personalen (vendors.remind_staff).
-// Sparas direkt vid tryck. "Påminn" på tavlan fungerar för alla.
-function ReminderVendors({ remindersEnabled }: { remindersEnabled: boolean }) {
-  const { data: vendors } = useVendors()
-  const update = useUpdateVendor()
-  if (!vendors) return <div className={`${cardCls} flex justify-center py-6`}><Spinner /></div>
-
-  const none = !vendors.some(v => v.remind_staff)
-  const toggle = (id: string, on: boolean) => update.mutate({ id, remind_staff: on }, {
-    onError: err => toast.error(err instanceof Error ? err.message : 'Kunde inte spara'),
-  })
-
+// Ett steg i dagen (påminnelse, kontroll, utskick): klockslag vardag och helg, och brytaren om steget har en
+function StepCard({ step, title, times, on, disabled, onToggle, children }: {
+  step: string; title: string; times: [string, string]; on?: boolean; disabled?: boolean; onToggle?: () => void; children: ReactNode
+}) {
+  const off = onToggle && !on
   return (
-    <div className={`${cardCls} px-4 sm:px-5 py-4 space-y-3`}>
-      <p className={bodyCls}>
-        Saknas en order från en vald leverantör påminns personalen automatiskt. De andra syns bara som saknade på
-        tavlan, och där kan du alltid trycka på Påminn själv.
-      </p>
-      <div role="group" aria-label="Leverantörer som påminner personalen" className="flex flex-wrap gap-2">
-        {vendors.map(v => {
-          // Visa det nya läget medan det sparas
-          const saving = update.isPending && update.variables?.id === v.id
-          const on = saving ? !!update.variables?.remind_staff : !!v.remind_staff
-          return (
-            <button key={v.id} aria-pressed={on} disabled={update.isPending} onClick={() => toggle(v.id, !on)}
-              className={`min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-xl border text-sm font-semibold transition-colors ${on
-                ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
-                : 'bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-600 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'}`}>
-              {on && <Check size={15} />}
-              {v.name}
-            </button>
-          )
-        })}
+    <div className="px-4 sm:px-5 py-4 space-y-2 min-w-0">
+      <div className="flex items-start gap-3">
+        <div className="flex-1 min-w-0">
+          <p className={hintCls}>{step}</p>
+          <p className={titleCls}>{title}</p>
+        </div>
+        {onToggle && <FlowSwitch on={!!on} label={title} disabled={disabled} onToggle={onToggle} />}
       </div>
-      {(none || !remindersEnabled) && vendors.length > 0 && (
-        <p role="status" className="rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
-          {remindersEnabled
-            ? 'Ingen leverantör är vald, så personalen får inga automatiska påminnelser.'
-            : 'Påminnelser till personalen är avstängt, så inget skickas automatiskt.'}
-        </p>
-      )}
+      <p className={`tabular-nums ${off ? 'text-slate-500 dark:text-zinc-400' : 'text-slate-900 dark:text-zinc-100'}`}>
+        <span className="text-2xl font-semibold">{times[0]}</span>
+        <span className={`${hintCls} ml-2`}>vardag · helg </span>
+        <span className="text-sm font-semibold">{times[1]}</span>
+      </p>
+      {children}
     </div>
   )
 }
@@ -1134,6 +1110,8 @@ function OrderFlowTab() {
   const { data: products } = useProducts()
   const [editingTimes, setEditingTimes] = useState(false)
   const [timeVendorId, setTimeVendorId] = useState<string | null>(null)
+  const [showMore, setShowMore] = useState(false)
+  const updateVendor = useUpdateVendor()
   if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>
   if (!data?.available) return <div className={cardCls}><EmptyRow>Beställningsflödet är inte aktiverat i databasen.</EmptyRow></div>
   const on = data.settings.boardOverview
@@ -1237,7 +1215,6 @@ function OrderFlowTab() {
     { label: 'Chefs Culinar', on: chefsAuto },
     { label: 'Torrkörning', on: dryRun, warn: true },
   ]
-  const timeCell = 'font-semibold text-slate-900 dark:text-zinc-100'
 
   return (
     <div className="space-y-5">
@@ -1250,19 +1227,15 @@ function OrderFlowTab() {
         ))}
       </div>
 
-      <Section title="Brytare · gäller alla enheter">
-        <div className={`${cardCls} ${rowsCls}`}>
-          <SwitchRow title="Dagsöversikt på Orders" on={on} disabled={update.isPending} onToggle={toggle}>
-            <MoreText summary="Vem beställer, vad saknas, dubbletter.">
-              <p>Dagens flöde, vem som beställer, leverantörer som saknas, dubbletter och kolumner sorterade efter behov. Av = tavlan ser ut som förut.</p>
-            </MoreText>
-          </SwitchRow>
-          <SwitchRow title="Påminnelser till personalen" on={remindersEnabled} disabled={update.isPending} onToggle={toggleReminders}>
+      <Section title="1 · Dagen · svensk tid">
+        <div className={`${cardCls} ${rowsCls} overflow-hidden`}>
+          <div className="grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-zinc-800">
+          <StepCard step="1 · Påminnelse" times={[weekday.remind, weekend.remind]} title="Påminnelser till personalen" on={remindersEnabled} disabled={update.isPending} onToggle={toggleReminders}>
             <MoreText summary={<><Bell size={13} className="inline -mt-0.5 mr-1" />{macSms && `Telefonnummer: ${withPhone.length} av ${active.length} · `}Notiser i mobilen: {withPush.length} av {active.length}.</>}>
               <p>
                 Vid påminnelsetiden påminns den som beställer i dag, och vid kontrollen ansvarig, när en väntad
                 order saknas. Reserven påminns bara när ansvarig är ledig enligt schemat. {remindNames ? `Gäller ${remindNames}.` : 'Ingen leverantör är vald än.'} Välj
-                leverantörer längre ner.
+                leverantörer under Leverantörer.
               </p>
               <p>
                 {macSms
@@ -1275,34 +1248,11 @@ function OrderFlowTab() {
               )}
               {withPush.length > 0 && <p>Notiser påslagna: {withPush.map(e => e.name).join(', ')}.</p>}
             </MoreText>
-          </SwitchRow>
-          <SwitchRow title="Påminn dagen före" on={remindDayBefore} disabled={update.isPending}
-            onToggle={() => update.mutate({ remindDayBefore: !remindDayBefore }, { onError })}>
-            <MoreText summary={remindersEnabled ? 'När ansvarig är ledig i morgon.' : 'Kräver Påminnelser till personalen.'}>
-              <p>
-                Ska en beställning göras i morgon men ansvarig är ledig då enligt schemat, får hen ett meddelande i dag
-                {' '}{weekday.remind} (helg {weekend.remind}): "{AHEAD_REMINDER_TEXTS.sv.replace('{namn}', 'Michelle').replace('{leverantör}', 'Easy Asia')}"
-              </p>
-              <p>
-                Gäller samma leverantörer som påminnelserna, och bara när ansvarig jobbar i dag och leverantören inte
-                redan beställs i dag. Läggs ordern i dag räknas den som morgondagens, och reserven påminns inte i morgon.
-              </p>
-            </MoreText>
-          </SwitchRow>
-          {SMS_FALLBACK_AVAILABLE && (
-            <SwitchRow title="SMS som reserv" on={smsFallback} disabled={update.isPending}
-              onToggle={() => update.mutate({ smsFallback: !smsFallback }, { onError })}>
-              <MoreText summary={<><Phone size={13} className="inline -mt-0.5 mr-1" />{withPhone.length
-                ? `Telefonnummer finns för ${withPhone.length} av ${active.length}.`
-                : 'Inga telefonnummer inlagda än.'}</>}>
-                <p>
-                  SMS via 46elks till den som saknar notiser i mobilen, eller inte har öppnat notisen inom 30 minuter och
-                  fortfarande inte beställt. Telefonnumret läggs in under Personal.
-                </p>
-              </MoreText>
-            </SwitchRow>
-          )}
-          <SwitchRow title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
+          </StepCard>
+          <StepCard step="2 · Kontroll" times={[weekday.check, weekend.check]} title="Följer påminnelsen">
+            <p className={bodyCls}>Saknas ordern fortfarande påminns ansvarig, och reserven om ansvarig är ledig.</p>
+          </StepCard>
+          <StepCard step="3 · Utskick" times={[weekday.send, weekend.send]} title="Automatiskt utskick" on={autoSend} disabled={update.isPending} onToggle={toggleAutoSend}>
             <MoreText summary={vendors
               ? `Mailas: ${autoVendors.length}${macSms ? ` · SMS från Macen: ${smsVendors.length}` : ''}${chefsVendors.length ? ` · beställs: ${chefsVendors.length}` : ''} · för hand: ${manualVendors.length}.`
               : 'Skickar öppna ordrar vid utskickstiden.'}>
@@ -1343,11 +1293,48 @@ function OrderFlowTab() {
                 kortet, och kortet blir klart när alla leverantörer är det. Efteråt får backoffice en notis.
               </p>
               <p>
-                En order som kommer efter utskicket följer leverantörens inställning under Utskickstid per leverantör:
+                En order som kommer efter utskicket följer leverantörens inställning under Leverantörer:
                 samlat vid leverantörens sista tid, för sig efter ett antal minuter, eller med nästa dags utskick. Har
                 butiken redan fått någon av varorna skickad i dag hålls den kvar tills du har valt.
               </p>
             </MoreText>
+          </StepCard>
+          </div>
+          <div className="px-4 sm:px-5 py-3">
+            <button onClick={() => setEditingTimes(true)} className={secondaryBtnCls}>
+              <Clock size={16} /> Ändra tider
+            </button>
+          </div>
+          <SwitchRow title="Påminn dagen före" on={remindDayBefore} disabled={update.isPending}
+            onToggle={() => update.mutate({ remindDayBefore: !remindDayBefore }, { onError })}>
+            <MoreText summary={remindersEnabled ? 'När ansvarig är ledig i morgon.' : 'Kräver Påminnelser till personalen.'}>
+              <p>
+                Ska en beställning göras i morgon men ansvarig är ledig då enligt schemat, får hen ett meddelande i dag
+                {' '}{weekday.remind} (helg {weekend.remind}): "{AHEAD_REMINDER_TEXTS.sv.replace('{namn}', 'Michelle').replace('{leverantör}', 'Easy Asia')}"
+              </p>
+              <p>
+                Gäller samma leverantörer som påminnelserna, och bara när ansvarig jobbar i dag och leverantören inte
+                redan beställs i dag. Läggs ordern i dag räknas den som morgondagens, och reserven påminns inte i morgon.
+              </p>
+            </MoreText>
+          </SwitchRow>
+          <div>
+            <button onClick={() => setShowMore(m => !m)} aria-expanded={showMore}
+              className="w-full min-h-[52px] px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors">
+              <span className="flex-1 min-w-0">
+                <span className={`${titleCls} block`}>{showMore ? 'Visa mindre' : 'Visa mer'}</span>
+                <span className={`${hintCls} block truncate`}>Torrkörning, SMS-väg, Chefs Culinar, dagsöversikt, påminnelsens text</span>
+              </span>
+              <ChevronRight size={16} className={`shrink-0 text-slate-500 dark:text-zinc-400 transition-transform ${showMore ? 'rotate-90' : ''}`} />
+            </button>
+            <Collapse open={showMore}>
+              <div className={`${rowsCls} border-t border-slate-200 dark:border-zinc-800`}>
+          <SwitchRow title="Torrkörning" on={dryRun} disabled={update.isPending} onToggle={toggleDryRun}>
+            <p className={bodyCls}>
+              {dryRun
+                ? 'På: inget skickas. Det som skulle ha skickats visas på korten och i Logg, med mottagare och text.'
+                : 'Av: ordrarna skickas på riktigt vid utskickstiden.'}
+            </p>
           </SwitchRow>
           <SwitchRow title="SMS via Macen" on={macSms} disabled={update.isPending} onToggle={() => { void toggleMacSms() }}>
             <MoreText summary={<><Laptop size={13} className="inline -mt-0.5 mr-1" />{macStatusText(macStatus)}</>}>
@@ -1375,81 +1362,96 @@ function OrderFlowTab() {
               )}
             </MoreText>
           </SwitchRow>
-          <SwitchRow title="Torrkörning" on={dryRun} disabled={update.isPending} onToggle={toggleDryRun}>
-            <p className={bodyCls}>
-              {dryRun
-                ? 'På: inget skickas. Det som skulle ha skickats visas på korten och i Logg, med mottagare och text.'
-                : 'Av: ordrarna skickas på riktigt vid utskickstiden.'}
-            </p>
+          {SMS_FALLBACK_AVAILABLE && (
+            <SwitchRow title="SMS som reserv" on={smsFallback} disabled={update.isPending}
+              onToggle={() => update.mutate({ smsFallback: !smsFallback }, { onError })}>
+              <MoreText summary={<><Phone size={13} className="inline -mt-0.5 mr-1" />{withPhone.length
+                ? `Telefonnummer finns för ${withPhone.length} av ${active.length}.`
+                : 'Inga telefonnummer inlagda än.'}</>}>
+                <p>
+                  SMS via 46elks till den som saknar notiser i mobilen, eller inte har öppnat notisen inom 30 minuter och
+                  fortfarande inte beställt. Telefonnumret läggs in under Personal.
+                </p>
+              </MoreText>
+            </SwitchRow>
+          )}
+          <SwitchRow title="Dagsöversikt på Orders" on={on} disabled={update.isPending} onToggle={toggle}>
+            <MoreText summary="Vem beställer, vad saknas, dubbletter.">
+              <p>Dagens flöde, vem som beställer, leverantörer som saknas, dubbletter och kolumner sorterade efter behov. Av = tavlan ser ut som förut.</p>
+            </MoreText>
           </SwitchRow>
-        </div>
-      </Section>
-
-      <Section title="Tider · svensk tid">
-        <div className={`${cardCls} px-4 sm:px-5 py-4 space-y-4`}>
-          <div className="grid grid-cols-[4.5rem_repeat(3,minmax(0,1fr))] gap-x-2 gap-y-2 max-w-md text-sm tabular-nums">
-            <span />
-            <span className={hintCls}>Påminnelse</span>
-            <span className={hintCls}>Kontroll</span>
-            <span className={hintCls}>Utskick</span>
-            <span className={bodyCls}>Vardag</span>
-            <span className={timeCell}>{weekday.remind}</span>
-            <span className={timeCell}>{weekday.check}</span>
-            <span className={timeCell}>{weekday.send}</span>
-            <span className={bodyCls}>Helg</span>
-            <span className={timeCell}>{weekend.remind}</span>
-            <span className={timeCell}>{weekend.check}</span>
-            <span className={timeCell}>{weekend.send}</span>
+                <div className="px-4 sm:px-5 py-4 space-y-2">
+                  <p className={titleCls}>Påminnelsens text</p>
+                  <ReminderTextEditor settings={data.settings} />
+                </div>
+              </div>
+            </Collapse>
           </div>
-          <button onClick={() => setEditingTimes(true)} className={secondaryBtnCls}>
-            <Clock size={16} /> Ändra tider
-          </button>
         </div>
       </Section>
 
-      {timed.length > 0 && (
-        <Section title="Utskickstid per leverantör">
-          <p className={`${hintCls} px-1 -mt-1 mb-2`}>
-            Vanlig tid är {weekday.send} (helg {weekend.send}). Tryck på en leverantör för att ge den en egen tid, en
-            sista tid för dagen, välja vad som händer med ordrar som kommer efter utskicket, och lägga in avvikande dagar.
+      <Section title="2 · Leverantörer">
+        <p className={`${hintCls} px-1 -mt-1 mb-2`}>
+          Gäller alla butiker. Vanlig utskickstid är {weekday.send} (helg {weekend.send}). Tryck på Ändra för egen tid,
+          sista tid för dagen och vad som händer med ordrar som kommer efter utskicket.
+        </p>
+        <div className={`${cardCls} ${rowsCls} overflow-hidden`}>
+          {routes.map(r => {
+            const own = ownTimesText(r.vendor)
+            const canTime = r.route.kind !== 'hold' || !!own
+            // Visa det nya läget medan det sparas
+            const saving = updateVendor.isPending && updateVendor.variables?.id === r.vendor.id
+            const remind = saving ? !!updateVendor.variables?.remind_staff : !!r.vendor.remind_staff
+            return (
+              <div key={r.vendor.id} className="px-4 sm:px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div className="flex-1 min-w-[8rem]">
+                  <p className={`${titleCls} truncate`}>{r.name}</p>
+                  <p className={hintCls}>
+                    {r.route.kind === 'email' ? 'Mailas' : r.route.kind === 'sms' ? 'SMS från Macen' : r.route.kind === 'chefs' ? 'Beställs direkt' : 'Skickas för hand'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={hintCls}>Påminn personalen</span>
+                  <FlowSwitch on={remind} label={`Påminn personalen om ${r.name}`} disabled={updateVendor.isPending}
+                    onToggle={() => updateVendor.mutate({ id: r.vendor.id, remind_staff: !remind }, { onError })} />
+                </div>
+                <div className="w-full sm:w-72 flex items-center gap-3">
+                  <div className="flex-1 min-w-0 text-sm tabular-nums">
+                    {canTime ? (
+                      <>
+                        <p className={own ? 'font-semibold text-slate-900 dark:text-zinc-100' : bodyCls}>
+                          Utskick {own ?? `${weekday.send} · helg ${weekend.send}`}
+                        </p>
+                        <p className={hintCls}>Sena ordrar: {lateRuleText(r.vendor)}</p>
+                      </>
+                    ) : (
+                      <p className={hintCls}>Ingen utskickstid. Skickas från tavlan.</p>
+                    )}
+                  </div>
+                  {canTime && (
+                    <button onClick={() => setTimeVendorId(r.vendor.id)} aria-label={`Ändra tider för ${r.name}`} className={secondaryBtnCls}>Ändra</button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+          {routes.length === 0 && <EmptyRow>Inga leverantörer än.</EmptyRow>}
+        </div>
+        {vendors && (!remindNames || !remindersEnabled) && (
+          <p role="status" className="mt-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+            {remindersEnabled
+              ? 'Ingen leverantör påminner personalen, så inga automatiska påminnelser skickas.'
+              : 'Påminnelser till personalen är avstängt, så inget skickas automatiskt.'}
           </p>
-          <div className={`${cardCls} ${rowsCls} overflow-hidden`}>
-            {timed.map(r => {
-              const own = ownTimesText(r.vendor)
-              return (
-                <button key={r.vendor.id} onClick={() => setTimeVendorId(r.vendor.id)}
-                  className="w-full min-h-[52px] px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors">
-                  <span className={`${titleCls} flex-1 min-w-0 truncate`}>{r.name}</span>
-                  <span className="flex flex-col items-end gap-0.5 shrink-0">
-                    <span className={own ? pillOnCls : hintCls}>
-                      {own && <Clock size={13} />}
-                      {own ?? 'Vanlig tid'}
-                    </span>
-                    <span className={hintCls}>Sena: {lateRuleText(r.vendor)}</span>
-                    {upcomingOverrides(r.vendor, stockholmDay(new Date())).slice(0, 2).map(o => (
-                      <span key={o.day} className={`${hintCls} tabular-nums`}>{o.day}: {dayOverrideText(o)}</span>
-                    ))}
-                  </span>
-                  <ChevronRight size={16} className="shrink-0 text-slate-500 dark:text-zinc-400" />
-                </button>
-              )
-            })}
-          </div>
-        </Section>
-      )}
-
-      <Section title="Påminn personalen om">
-        <ReminderVendors remindersEnabled={remindersEnabled} />
+        )}
       </Section>
 
-      <Section title="Påminnelsens text">
-        <ReminderTextEditor settings={data.settings} />
-      </Section>
-
-      <Section title="Butiker · vem beställer och när leverantörer väntas">
-        <p className={`${hintCls} px-1 -mt-1 mb-2`}>Utan inställning räknas det ur historiken.</p>
+      <Section title="3 · Butiker">
+        <p className={`${hintCls} px-1 -mt-1 mb-2`}>
+          Vem som beställer, vilka dagar varje leverantör väntas och avvikande dagar. Tryck på en butik.
+        </p>
         <div className={`${cardCls} overflow-hidden`}>
-          <OrderFlowLocations />
+          <OrderFlowLocations settings={data.settings} />
         </div>
       </Section>
 

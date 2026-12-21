@@ -28,6 +28,7 @@ import {
   sendTimeFor, stockholmDay, joinSwedish, type AutoRoute, type FlowSettings, type ReminderLanguage,
 } from '../../lib/orderFlow'
 import OrderFlowLocations from '../../components/admin/flow/OrderFlowLocations'
+import OrderFlowDeviations from '../../components/admin/flow/OrderFlowDeviations'
 import TimesModal from '../../components/admin/flow/TimesModal'
 import VendorTimeModal from '../../components/admin/flow/VendorTimeModal'
 import {
@@ -1433,9 +1434,18 @@ function OrderFlowTab() {
         )}
       </Section>
 
-      <Section title="3 · Butiker">
+      <Section title="3 · Avvikande dagar">
         <p className={`${hintCls} px-1 -mt-1 mb-2`}>
-          Vem som beställer, vilka dagar varje leverantör väntas, avvikande dagar och påminnelse dagen före. Tryck på en butik.
+          Dagar då en eller flera verksamheter har stängt eller beställer senast en annan tid. Tryck på en dag för att ändra.
+        </p>
+        <div className={`${cardCls} overflow-hidden`}>
+          <OrderFlowDeviations />
+        </div>
+      </Section>
+
+      <Section title="4 · Butiker">
+        <p className={`${hintCls} px-1 -mt-1 mb-2`}>
+          Vem som beställer, vilka dagar varje leverantör väntas, avvikande dagar för en enskild leverantör och påminnelse dagen före. Tryck på en butik.
         </p>
         <div className={`${cardCls} overflow-hidden`}>
           <OrderFlowLocations settings={data.settings} />

@@ -624,6 +624,69 @@ function resolveExpectations(activity, day, configs, opts = EXPECT_DEFAULTS, ove
     return kind === "order" || !(e.source === "auto" && early.has(key));
   }).sort(byUsualTime);
 }
+var covers = (d, locationId, day) => d.from_day <= day && d.to_day >= day && d.location_ids.includes(locationId);
+function openDayBefore(deviations, locationId, fromDay) {
+  let day = addDays(fromDay, -1);
+  while (deviations.some((d) => d.kind === "closed" && covers(d, locationId, day))) day = addDays(day, -1);
+  return day;
+}
+function expandDeviations(deviations, overrides, activity, configs, days) {
+  if (!deviations.length) return overrides;
+  const key = (o) => `${pairKey(o.location_id, o.vendor)}|${o.day}`;
+  const own = new Set(overrides.map(key));
+  const derived = /* @__PURE__ */ new Map();
+  const put = (o) => {
+    if (!own.has(key(o))) derived.set(key(o), o);
+  };
+  const cache = /* @__PURE__ */ new Map();
+  const usual = (day, asOf, locationId) => {
+    const id = `${day}|${asOf}`;
+    const list = cache.get(id) ?? resolveExpectations(activity.filter((r) => r.day < asOf), day, configs);
+    cache.set(id, list);
+    return list.filter((e) => e.locationId === locationId).map((e) => e.vendor);
+  };
+  for (const d of deviations) {
+    if (d.kind !== "closed" || !d.order_before) continue;
+    for (const location_id of d.location_ids) {
+      const target = openDayBefore(deviations, location_id, d.from_day);
+      if (!days.includes(target)) continue;
+      const timed = deviations.find((x) => x.kind === "time" && covers(x, location_id, target));
+      for (let k = 0; k < 7 && addDays(d.from_day, k) <= d.to_day; k++) {
+        for (const vendor of usual(addDays(d.from_day, k), target, location_id)) {
+          put({
+            location_id,
+            vendor,
+            day: target,
+            kind: "order",
+            order_by: timed?.order_by ?? null,
+            updated_at: timed?.updated_at ?? d.updated_at ?? null
+          });
+        }
+      }
+    }
+  }
+  for (const kind of ["time", "closed"]) {
+    for (const d of deviations) {
+      if (d.kind !== kind) continue;
+      for (const day of days) {
+        for (const location_id of d.location_ids) {
+          if (!covers(d, location_id, day)) continue;
+          for (const vendor of usual(day, day, location_id)) {
+            put({
+              location_id,
+              vendor,
+              day,
+              kind: kind === "closed" ? "none" : "order",
+              order_by: kind === "closed" ? null : d.order_by,
+              updated_at: d.updated_at ?? null
+            });
+          }
+        }
+      }
+    }
+  }
+  return [...overrides, ...derived.values()];
+}
 function weekdayStats(activity, today, opts = EXPECT_DEFAULTS) {
   const out = /* @__PURE__ */ new Map();
   for (let k = 1; k <= 7; k++) {
@@ -1561,6 +1624,7 @@ export {
   dueSends,
   duplicateKey,
   effectiveVendor,
+  expandDeviations,
   expectedVendors,
   extraOrderNotes,
   extraSendSummary,
@@ -1584,6 +1648,7 @@ export {
   missedReminders,
   normPhone,
   normalizeName,
+  openDayBefore,
   orderEmail,
   orderedAhead,
   orderedEarly,

@@ -71,7 +71,7 @@ function mockWorld({ order = SECOND, others = [FIRST], settings = SETTINGS, item
       ]);
     }
     if (path === "rpc/vendor_last_sends") return json([{ vendor_name: "Kho", channel: "sms", contact_value: "0702" }]);
-    if (path === "rpc/order_item_history" || /^(order_duplicate_dismissals|order_auto_sends|order_send_log|order_day_overrides)\?/.test(path)) return json([]);
+    if (path === "rpc/order_item_history" || /^(order_duplicate_dismissals|order_auto_sends|order_send_log|order_day_overrides|location_deviations)\?/.test(path)) return json([]);
     throw new Error(`oväntat anrop ${path}`);
   }));
   return { sent, calls };

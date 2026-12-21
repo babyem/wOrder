@@ -146,7 +146,7 @@ describe("flowTick", () => {
     return res;
   };
 
-  it("utan något att göra: fyra små frågor och sedan klart", async () => {
+  it("utan något att göra: fem små frågor och sedan klart", async () => {
     const calls = mockFetch();
     const res = await call();
     expect(res.code).toBe(200);
@@ -156,6 +156,7 @@ describe("flowTick", () => {
       "/rest/v1/order_flow_runs",
       "/rest/v1/vendors",
       "/rest/v1/order_day_overrides",
+      "/rest/v1/location_deviations",
     ]);
   });
 
@@ -190,6 +191,36 @@ describe("flowTick", () => {
     }
     const off = await run("2026-12-17T10:02:00Z", vendors.map(v => ({ ...v, remind_staff: false })));
     expect(off).toMatchObject({ step: "remind", notices: [] });
+
+    // Stängt den dagen: ingen påminns. Med "beställ dagen före" påminns de på onsdagen i stället.
+    const closed = { location_ids: ["L1"], from_day: "2026-12-17", to_day: "2026-12-17", kind: "closed", order_by: null, order_before: false };
+    tables.location_deviations = [closed];
+    expect(await run("2026-12-17T10:02:00Z", vendors)).toMatchObject({ step: "remind", notices: [] });
+    expect(await run("2026-12-16T10:02:00Z", vendors)).toMatchObject({ step: "remind", notices: [] });
+    tables.location_deviations = [{ ...closed, order_before: true }];
+    expect(await run("2026-12-17T10:02:00Z", vendors)).toMatchObject({ step: "remind", notices: [] });
+    const before = await run("2026-12-16T10:02:00Z", vendors);
+    expect(before.notices.map(n => [n.recipient, n.vendors])).toEqual([["Bao", ["Kho"]]]);
+  });
+
+  it("verksamhetens beställ senast flyttar leverantörens utskick", async () => {
+    const tables = {
+      order_automation_settings: [{
+        id: 1, reminders_enabled: false, auto_send: true,
+        weekday_remind: "11:00", weekday_check: "13:00", weekday_send: "19:30",
+        weekend_remind: "11:00", weekend_check: "11:30", weekend_send: "13:00",
+      }],
+      vendors: [{ id: "v1", name: "Kho" }, { id: "v2", name: "FDC" }],
+      order_expectations: [{ location_id: "L1", vendor: "Kho", mode: "fixed", weekdays: [4] }],
+      location_deviations: [{ location_ids: ["L1"], from_day: "2026-12-17", to_day: "2026-12-17", kind: "time", order_by: "10:00", order_before: false }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async url => {
+      const path = new URL(String(url)).pathname.replace("/rest/v1/", "");
+      return new Response(JSON.stringify(tables[path] ?? []), { status: 200 });
+    }));
+    const { loadFlowState } = await import("../orderFlowServer.js");
+    const { sendTimes } = await loadFlowState(new Date("2026-12-17T08:00:00Z"));
+    expect(sendTimes.map(v => v.day_overrides.map(o => o.send_time))).toEqual([["10:00"], []]);
   });
 
   it("kräver CRON_SECRET eller inloggad admin", async () => {

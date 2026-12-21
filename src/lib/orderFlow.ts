@@ -283,6 +283,99 @@ export function resolveExpectations(
     .sort(byUsualTime)
 }
 
+// ── Avvikande dagar för hela verksamheter (migration 060) ───────────────────
+
+/**
+ * En dag eller period då valda butiker avviker (location_deviations):
+ * 'closed' = stängt, inget väntas. Med `order_before` flyttas det som brukar beställas de dagarna
+ *            till den närmast föregående öppna dagen.
+ * 'time'   = det som brukar beställas den dagen ska beställas senast `order_by`.
+ */
+export interface LocationDeviation {
+  id?: string
+  location_ids: string[]
+  /** YYYY-MM-DD */
+  from_day: string
+  /** YYYY-MM-DD, till och med */
+  to_day: string
+  kind: 'closed' | 'time'
+  /** HH:MM, bara för 'time' */
+  order_by: string | null
+  order_before: boolean
+  updated_at?: string | null
+}
+
+const covers = (d: LocationDeviation, locationId: string, day: string): boolean =>
+  d.from_day <= day && d.to_day >= day && d.location_ids.includes(locationId)
+
+/** Sista öppna dagen före en stängd period i butiken; flera stängda perioder i följd hoppas över. */
+export function openDayBefore(deviations: LocationDeviation[], locationId: string, fromDay: string): string {
+  let day = addDays(fromDay, -1)
+  while (deviations.some(d => d.kind === 'closed' && covers(d, locationId, day))) day = addDays(day, -1)
+  return day
+}
+
+/**
+ * Räknar om verksamheternas avvikande dagar till avvikelser per butik och leverantör för `days`,
+ * så att resolveExpectations och withDayOverrides hanterar dem som vilka andra som helst. Bara
+ * leverantörer som butiken annars väntas beställa från räknas. En egen avvikelse (`overrides`) för
+ * samma butik, leverantör och dag vinner.
+ */
+export function expandDeviations(
+  deviations: LocationDeviation[], overrides: LocationDayOverride[], activity: ActivityRow[], configs: ExpectationConfig[], days: string[],
+): LocationDayOverride[] {
+  if (!deviations.length) return overrides
+  const key = (o: Pick<LocationDayOverride, 'location_id' | 'vendor' | 'day'>) => `${pairKey(o.location_id, o.vendor)}|${o.day}`
+  const own = new Set(overrides.map(key))
+  const derived = new Map<string, LocationDayOverride>()
+  const put = (o: LocationDayOverride) => { if (!own.has(key(o))) derived.set(key(o), o) }
+
+  // Det som annars väntas en dag, med historiken före `asOf` (samma svar hela den dagen)
+  const cache = new Map<string, Expectation[]>()
+  const usual = (day: string, asOf: string, locationId: string): string[] => {
+    const id = `${day}|${asOf}`
+    const list = cache.get(id) ?? resolveExpectations(activity.filter(r => r.day < asOf), day, configs)
+    cache.set(id, list)
+    return list.filter(e => e.locationId === locationId).map(e => e.vendor)
+  }
+
+  // Flyttade beställningar först, så att dagens egen avvikelse skriver över dem
+  for (const d of deviations) {
+    if (d.kind !== 'closed' || !d.order_before) continue
+    for (const location_id of d.location_ids) {
+      const target = openDayBefore(deviations, location_id, d.from_day)
+      if (!days.includes(target)) continue
+      const timed = deviations.find(x => x.kind === 'time' && covers(x, location_id, target))
+      // En vecka täcker alla veckodagar
+      for (let k = 0; k < 7 && addDays(d.from_day, k) <= d.to_day; k++) {
+        for (const vendor of usual(addDays(d.from_day, k), target, location_id)) {
+          put({
+            location_id, vendor, day: target, kind: 'order', order_by: timed?.order_by ?? null,
+            updated_at: timed?.updated_at ?? d.updated_at ?? null,
+          })
+        }
+      }
+    }
+  }
+  for (const kind of ['time', 'closed'] as const) {
+    for (const d of deviations) {
+      if (d.kind !== kind) continue
+      for (const day of days) {
+        for (const location_id of d.location_ids) {
+          if (!covers(d, location_id, day)) continue
+          for (const vendor of usual(day, day, location_id)) {
+            put({
+              location_id, vendor, day, kind: kind === 'closed' ? 'none' : 'order',
+              order_by: kind === 'closed' ? null : d.order_by, updated_at: d.updated_at ?? null,
+            })
+          }
+        }
+      }
+    }
+  }
+  return [...overrides, ...derived.values()]
+}
+
 export interface WeekdayStat {
   weekday: number
   hits: number
@@ -1487,7 +1580,7 @@ export interface LocationDayOverride {
   /** YYYY-MM-DD */
   day: string
   kind: 'none' | 'order'
-  /** HH:MM, bara för 'order' */
+  /** HH:MM, bara för 'order'. null = leverantörens vanliga tid (flyttad från en stängd dag) */
   order_by: string | null
   updated_at?: string | null
 }

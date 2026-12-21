@@ -5,7 +5,7 @@ import {
   DEFAULT_FLOW_SETTINGS, resolveRestaurant, stockholmDay, addDays, orderedAhead, stockholmInstant,
   type ActivityRow, type DuplicateGroup, type DuplicatePlan, type ExpectationConfig, type ExpectMode,
   type FlowSettings, type ReminderLanguage, type SchemaMode, type ShiftInfo,
-  type LastSend, type SendChannel, type LocationDayOverride,
+  type LastSend, type SendChannel, type LocationDayOverride, type LocationDeviation,
 } from '../lib/orderFlow'
 import { schemaSupabase } from '../plugins/schema/schemaClient'
 import { stockholmDate, useRoster } from '../plugins/schema/useRoster'
@@ -681,5 +681,47 @@ export function useDeleteDayOverride() {
       if (error) throw error
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: DAY_OVERRIDES_KEY }),
+  })
+}
+
+// ── Avvikande dagar för hela verksamheter (migration 060) ────────────────────
+
+const DEVIATIONS_KEY = ['location-deviations']
+
+/** Avvikande dagar som inte är slut än, och gårdagens (se useDayOverrides). */
+export function useLocationDeviations() {
+  const from = addDays(stockholmDay(new Date()), -1)
+  return useQuery({
+    queryKey: [...DEVIATIONS_KEY, from],
+    queryFn: async (): Promise<LocationDeviation[]> => {
+      const { data, error } = await supabase.from('location_deviations')
+        .select('id, location_ids, from_day, to_day, kind, order_by, order_before, updated_at').gte('to_day', from).order('from_day')
+      if (error) throw error
+      return (data ?? []) as LocationDeviation[]
+    },
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** Ny (utan id) eller ändrad avvikande dag. Ett id som inte längre finns läggs tillbaka (Ångra). */
+export function useSaveLocationDeviation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ updated_at: _touched, ...d }: LocationDeviation) => {
+      const { error } = await supabase.from('location_deviations').upsert(d)
+      if (error) throw error
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: DEVIATIONS_KEY }),
+  })
+}
+
+export function useDeleteLocationDeviation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from('location_deviations').delete().eq('id', id)
+      if (error) throw error
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: DEVIATIONS_KEY }),
   })
 }

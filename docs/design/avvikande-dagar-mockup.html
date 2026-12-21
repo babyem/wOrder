@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avvikande dagar · mockup</title>
+<style>
+  :root {
+    --ink: #0f172a; --body: #475569; --hint: #64748b; --line: #e2e8f0; --line2: #cbd5e1; --bg: #f8fafc;
+    --indigo: #4f46e5; --indigo-ink: #4338ca; --indigo-bg: #eef2ff; --indigo-line: #c7d2fe;
+    --amber: #92400e; --amber-bg: #fef3c7; --amber-soft: #fffbeb; --amber-line: #fcd34d;
+    --red: #b91c1c; --red-bg: #fee2e2; --red-line: #fca5a5;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.45 -apple-system, "Inter", "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  body.lock { overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--indigo); outline-offset: 2px; }
+  p, h1, h2, h3 { margin: 0; }
+  .note { background: #1e293b; color: #e2e8f0; font-size: 13px; padding: 10px 16px; text-align: center; }
+  .page { max-width: 768px; margin: 0 auto; padding: 20px 16px 80px; }
+  .sec { margin-bottom: 28px; }
+  .sec > h2 { font-size: 12px; font-weight: 600; color: var(--body); padding: 0 4px; margin-bottom: 6px; }
+  .hint { font-size: 12px; color: var(--hint); }
+  .sec > .hint { padding: 0 4px; margin-bottom: 8px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 2px rgba(15,23,42,.05); overflow: hidden; }
+  .card > * + * { border-top: 1px solid var(--line); }
+
+  .btn { min-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line2); background: #fff; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .btn.primary { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+  .btn.primary:disabled { opacity: .4; cursor: default; }
+  .btn.danger { color: var(--red); border-color: var(--red-line); }
+  .btn.wide { width: 100%; }
+
+  /* Lista med inlagda dagar */
+  .dev { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: #fff; border-left: 0; border-right: 0; border-bottom: 0; text-align: left; min-height: 68px; }
+  .card > .dev:first-child { border-top: 0; }
+  .dev:hover, .store > button:hover { background: #f8fafc; }
+  .date { flex: 0 0 62px; text-align: center; border-radius: 12px; background: #f1f5f9; padding: 6px 4px; font-variant-numeric: tabular-nums; }
+  .date b { display: block; font-size: 15px; line-height: 1.2; }
+  .date span { font-size: 11px; color: var(--body); }
+  .grow { flex: 1; min-width: 0; }
+  .dev .grow b { display: block; }
+  .dev .grow span { display: block; color: var(--body); font-size: 13px; }
+  .tag { flex-shrink: 0; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .tag.closed { background: var(--red-bg); color: var(--red); }
+  .tag.time { background: var(--amber-bg); color: var(--amber); }
+  .foot { padding: 12px 16px; }
+  .empty { padding: 18px 16px; color: var(--body); }
+
+  /* Butiker */
+  .store > button { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 12px; padding: 10px 16px; border: 0; background: none; text-align: left; }
+  .store b { display: block; }
+  .store .sub { color: var(--body); font-size: 13px; }
+  .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+  @media (max-width: 639px) {
+    .store > button { flex-wrap: wrap; position: relative; padding-right: 44px; row-gap: 6px; }
+    .store > button .grow { flex-basis: 100%; }
+    .tags { justify-content: flex-start; }
+    .store > button .chev { position: absolute; right: 16px; top: 18px; }
+  }
+  .chev { color: var(--hint); transition: transform .25s; }
+  .store[data-open=true] .chev { transform: rotate(180deg); }
+  .inner { padding: 0 16px 16px; }
+  .inner .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line2); border-radius: 12px; padding: 6px 6px 6px 12px; margin-bottom: 8px; }
+  .inner .line .btn { min-height: 40px; padding: 0 12px; }
+
+  /* Modal */
+  .back { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-end; justify-content: center; padding: 16px; z-index: 10; }
+  @media (min-width: 640px) { .back { align-items: center; } }
+  .modal { width: 100%; max-width: 512px; max-height: 100%; background: #fff; border-radius: 16px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 25px 50px rgba(0,0,0,.25); }
+  .mh { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--line); }
+  .mh h3 { font-size: 18px; font-weight: 600; }
+  .x { width: 44px; height: 44px; border: 0; background: none; border-radius: 12px; font-size: 22px; color: var(--hint); }
+  .mb { padding: 18px 20px; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .mf { padding: 12px 20px 16px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+  .mf .row { display: flex; gap: 8px; }
+  .mf .primary { flex: 1; }
+  .lab { font-size: 12px; font-weight: 600; color: var(--body); display: block; margin-bottom: 6px; }
+  .labrow { display: flex; align-items: center; justify-content: space-between; }
+  .link { border: 0; background: none; color: var(--indigo-ink); font-weight: 600; font-size: 13px; padding: 10px 0 10px 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line2); background: #fff; font-weight: 600; color: #334155; }
+  .chip[aria-pressed=true] { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+  .chip.small { min-height: 40px; padding: 0 12px; font-size: 13px; }
+  .chip.small[aria-pressed=true] { background: var(--indigo-bg); border-color: var(--indigo-line); color: var(--indigo-ink); }
+  .dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  input[type=date], input[type=time] { width: 100%; min-width: 0; height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line2); background: #fff; font-size: 16px; -webkit-appearance: none; appearance: none; }
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #e2e8f0; }
+  .seg button { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: none; font-weight: 600; color: #334155; padding: 0 8px; }
+  .seg button[aria-checked=true] { background: #fff; color: var(--indigo-ink); box-shadow: 0 1px 2px rgba(15,23,42,.12), 0 0 0 1px var(--indigo-line); }
+  .box { background: var(--amber-soft); border: 1px solid var(--amber-line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+  .box ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; }
+  .box li { display: flex; justify-content: space-between; gap: 12px; }
+  .box li span:last-child { text-align: right; color: var(--body); }
+  .sum { font-size: 13px; color: var(--body); }
+  .err { color: var(--red); font-size: 13px; font-weight: 600; }
+
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; border-radius: 12px; padding: 6px 8px 6px 16px; display: flex; align-items: center; gap: 12px; z-index: 20; white-space: nowrap; }
+  .toast button { min-height: 40px; border: 0; background: none; color: #a5b4fc; font-weight: 600; padding: 0 10px; }
+</style>
+</head>
+<body>
+<div class="note">Mockup med exempeldata. Klickbar, inget sparas.</div>
+
+<main class="page">
+  <section class="sec">
+    <h2>3 · Avvikande dagar</h2>
+    <p class="hint">Dagar då en eller flera verksamheter har stängt eller beställer vid annan tid. Tryck på en dag för att ändra.</p>
+    <div class="card" id="devs"></div>
+  </section>
+
+  <section class="sec">
+    <h2>4 · Butiker</h2>
+    <p class="hint">Som i dag. Butikens avvikande dagar syns på raden.</p>
+    <div class="card" id="stores"></div>
+  </section>
+</main>
+
+<div class="back" id="back" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+    <div class="mh"><h3 id="mtitle"></h3><button class="x" id="close" aria-label="Stäng fönstret">×</button></div>
+    <div class="mb">
+      <div>
+        <span class="lab">Vilken dag?</span>
+        <div class="chips" id="quick"></div>
+        <div class="dates">
+          <div><label class="lab" for="from">Från</label><input type="date" id="from" min="2026-12-21"></div>
+          <div><label class="lab" for="to">Till och med</label><input type="date" id="to" min="2026-12-21"></div>
+        </div>
+      </div>
+      <div>
+        <div class="labrow"><span class="lab" style="margin:0">Vilka verksamheter?</span><button class="link" id="all"></button></div>
+        <div class="chips" id="pick"></div>
+      </div>
+      <div>
+        <span class="lab">Vad gäller?</span>
+        <div class="seg" role="radiogroup" aria-label="Vad gäller">
+          <button role="radio" data-kind="closed">Stängt</button>
+          <button role="radio" data-kind="time">Beställ senast</button>
+        </div>
+        <div id="timebox" style="margin-top:12px"><label class="lab" for="time">Klockan</label><input type="time" id="time" style="max-width:140px"></div>
+      </div>
+      <div class="box" id="effect"></div>
+    </div>
+    <div class="mf">
+      <p class="sum" id="sum"></p>
+      <div class="row">
+        <button class="btn danger" id="del">Ta bort</button>
+        <button class="btn primary" id="save">Spara</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden><span></span><button>Ångra</button></div>
+
+<script>
+const $ = id => document.getElementById(id)
+const WD = ['sön', 'mån', 'tis', 'ons', 'tor', 'fre', 'lör']
+const TODAY = '2026-12-21'
+const STORES = ['Woso Emporia', 'Chao', 'Gustav', 'Izakai Emporia', 'Woso Triangeln', 'Lets Grab', 'Woso Centralen', 'Izakai Lund', 'Lager']
+// Exempel: vilka veckodagar varje butik brukar beställa (0 = söndag)
+const USUAL = {
+  'Woso Emporia': { Kho: [1, 4], 'Easy Asia': [2, 4] }, 'Chao': { Kho: [1, 4], Gustav: [2, 5] },
+  'Gustav': { Kho: [4] }, 'Izakai Emporia': { Kho: [1, 4], 'Easy Asia': [2, 4] },
+  'Woso Triangeln': { Kho: [1, 4], Gustav: [2, 5] }, 'Lets Grab': { 'Easy Asia': [4] },
+  'Woso Centralen': { Kho: [1, 4], Gustav: [2, 5] }, 'Izakai Lund': { Kho: [1, 4] }, 'Lager': {},
+}
+const QUICK = [['Julafton', '2026-12-24'], ['Juldagen', '2026-12-25'], ['Annandag jul', '2026-12-26'], ['Nyårsafton', '2026-12-31'], ['Nyårsdagen', '2027-01-01']]
+
+let devs = [
+  { id: 1, from: '2026-12-24', to: '2026-12-25', stores: [...STORES], kind: 'closed', move: true, time: '11:00' },
+  { id: 2, from: '2026-12-31', to: '2026-12-31', stores: ['Woso Emporia', 'Izakai Emporia', 'Woso Triangeln'], kind: 'time', move: false, time: '10:00' },
+]
+let nextId = 3, draft = null, openStore = null, undo = null, timer = null
+
+const at = d => new Date(d + 'T12:00:00Z')
+const add = (d, n) => { const x = at(d); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10) }
+const wd = d => at(d).getUTCDay()
+const dm = d => `${+d.slice(8)}/${+d.slice(5, 7)}`
+const span = v => v.from === v.to ? `${WD[wd(v.from)]} ${dm(v.from)}` : `${WD[wd(v.from)]} ${dm(v.from)} – ${WD[wd(v.to)]} ${dm(v.to)}`
+const daysOf = v => { const out = []; for (let d = v.from; d <= v.to && out.length < 370; d = add(d, 1)) out.push(d); return out }
+const storeText = s => s.length === STORES.length ? 'Alla verksamheter' : s.length <= 2 ? s.join(' och ') : `${s.slice(0, 2).join(', ')} och ${s.length - 2} till`
+const tagText = v => v.kind === 'closed' ? 'Stängt' : `Senast ${v.time}`
+const holiday = v => { const names = QUICK.filter(q => q[1] >= v.from && q[1] <= v.to).map(q => q[0]); return names.length === daysOf(v).length ? names.join(' och ') : null }
+
+// Leverantörer som brukar beställas under dagarna, och av vilka verksamheter
+function hits(v) {
+  const wds = new Set(daysOf(v).map(wd)), out = {}
+  for (const s of v.stores) for (const [vendor, days] of Object.entries(USUAL[s])) if (days.some(d => wds.has(d))) (out[vendor] ??= []).push(s)
+  return out
+}
+function clash(v) { return devs.find(o => o.id !== v.id && o.from <= v.to && o.to >= v.from && o.stores.some(s => v.stores.includes(s))) }
+
+function renderPage() {
+  const list = [...devs].sort((a, b) => a.from.localeCompare(b.from))
+  $('devs').innerHTML = (list.length ? list.map(v => `
+    <button class="dev" data-edit="${v.id}">
+      <span class="date"><b>${dm(v.from)}</b><span>${v.from === v.to ? WD[wd(v.from)] : `till ${dm(v.to)}`}</span></span>
+      <span class="grow"><b>${storeText(v.stores)}</b><span>${[holiday(v), v.kind === 'closed' && v.move && `beställs ${WD[wd(add(v.from, -1))]} ${dm(add(v.from, -1))}`].filter(Boolean).join(' · ') || span(v)}</span></span>
+      <span class="tag ${v.kind}">${tagText(v)}</span>
+    </button>`).join('') : '<p class="empty">Inga avvikande dagar inlagda.</p>')
+    + '<div class="foot"><button class="btn primary wide" data-new>+ Lägg till avvikande dag</button></div>'
+
+  $('stores').innerHTML = STORES.map(s => {
+    const mine = list.filter(v => v.stores.includes(s)), open = openStore === s
+    return `<div class="store" data-open="${open}">
+      <button data-store="${s}" aria-expanded="${open}">
+        <span class="grow"><b>${s}</b><span class="sub">${Object.keys(USUAL[s]).join(' · ') || 'Inga leverantörer'}</span></span>
+        <span class="tags">${mine.map(v => `<span class="tag ${v.kind}">${v.kind === 'closed' ? 'Stängt' : 'Senast ' + v.time} ${v.from === v.to ? dm(v.from) : dm(v.from) + '–' + dm(v.to)}</span>`).join('')}</span>
+        <span class="chev" aria-hidden="true">⌄</span>
+      </button>
+      ${open ? `<div class="inner">${mine.map(v => `<div class="line"><span>${span(v)} · ${tagText(v).toLowerCase()}</span><button class="btn" data-edit="${v.id}">Ändra</button></div>`).join('')}<p class="hint">Här under: ansvarig, reserv och leverantörer, precis som i dag.</p></div>` : ''}
+    </div>`
+  }).join('')
+}
+
+function openModal(v) {
+  draft = v ? { ...v, stores: [...v.stores] } : { id: null, from: '', to: '', stores: [], kind: 'closed', move: true, time: '11:00' }
+  $('mtitle').textContent = v ? 'Ändra avvikande dag' : 'Ny avvikande dag'
+  $('back').hidden = false
+  document.body.classList.add('lock')
+  document.querySelector('.mb').scrollTop = 0
+  renderModal()
+}
+function closeModal() { $('back').hidden = true; document.body.classList.remove('lock'); draft = null }
+
+function renderModal() {
+  const v = draft, valid = v.from && v.to && v.from >= TODAY && v.to >= v.from
+  $('quick').innerHTML = QUICK.map(([n, d]) => `<button class="chip small" data-quick="${d}" aria-pressed="${!!valid && v.from <= d && v.to >= d}">${n}</button>`).join('')
+  $('from').value = v.from; $('to').value = v.to; $('to').min = v.from || TODAY; $('time').value = v.time
+  $('pick').innerHTML = STORES.map(s => `<button class="chip" data-pick="${s}" aria-pressed="${v.stores.includes(s)}">${s}</button>`).join('')
+  $('all').textContent = v.stores.length === STORES.length ? 'Avmarkera alla' : 'Välj alla'
+  document.querySelectorAll('[data-kind]').forEach(b => b.setAttribute('aria-checked', b.dataset.kind === v.kind))
+  $('timebox').hidden = v.kind !== 'time'
+  $('del').hidden = !v.id
+
+  const h = valid ? hits(v) : {}, names = Object.keys(h), before = valid ? add(v.from, -1) : null
+  const canMove = valid && before >= TODAY
+  $('effect').hidden = !valid || !v.stores.length
+  const rows = `<ul>${names.map(n => `<li><b>${n}</b><span>${h[n].length > 3 ? h[n].length + ' verksamheter' : h[n].join(', ')}</span></li>`).join('')}</ul>`
+  $('effect').innerHTML = !names.length ? '<p class="sum">Ingen av verksamheterna brukar beställa då.</p>'
+    : v.kind === 'closed'
+      ? `<p><b>Brukar beställas då</b></p>${rows}${canMove ? `<div><span class="lab">Vad händer med de beställningarna?</span><div class="seg" role="radiogroup" aria-label="Beställningarna"><button role="radio" data-move="1" aria-checked="${v.move}">Beställ ${WD[wd(before)]} ${dm(before)}</button><button role="radio" data-move="0" aria-checked="${!v.move}">Hoppa över</button></div></div>` : ''}`
+      : `<p><b>Får den nya tiden</b></p>${rows}<p class="hint">Leverantörens hela utskick går ${v.time || '–'} den dagen, även för övriga verksamheter.</p>`
+
+  const c = valid ? clash(v) : null
+  let err = null, text = ''
+  if (!v.from || !v.to) text = 'Välj dag och minst en verksamhet.'
+  else if (!valid) err = 'Välj i dag eller en kommande dag, och ett slut som inte är före starten.'
+  else if (!v.stores.length) text = 'Välj minst en verksamhet.'
+  else if (v.kind === 'time' && !v.time) err = 'Fyll i ett klockslag.'
+  else if (c) err = `${c.stores.find(s => v.stores.includes(s))} har redan en avvikande dag ${span(c)}.`
+  else text = v.kind === 'closed'
+    ? `${storeText(v.stores)}: stängt ${span(v)}. Inget väntas och ingen påminns${names.length && v.move && canMove ? `. Personalen påminns ${WD[wd(before)]} ${dm(before)} i stället.` : '.'}`
+    : `${storeText(v.stores)}: beställ senast ${v.time} ${span(v)}.`
+  $('sum').textContent = err || text
+  $('sum').className = err ? 'err' : 'sum'
+  $('save').disabled = !!err || !valid || !v.stores.length
+}
+
+function toast(msg) {
+  $('toast').firstElementChild.textContent = msg
+  $('toast').hidden = false
+  clearTimeout(timer); timer = setTimeout(() => { $('toast').hidden = true }, 5000)
+}
+const commit = (next, msg) => { undo = devs; devs = next; closeModal(); renderPage(); toast(msg) }
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button')
+  if (e.target === $('back') || b === $('close')) return closeModal()
+  if (!b) return
+  const d = b.dataset
+  if ('new' in d) return openModal(null)
+  if (d.edit) return openModal(devs.find(v => v.id === +d.edit))
+  if (d.store) { openStore = openStore === d.store ? null : d.store; return renderPage() }
+  if (b.closest('#toast')) { devs = undo; $('toast').hidden = true; return renderPage() }
+  if (!draft) return
+  if (d.quick) {
+    // Dagen intill det valda utökar perioden, annars börjar den om
+    if (!draft.from || !draft.to) draft.from = draft.to = d.quick
+    else if (d.quick === add(draft.to, 1)) draft.to = d.quick
+    else if (d.quick === add(draft.from, -1)) draft.from = d.quick
+    else draft.from = draft.to = d.quick
+  }
+  else if (d.pick) draft.stores = STORES.filter(s => (s === d.pick) !== draft.stores.includes(s))
+  else if (b === $('all')) draft.stores = draft.stores.length === STORES.length ? [] : [...STORES]
+  else if (d.kind) draft.kind = d.kind
+  else if (d.move) draft.move = d.move === '1'
+  else if (b === $('del')) return commit(devs.filter(v => v.id !== draft.id), 'Borttagen')
+  else if (b === $('save')) {
+    const v = { ...draft, id: draft.id ?? nextId++ }
+    v.move = v.move && v.kind === 'closed' && add(v.from, -1) >= TODAY && Object.keys(hits(v)).length > 0
+    return commit([...devs.filter(o => o.id !== v.id), v], 'Sparat')
+  }
+  renderModal()
+})
+$('from').addEventListener('change', e => { draft.from = e.target.value; if (draft.to < draft.from) draft.to = draft.from; renderModal() })
+$('to').addEventListener('change', e => { draft.to = e.target.value; if (!draft.from) draft.from = draft.to; renderModal() })
+$('time').addEventListener('change', e => { draft.time = e.target.value; renderModal() })
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && draft) closeModal() })
+renderPage()
+</script>
+</body>
+</html>

@@ -29,10 +29,10 @@ import {
   useFlowSettings, useOrderActivity, useLocationOrderers, useHiddenGapsToday, useFlowRunsToday,
   useDuplicateDismissals, useTodayShifts, useLocationFlowSettings, useExpectationConfigs,
   useAutoSends, useVendorLastSends,
-  useDayOverrides,
+  useDayOverrides, useLocationDeviations,
 } from '../../hooks/useOrderFlow'
 import {
-  resolveExpectations, withDayOverrides, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
+  resolveExpectations, withDayOverrides, expandDeviations, addDays, responsibleFor, findDuplicates, buildColumns, sortColumns, pickOrderer, stockholmDay, stockholmClock,
   effectiveVendor, planAutoSend, planExtraSends, lateAutoSends, autoSendWindowStart, AUTO_HOLD_TEXT,
   ownSendTime, sendTimeFor, timesFor, vendorSendPhase, waitingDeadline, DEFAULT_FLOW_SETTINGS,
   type ColumnState, type OrdererPick,
@@ -396,10 +396,14 @@ export default function OrdersPage() {
   const { data: expectConfigs } = useExpectationConfigs()
   const { data: allEmployees } = useAdminEmployees()
   const shifts = useTodayShifts(sortedLocations, locFlow)
-  // Avvikande dagar per butik och leverantör: styr vad som väntas och leverantörens utskickstid den dagen
-  const { data: dayOverrides } = useDayOverrides()
-  const flowVendors = useMemo(() => withDayOverrides(vendorList ?? [], dayOverrides ?? []), [vendorList, dayOverrides])
-  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? [], undefined, dayOverrides ?? []), [activity, today, expectConfigs, dayOverrides])
+  // Avvikande dagar (hela verksamheter, och per butik och leverantör): styr vad som väntas och leverantörens utskickstid den dagen
+  const { data: pairOverrides } = useDayOverrides()
+  const { data: deviations } = useLocationDeviations()
+  const dayOverrides = useMemo(
+    () => expandDeviations(deviations ?? [], pairOverrides ?? [], activity ?? [], expectConfigs ?? [], [addDays(today, -1), today]),
+    [deviations, pairOverrides, activity, expectConfigs, today])
+  const flowVendors = useMemo(() => withDayOverrides(vendorList ?? [], dayOverrides), [vendorList, dayOverrides])
+  const expectations = useMemo(() => resolveExpectations(activity ?? [], today, expectConfigs ?? [], undefined, dayOverrides), [activity, today, expectConfigs, dayOverrides])
   const duplicates = useMemo(() => (overview ? findDuplicates(orders ?? [], dupDismissed) : []), [overview, orders, dupDismissed])
   const vendorByName = useMemo(() => new Map(flowVendors.map(v => [v.name, v])), [flowVendors])
   const sendTime = useCallback(

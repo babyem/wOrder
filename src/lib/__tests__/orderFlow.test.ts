@@ -10,7 +10,7 @@ import {
   validateTimes, flowSteps, timesFor, DEFAULT_FLOW_SETTINGS,
   aggregateVendorLines,
   orderedEarly, ownSendTime, lastTimeFor, sendStepKey, sendTimeFor, withDayOverrides, locationOverrideText,
-  type LocationDayOverride,
+  expandDeviations, openDayBefore, type LocationDayOverride, type LocationDeviation,
 } from '../orderFlow'
 import { product, item, order } from './fixtures'
 
@@ -663,5 +663,76 @@ describe('avvikande dagar per butik', () => {
   it('beskriver avvikelsen', () => {
     expect(locationOverrideText(over())).toBe('senast 11:00')
     expect(locationOverrideText(none())).toBe('ingen beställning')
+  })
+})
+
+describe('avvikande dagar för hela verksamheter', () => {
+  // TODAY är en måndag och Kho och FDC beställs på måndagar i loc-a, Kho även i loc-b
+  const rows = [
+    ...act('Kho', [1, 2, 3, 4, 5, 6]), ...act('FDC', [1, 2, 3, 4, 5, 6]),
+    ...act('Kho', [1, 2, 3, 4, 5, 6], { location_id: 'loc-b' }),
+  ]
+  const SUNDAY = addDays(TODAY, -1)
+  const closed = (o: Partial<LocationDeviation> = {}): LocationDeviation =>
+    ({ location_ids: ['loc-a'], from_day: TODAY, to_day: TODAY, kind: 'closed', order_by: null, order_before: false, ...o })
+  const timed = (o: Partial<LocationDeviation> = {}) => closed({ kind: 'time', order_by: '10:00', ...o })
+  const expected = (day: string, devs: LocationDeviation[], own: LocationDayOverride[] = [], configs = [] as Parameters<typeof resolveExpectations>[2]) =>
+    resolveExpectations(rows, day, configs, undefined, expandDeviations(devs, own, rows, configs, [day]))
+      .map(e => `${e.locationId} ${e.vendor}`).sort()
+
+  it('utan avvikelser ändras inget', () => {
+    const own: LocationDayOverride[] = []
+    expect(expandDeviations([], own, rows, [], [TODAY])).toBe(own)
+  })
+
+  it('stängt: inget väntas i de valda butikerna, övriga rörs inte', () => {
+    expect(expected(TODAY, [closed()])).toEqual(['loc-b Kho'])
+    expect(expected(TODAY, [closed({ location_ids: ['loc-a', 'loc-b'] })])).toEqual([])
+    expect(expected(SUNDAY, [closed()])).toEqual([])
+  })
+
+  it('stängt gäller hela perioden och även fasta dagar', () => {
+    const dev = closed({ from_day: addDays(TODAY, -3), to_day: addDays(TODAY, 3) })
+    expect(expected(TODAY, [dev], [], [config('Gustav', 'fixed', [1])])).toEqual(['loc-b Kho'])
+  })
+
+  it('beställ dagen före: väntas sista öppna dagen i stället, med leverantörens vanliga tid', () => {
+    const dev = closed({ order_before: true })
+    expect(expected(SUNDAY, [dev])).toEqual(['loc-a FDC', 'loc-a Kho'])
+    expect(expected(TODAY, [dev])).toEqual(['loc-b Kho'])
+    const [v] = withDayOverrides([{ id: 'v1', name: 'Kho', send_weekend: '14:00' }], expandDeviations([dev], [], rows, [], [SUNDAY]))
+    expect(ownSendTime(v, SUNDAY)).toBe('14:00')
+  })
+
+  it('beställ dagen före hoppar över en annan stängd period intill', () => {
+    const sunday = closed({ from_day: addDays(TODAY, -2), to_day: SUNDAY })
+    const dev = closed({ order_before: true })
+    expect(openDayBefore([sunday, dev], 'loc-a', TODAY)).toBe(addDays(TODAY, -3))
+    expect(expected(addDays(TODAY, -3), [sunday, dev])).toEqual(['loc-a FDC', 'loc-a Kho'])
+    expect(expected(SUNDAY, [sunday, dev])).toEqual([])
+  })
+
+  it('beställt redan två dagar före: veckans order flyttas inte', () => {
+    const early = [...rows, { location_id: 'loc-a', vendor: 'Kho', day: addDays(TODAY, -2), first_time: '12:00', kind: 'order' as const }]
+    const moved = expandDeviations([closed({ order_before: true })], [], early, [], [SUNDAY])
+    expect(moved.map(o => o.vendor)).toEqual(['FDC'])
+  })
+
+  it('beställ senast: tiden flyttar utskicket för det som brukar beställas den dagen', () => {
+    const over = expandDeviations([timed()], [], rows, [], [SUNDAY, TODAY])
+    const [kho, gustav] = withDayOverrides([{ id: 'v1', name: 'Kho', send_weekday: '14:00' }, { id: 'v2', name: 'Gustav', send_weekday: '11:15' }], over)
+    expect(ownSendTime(kho, TODAY)).toBe('10:00')
+    expect(ownSendTime(gustav, TODAY)).toBe('11:15')
+    expect(over.every(o => o.day === TODAY)).toBe(true)
+  })
+
+  it('flyttad beställning till en dag med egen tid följer den tiden', () => {
+    const over = expandDeviations([closed({ order_before: true }), timed({ from_day: SUNDAY, to_day: SUNDAY })], [], rows, [], [SUNDAY])
+    expect(over.map(o => o.order_by)).toEqual(['10:00', '10:00'])
+  })
+
+  it('egen avvikelse för butik och leverantör vinner', () => {
+    const own: LocationDayOverride = { location_id: 'loc-a', vendor: 'Kho', day: TODAY, kind: 'order', order_by: '09:00' }
+    expect(expected(TODAY, [closed()], [own])).toEqual(['loc-a Kho', 'loc-b Kho'])
   })
 })

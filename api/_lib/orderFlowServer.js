@@ -12,7 +12,7 @@ import {
   DEFAULT_FLOW_SETTINGS, stockholmDay, resolveExpectations, buildColumns, pickOrderer, responsibleFor,
   resolveRestaurant, reminderText, reminderTitle, reminderSms, reminderTextFromSms, reminderDeadline, reminderPath, toE164, findByName, smsFallbackDue,
   SMS_FALLBACK_AVAILABLE, dueReminderStep, dueSends, planExtraSends, stockholmInstant,
-  dueAheadStep, planAheadNotices, orderedAhead, remindedOnly, addDays, withDayOverrides,
+  dueAheadStep, planAheadNotices, orderedAhead, remindedOnly, addDays, withDayOverrides, expandDeviations,
 } from "./orderFlow.gen.js";
 
 const APP_URL = (process.env.PUBLIC_APP_URL || "https://worder.woso.se").replace(/\/$/, "");
@@ -44,6 +44,30 @@ export function settingsFromRow(r) {
 export const loadDayOverrides = day =>
   sbSelect("order_day_overrides", `select=location_id,vendor,day,kind,order_by,updated_at&day=gte.${addDays(day, -1)}`);
 
+/** Avvikande dagar för hela verksamheter (location_deviations, migration 060), samma fönster och samma regel vid fel. */
+const loadDeviations = day =>
+  sbSelect("location_deviations", `select=location_ids,from_day,to_day,kind,order_by,order_before,updated_at&to_day=gte.${addDays(day, -1)}`);
+
+const expectConfigsFrom = rows => rows.map(c => ({
+  locationId: c.location_id, vendor: c.vendor, mode: c.mode, weekdays: c.weekdays ?? [],
+  responsibleId: c.responsible_id, reserveId: c.reserve_id,
+}));
+
+/**
+ * Avvikelserna som styr leverantörernas tider i går och i dag. En verksamhets "beställ senast"
+ * gäller det som brukar beställas den dagen, så historiken hämtas, men bara när en sådan dag finns.
+ */
+export async function loadTimeOverrides(day) {
+  const [overrides, deviations] = await Promise.all([loadDayOverrides(day), loadDeviations(day)]);
+  const days = [addDays(day, -1), day];
+  if (!deviations.some(d => d.kind === "time" && days.some(x => d.from_day <= x && d.to_day >= x))) return overrides;
+  const [activity, configs] = await Promise.all([
+    sbRpc("order_activity", { p_weeks: 12 }),
+    sbSelect("order_expectations", "select=location_id,vendor,mode,weekdays,responsible_id,reserve_id"),
+  ]);
+  return expandDeviations(deviations, overrides, activity, expectConfigsFrom(configs), days);
+}
+
 /** 46elks, inte Macen: SMS går bara om funktionen finns (flaggan), är påslagen i Settings och 46elks är inställt. */
 export function smsEnabled(settings) {
   return SMS_FALLBACK_AVAILABLE && !!settings.smsFallback && smsConfigured();
@@ -51,7 +75,7 @@ export function smsEnabled(settings) {
 
 /**
  * Det lilla som behövs för att avgöra om klockan har något att göra: inställningarna, dagens
- * körda steg och leverantörernas tider (tre små frågor). Resten (loadDay) hämtas
+ * körda steg, leverantörernas tider och avvikande dagar (fem små frågor). Resten (loadDay) hämtas
  * bara när ett steg faktiskt ska köras. Går tiderna inte att läsa avbryts anropet: annars hade
  * en leverantör med egen tid kunnat följa med i det vanliga utskicket.
  */
@@ -62,7 +86,7 @@ export async function loadFlowState(now = new Date()) {
     sbSelect("order_flow_runs", `select=step,status,started_at&day=eq.${day}`),
     sbSelect("vendors",
       "select=id,name,send_weekday,send_weekend,send_changed_at,last_weekday,last_weekend,extra_minutes"),
-    loadDayOverrides(day),
+    loadTimeOverrides(day),
   ]);
   // Leverantörernas tider med dagens avvikelser inräknade
   const sendTimes = withDayOverrides(vendorRows, dayOverrides);
@@ -130,7 +154,7 @@ export async function loadDay(now = new Date()) {
   const day = stockholmDay(now);
   const since = encodeURIComponent(new Date(now.getTime() - 36 * 3600_000).toISOString());
   const [
-    settingsRows, locations, employees, contacts, subs, activity, configs, locSettings, orderers, orders, gaps, runs, vendorRows, aheadRows, dayOverrides,
+    settingsRows, locations, employees, contacts, subs, activity, configs, locSettings, orderers, orders, gaps, runs, vendorRows, aheadRows, pairOverrides, deviations,
   ] = await Promise.all([
     sbSelect("order_automation_settings", "select=*&id=eq.1"),
     sbSelect("locations", "select=id,name&order=name"),
@@ -151,7 +175,11 @@ export async function loadDay(now = new Date()) {
     // Gårdagens påminnelser dagen före: det som då beställdes i förväg saknas inte i dag
     sbSelect("order_reminders", `select=location_id,vendor&step=eq.ahead&day=eq.${addDays(day, -1)}`),
     loadDayOverrides(day),
+    loadDeviations(day),
   ]);
+  const expectConfigs = expectConfigsFrom(configs);
+  // I går (utskickets fönster), i dag och i morgon (påminnelsen dagen före)
+  const dayOverrides = expandDeviations(deviations, pairOverrides, activity, expectConfigs, [-1, 0, 1].map(n => addDays(day, n)));
   const sendTimes = withDayOverrides(vendorRows, dayOverrides);
 
   let schema = null;
@@ -173,11 +201,6 @@ export async function loadDay(now = new Date()) {
 
   const regulars = new Map();
   for (const r of orderers) regulars.set(r.location_id, [...(regulars.get(r.location_id) ?? []), r.employee_name]);
-
-  const expectConfigs = configs.map(c => ({
-    locationId: c.location_id, vendor: c.vendor, mode: c.mode, weekdays: c.weekdays ?? [],
-    responsibleId: c.responsible_id, reserveId: c.reserve_id,
-  }));
 
   const settings = settingsFromRow(settingsRows[0]);
   return {

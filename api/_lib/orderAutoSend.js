@@ -34,7 +34,7 @@
 // redan fått skickade i dag hålls kvar.
 
 import { sbSelect, sbInsert, sbInsertIgnore, sbUpdate, sbRpc } from "./supabaseAdmin.js";
-import { claimJob, pushTo, reminderFallback, loadDayOverrides } from "./orderFlowServer.js";
+import { claimJob, pushTo, reminderFallback, loadTimeOverrides } from "./orderFlowServer.js";
 import { idIn, macHelperOnline, waitForMac } from "./macSms.js";
 import {
   autoSendMessage, autoSendWindowStart, autoSendSummary, chefsErrorIsUnclear, chefsOrder, readChefsResponse, extraSendSummary, findDuplicates, findRepeats, flagOrders, groupAutoSends, missedReminders, planAutoSend, unremindedSummary,
@@ -141,7 +141,7 @@ async function loadSendData(ctx, { extra = false } = {}) {
   const tenDaysAgo = new Date(ctx.now.getTime() - 10 * 86_400_000).toISOString();
   // Fönstret börjar vid gårdagens utskick, och det kan ha varit olika för olika leverantörer
   // Med dagens avvikande tider (en butiks "beställ senast" flyttar hela leverantörens utskick)
-  const [vendorRows, dayOverrides] = await Promise.all([sbSelect("vendors", "select=*"), loadDayOverrides(ctx.day)]);
+  const [vendorRows, dayOverrides] = await Promise.all([sbSelect("vendors", "select=*"), loadTimeOverrides(ctx.day)]);
   const vendors = withDayOverrides(vendorRows, dayOverrides);
   const vendorByName = new Map(vendors.map(v => [v.name, v]));
   const since = vendor => autoSendWindowStart(ctx.settings, ctx.day, vendorByName.get(vendor));

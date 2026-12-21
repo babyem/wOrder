@@ -9,13 +9,15 @@ import { useVendors } from '../../../hooks/useMetadata'
 import { useSchemaRestaurants, type SchemaRestaurant } from '../../../plugins/schema/useRestaurants'
 import { schemaSupabase } from '../../../plugins/schema/schemaClient'
 import {
-  useDayOverrides, useDeleteDayOverride, useExpectationConfigs, useLocationFlowSettings, useLocationOrderers,
+  useDayOverrides, useDeleteDayOverride, useExpectationConfigs, useLocationDeviations, useLocationFlowSettings, useLocationOrderers,
   useOrderActivity, useSaveDayOverride, useSaveExpectationConfig, useSaveLocationFlowSetting, type LocationFlowSetting,
 } from '../../../hooks/useOrderFlow'
 import {
   AHEAD_REMINDER_TEXTS, MONDAY_FIRST, WEEKDAY_SHORT, addDays, locationOverrideText, matchRestaurant, responsibleFor, stockholmDay, weekdayStats,
-  type ExpectationConfig, type FlowSettings, type LocationDayOverride, type WeekdayStat,
+  type ExpectationConfig, type FlowSettings, type LocationDayOverride, type LocationDeviation, type WeekdayStat,
 } from '../../../lib/orderFlow'
+import { dayMonth, deviationTag, firstDayOn, periodText } from '../../../lib/deviations'
+import { deviationTagCls } from './OrderFlowDeviations'
 import { shortDay, type FlowExampleInput } from '../../../lib/flowExample'
 import type { EmployeeWithLocations, Location } from '../../../types'
 
@@ -54,6 +56,7 @@ export default function OrderFlowLocations({ settings }: { settings: FlowSetting
   const { data: activity } = useOrderActivity()
   const { data: orderers } = useLocationOrderers()
   const { data: overrides } = useDayOverrides()
+  const { data: deviations } = useLocationDeviations()
   const restaurants = useSchemaRestaurants()
   const [open, setOpen] = useState<string | null>(null)
 
@@ -72,6 +75,7 @@ export default function OrderFlowLocations({ settings }: { settings: FlowSetting
           setting={locSettings?.get(loc.id) ?? emptySetting(loc.id)}
           configs={(configs ?? []).filter(c => c.locationId === loc.id)}
           overrides={(overrides ?? []).filter(o => o.location_id === loc.id && o.day >= today)}
+          deviations={(deviations ?? []).filter(d => d.to_day >= today && d.location_ids.includes(loc.id))}
           stats={stats}
           regulars={orderers?.get(loc.id) ?? []}
           employees={employees ?? []}
@@ -93,6 +97,8 @@ interface LocationRowProps {
   configs: ExpectationConfig[]
   /** Butikens kommande avvikande dagar */
   overrides: LocationDayOverride[]
+  /** Butikens kommande dagar från "Avvikande dagar" (hela verksamheten) */
+  deviations: LocationDeviation[]
   stats: Map<string, WeekdayStat[]>
   regulars: string[]
   employees: EmployeeWithLocations[]
@@ -105,7 +111,7 @@ interface LocationRowProps {
 }
 
 function LocationRow({
-  location, flowSettings, setting, configs, overrides, stats, regulars, employees, restaurants, vendorList, today, open, onToggle,
+  location, flowSettings, setting, configs, overrides, deviations, stats, regulars, employees, restaurants, vendorList, today, open, onToggle,
 }: LocationRowProps) {
   const save = useSaveLocationFlowSetting()
   const [added, setAdded] = useState<string[]>([])
@@ -166,6 +172,13 @@ function LocationRow({
   const exampleInput = (vendor: string): FlowExampleInput => {
     const c = configFor(vendor)
     const people = responsibleFor(setting, c, id => nameOf(id))
+    const own = overrides.filter(o => o.vendor === vendor)
+    // Hela verksamhetens avvikande dagar, där de träffar en av leverantörens dagar
+    const whole = deviations.flatMap((d): LocationDayOverride[] => {
+      const day = firstDayOn(d, daysFor(vendor), today)
+      if (!day || own.some(o => o.day === day)) return []
+      return [{ location_id: location.id, vendor, day, kind: d.kind === 'closed' ? 'none' : 'order', order_by: d.order_by }]
+    })
     return {
       settings: flowSettings,
       vendor: vendorList.find(v => v.name === vendor) ?? { name: vendor },
@@ -176,7 +189,7 @@ function LocationRow({
       days: daysFor(vendor),
       fixed: c?.mode === 'fixed',
       remindDayBefore: setting.remindDayBefore,
-      overrides: overrides.filter(o => o.vendor === vendor),
+      overrides: [...own, ...whole],
       today,
     }
   }
@@ -189,6 +202,15 @@ function LocationRow({
           <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{location.name}</p>
           <p className="text-sm text-slate-600 dark:text-zinc-300 truncate">{summary}</p>
           {expected.length > 0 && <p className={`${hintCls} truncate`}>{expected.join(' · ')}</p>}
+          {deviations.length > 0 && (
+            <span className="mt-1.5 flex flex-wrap gap-1">
+              {deviations.map(d => (
+                <span key={d.id} title={periodText(d)} className={deviationTagCls(d.kind)}>
+                  {deviationTag(d)} {dayMonth(d.from_day)}{d.to_day !== d.from_day && `–${dayMonth(d.to_day)}`}
+                </span>
+              ))}
+            </span>
+          )}
         </div>
         {overrides.length > 0 && (
           <span className="shrink-0 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-xs font-semibold text-amber-800 dark:text-amber-300">
